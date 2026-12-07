@@ -7206,3 +7206,112 @@ def test_workbuddy_purchased_credits_stay_visible_in_the_card_area(monkeypatch):
     assert panel.today_card.detail.isHidden()
     assert panel.today_card.title_label.text() == "剩余积分"
     panel.close()
+
+
+def test_heatmap_leaves_background_transparent():
+    from PySide6.QtGui import QImage, QRegion
+    from ui.qt_heatmap import TokenActivityHeatmap
+
+    heatmap = TokenActivityHeatmap()
+    heatmap.resize(heatmap.minimumWidth(), heatmap.height())
+    image = QImage(heatmap.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    heatmap.render(image, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+
+    # 左上角 (2, 2) 位于星期标签与月份标签之外的空白区域，应完全透明。
+    assert image.pixelColor(2, 2).alpha() == 0
+    heatmap.close()
+
+
+def test_acrylic_support_detection_and_zero_hwnd_safety(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from PySide6.QtGui import QGuiApplication
+    from ui.qt_backdrop import acrylic_supported, set_window_acrylic
+
+    assert acrylic_supported() is False
+
+    monkeypatch.setattr(QGuiApplication, "platformName", lambda: "windows")
+    monkeypatch.setattr(sys, "getwindowsversion", lambda: SimpleNamespace(build=19045))
+    assert acrylic_supported() is False
+
+    assert set_window_acrylic(0, True) is False
+
+
+def test_floating_widget_toggles_acrylic_blur_on_expand_collapse_and_config_change(monkeypatch):
+    calls: list[tuple[int, bool]] = []
+
+    def fake_set_acrylic(hwnd: int, enabled: bool) -> bool:
+        calls.append((hwnd, enabled))
+        return enabled
+
+    monkeypatch.setattr("ui.qt_widget.acrylic_supported", lambda: True)
+    monkeypatch.setattr("ui.qt_widget.set_window_acrylic", fake_set_acrylic)
+    monkeypatch.setattr(config_manager, "save_widget_position", lambda _x, _y: None)
+    config_manager.save_config({"UI_GLASS_EFFECT": True})
+
+    with patch("ui.qt_widget.FloatingWidget.refresh"):
+        widget = FloatingWidget()
+        try:
+            calls.clear()
+            widget.expand_panel()
+            assert widget.panel is not None
+            assert calls[-1][1] is True
+            assert widget.panel._glass_blur is True
+
+            widget.collapse_panel()
+            assert calls[-1][1] is False
+            assert widget.panel._glass_blur is False
+
+            widget.expand_panel()
+            assert calls[-1][1] is True
+            assert widget.panel._glass_blur is True
+
+            config_manager.save_config({"UI_GLASS_EFFECT": False})
+            widget._on_config_saved()
+            assert calls[-1][1] is False
+            assert widget.panel._glass_blur is False
+        finally:
+            widget._closed = True
+            widget.hide()
+
+
+def test_settings_glass_effect_switch_round_trip_and_disabled_when_unsupported(monkeypatch):
+    values = dict(DEFAULT_CONFIG)
+    values["UI_GLASS_EFFECT"] = False
+
+    monkeypatch.setattr("ui.qt_settings.acrylic_supported", lambda: True)
+    with (
+        patch("ui.qt_settings.config_manager.load_config", return_value=values),
+        patch("ui.qt_settings.config_manager.all_config", return_value=values),
+        patch("ui.qt_settings.config_manager.get", side_effect=values.get),
+        patch("ui.qt_settings.config_manager.pending_data_dir", return_value=None),
+        patch("ui.qt_settings.config_manager.save_config", side_effect=lambda data: values.update(data)),
+    ):
+        window = SettingsWindow()
+        try:
+            assert window.glass_effect_check.isEnabled()
+            assert window.glass_effect_check.isChecked() is False
+            window.glass_effect_check.setChecked(True)
+            assert window._values()["UI_GLASS_EFFECT"] is True
+        finally:
+            window._save_pending = False
+            window._save_timer.stop()
+            window._appearance_save_timer.stop()
+            window.close()
+
+    monkeypatch.setattr("ui.qt_settings.acrylic_supported", lambda: False)
+    with (
+        patch("ui.qt_settings.config_manager.load_config", return_value=values),
+        patch("ui.qt_settings.config_manager.all_config", return_value=values),
+        patch("ui.qt_settings.config_manager.get", side_effect=values.get),
+        patch("ui.qt_settings.config_manager.pending_data_dir", return_value=None),
+    ):
+        unsupported_window = SettingsWindow()
+        try:
+            assert not unsupported_window.glass_effect_check.isEnabled()
+        finally:
+            unsupported_window._save_pending = False
+            unsupported_window._save_timer.stop()
+            unsupported_window._appearance_save_timer.stop()
+            unsupported_window.close()

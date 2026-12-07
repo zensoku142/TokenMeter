@@ -51,7 +51,7 @@ from ui.formatting import (
 from ui.i18n import bind_text, language_controller, tr
 from ui.provider_branding import provider_icon
 from ui.provider_overview import ProviderOverview, openai_balance_details, provider_status_message
-from ui.qt_theme import current_theme, theme_controller
+from ui.qt_theme import current_theme, paint_glass_noise, theme_controller
 
 _MIN_RAIL_WIDTH = 40
 _MAX_RAIL_WIDTH = 120
@@ -797,7 +797,6 @@ class LightRingWidget(QWidget):
         border = QColor(theme.border)
         border.setAlpha(130)
         # 使用柔和的主题表面，保持文字和品牌图标不受窗口整体透明度影响。
-        painter.setBrush(QColor(theme.elevated))
         side = self._edge_side()
         if side:
             # 上下凹弧与屏幕边缘相接；离开边缘后不保留伸出的肩部。
@@ -824,8 +823,9 @@ class LightRingWidget(QWidget):
         for width, alpha in ((5, 16), (3, 28)):
             shadow.setAlpha(alpha)
             painter.strokePath(path, QPen(shadow, width))
-        painter.setPen(QPen(border, 1))
-        painter.drawPath(path)
+        painter.fillPath(path, QColor(theme.rail_fill))
+        paint_glass_noise(painter, path, theme)
+        painter.strokePath(path, QPen(border, 1))
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)

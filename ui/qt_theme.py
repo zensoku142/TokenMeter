@@ -5,16 +5,21 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
+import random
 from typing import Literal, TypeAlias
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QFontDatabase,
     QGuiApplication,
     QIcon,
+    QImage,
+    QLinearGradient,
     QPainter,
+    QPainterPath,
     QPalette,
     QPen,
     QPixmap,
@@ -49,6 +54,11 @@ class ThemeTokens:
     shadow: str
     heat: tuple[str, ...]
     panel_opacity: int
+    glass_tint: str
+    glass_border: str
+    glass_highlight: str
+    glass_noise: float
+    rail_fill: str
 
 
 LIGHT_THEME = ThemeTokens(
@@ -60,8 +70,8 @@ LIGHT_THEME = ThemeTokens(
     border_hover="#707782",
     text="#25272B",
     value="#111318",
-    subtext="#5E6571",
-    muted="#686F79",
+    subtext="#535A66",
+    muted="#565D69",
     disabled="#A8ADB5",
     accent="#2F72E8",
     accent_hover="#1E61D2",
@@ -75,6 +85,11 @@ LIGHT_THEME = ThemeTokens(
     shadow="#24111827",
     heat=("#F0F3F8", "#DCE8FB", "#B7D0F8", "#84AEF3", "#4E88ED", "#2F72E8"),
     panel_opacity=100,
+    glass_tint="#F8F9FC",
+    glass_border="#24111318",
+    glass_highlight="#E6FFFFFF",
+    glass_noise=0.06,
+    rail_fill="#E6FAFAFC",
 )
 
 DARK_THEME = ThemeTokens(
@@ -86,8 +101,8 @@ DARK_THEME = ThemeTokens(
     border_hover="#858585",
     text="#E6E6E6",
     value="#FAFAFA",
-    subtext="#A8A8AD",
-    muted="#92929A",
+    subtext="#B4B4BA",
+    muted="#A8A8AE",
     disabled="#55555B",
     accent="#3478F6",
     accent_hover="#5A93FA",
@@ -101,6 +116,11 @@ DARK_THEME = ThemeTokens(
     shadow="#6E000000",
     heat=("#242424", "#28364E", "#294C7A", "#2B62A7", "#2F76D7", "#3B82F6"),
     panel_opacity=100,
+    glass_tint="#16161C",
+    glass_border="#29FFFFFF",
+    glass_highlight="#33FFFFFF",
+    glass_noise=0.08,
+    rail_fill="#E6222228",
 )
 
 
@@ -141,7 +161,7 @@ C_HEAT = DARK_THEME.heat
 PANEL_PADDING = 14
 SECTION_SPACING = 8
 CARD_PADDING = 12
-CARD_RADIUS = 14
+CARD_RADIUS = 8
 CONTROL_RADIUS = 9
 HEADER_HEIGHT = 54
 METRIC_CARD_HEIGHT = 100
@@ -240,12 +260,90 @@ def derive_theme_tokens(
     )
 
 
-def panel_background(color: str, theme: ThemeTokens | None = None) -> QColor:
+def panel_background(
+    color: str,
+    theme: ThemeTokens | None = None,
+    *,
+    blur: bool = False,
+) -> QColor:
     """Return a translucent panel background without fading foreground content."""
     tokens = theme or current_theme()
     result = QColor(color)
-    result.setAlpha(round(255 * tokens.panel_opacity / 100))
+    if blur:
+        alpha = round(255 * (0.70 + (tokens.panel_opacity - 70) / 30 * 0.18))
+    else:
+        alpha = round(255 * tokens.panel_opacity / 100)
+    result.setAlpha(alpha)
     return result
+
+
+@lru_cache(maxsize=1)
+def _glass_noise_pixmap() -> QPixmap:
+    rng = random.Random(20261207)
+    data = bytes(rng.randrange(256) for _ in range(128 * 128))
+    image = QImage(data, 128, 128, 128, QImage.Format.Format_Grayscale8)
+    return QPixmap.fromImage(image.copy())
+
+
+def paint_glass_noise(painter: QPainter, path: QPainterPath, tokens: ThemeTokens) -> None:
+    """Overlay deterministic tiled monochrome grain inside ``path`` without changing alpha."""
+    painter.save()
+    painter.setClipPath(path)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+    painter.setOpacity(tokens.glass_noise)
+    painter.drawTiledPixmap(path.boundingRect(), _glass_noise_pixmap())
+    painter.restore()
+
+
+def paint_glass_panel(
+    painter: QPainter,
+    rect: QRectF,
+    radius: float,
+    fill: QColor,
+    tokens: ThemeTokens,
+) -> None:
+    """Paint a frosted-glass rounded panel with grain, top sheen, highlight, and border."""
+    painter.save()
+    bounds = QRectF(rect)
+    outer = bounds.adjusted(0.5, 0.5, -0.5, -0.5)
+    path = QPainterPath()
+    path.addRoundedRect(outer, radius, radius)
+
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(fill)
+    painter.drawPath(path)
+
+    paint_glass_noise(painter, path, tokens)
+
+    painter.save()
+    painter.setClipPath(path)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+    sheen = QLinearGradient(
+        bounds.topLeft(),
+        QPointF(bounds.left(), bounds.top() + bounds.height() * 0.38),
+    )
+    sheen.setColorAt(0.0, QColor(255, 255, 255, 26))
+    sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+    painter.fillRect(bounds, sheen)
+    painter.restore()
+
+    inner = bounds.adjusted(1.5, 1.5, -1.5, -1.5)
+    inner_radius = max(0.0, radius - 1)
+    inner_path = QPainterPath()
+    inner_path.addRoundedRect(inner, inner_radius, inner_radius)
+    highlight_top = QColor(tokens.glass_highlight)
+    highlight_bottom = QColor(highlight_top)
+    highlight_bottom.setAlpha(0)
+    highlight_gradient = QLinearGradient(
+        inner.topLeft(),
+        QPointF(inner.left(), inner.top() + 10.0),
+    )
+    highlight_gradient.setColorAt(0.0, highlight_top)
+    highlight_gradient.setColorAt(1.0, highlight_bottom)
+    painter.strokePath(inner_path, QPen(QBrush(highlight_gradient), 1))
+
+    painter.strokePath(path, QPen(QColor(tokens.glass_border), 1))
+    painter.restore()
 
 
 def _panel_css(color: str, theme: ThemeTokens) -> str:
@@ -287,7 +385,7 @@ QDialog {{
 QFrame#panelFrame {{
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 18px;
+    border-radius: 8px;
 }}
 QWidget#panelHeader, QWidget#topSection {{
     background: transparent;
@@ -296,7 +394,7 @@ QWidget#panelHeader, QWidget#topSection {{
 QFrame#card {{
     background: {panel_surface};
     border: 1px solid {tokens.border};
-    border-radius: 14px;
+    border-radius: 8px;
 }}
 QFrame#card:hover {{
     background: {panel_elevated};
@@ -305,7 +403,7 @@ QFrame#card:hover {{
 QFrame#settingsCard {{
     background: {tokens.surface};
     border: 1px solid {tokens.border};
-    border-radius: 12px;
+    border-radius: 8px;
 }}
 QFrame#activityTooltip {{
     background: {tokens.elevated};

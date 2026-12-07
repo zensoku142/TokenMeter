@@ -2513,4 +2513,12 @@ MESSAGES = {
         "{message}（HTTP {code}）",
         "{message}(HTTP {code})",
     ),
+    "毛玻璃效果": ("Frosted glass", "毛玻璃效果", "すりガラス効果", "반투명 유리 효과"),
+    "展开面板时模糊背后的窗口，仅 Windows 11 支持": (
+        "Blur the windows behind the expanded panel. Windows 11 only.",
+        "展開面板時模糊背後的視窗，僅支援 Windows 11",
+        "展開したパネルの背後をぼかします（Windows 11 のみ）",
+        "펼친 패널 뒤의 창을 흐리게 표시합니다(Windows 11 전용)",
+    ),
+    "需要 Windows 11": ("Requires Windows 11", "需要 Windows 11", "Windows 11 が必要です", "Windows 11 필요"),
 }

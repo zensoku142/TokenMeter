@@ -18,7 +18,7 @@ from ui.activity import (
     normalize_activity,
 )
 from ui.i18n import bind_text, tr, ui_locale
-from ui.qt_theme import current_theme, panel_background, theme_controller
+from ui.qt_theme import current_theme, theme_controller
 
 
 class ActivityTooltip(QFrame):
@@ -135,8 +135,6 @@ class TokenActivityHeatmap(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        # 仅降低面板底色透明度，格子、文字和悬停边框仍保持清晰可辨。
-        painter.fillRect(self.rect(), panel_background(theme.window, theme))
         self._hits = []
         vertical_step = self.CELL + self.GAP
         # Horizontal spacing expands with the card so the year stays readable

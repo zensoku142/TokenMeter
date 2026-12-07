@@ -1,7 +1,7 @@
 """Optional two-provider desktop view reusing overview cards and collection."""
 
 from PySide6.QtCore import QPoint, QRectF, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QPainter, QPen
+from PySide6.QtGui import QAction, QPainter
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -29,7 +29,13 @@ from ui.qt_panel import (
     set_panel_tool_icon,
 )
 from ui.qt_settings import _SettingsComboBox
-from ui.qt_theme import app_icon, current_theme, panel_background, theme_controller
+from ui.qt_theme import (
+    app_icon,
+    current_theme,
+    paint_glass_panel,
+    panel_background,
+    theme_controller,
+)
 
 
 class _CompactFrame(QFrame):
@@ -38,9 +44,13 @@ class _CompactFrame(QFrame):
         tokens = current_theme()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(tokens.border), 1))
-        painter.setBrush(panel_background(tokens.window, tokens))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 18, 18)
+        paint_glass_panel(
+            painter,
+            QRectF(self.rect()),
+            8,
+            panel_background(tokens.glass_tint, tokens),
+            tokens,
+        )
         painter.end()
         super().paintEvent(event)
 
@@ -66,7 +76,7 @@ class CompactOverview(QDialog):
         root.setContentsMargins(0, 0, 0, 0)
         frame = _CompactFrame()
         frame.setObjectName("panelFrame")
-        frame.setStyleSheet("QFrame#panelFrame { background: transparent; border: 1px solid transparent; border-radius: 18px; }")
+        frame.setStyleSheet("QFrame#panelFrame { background: transparent; border: 1px solid transparent; border-radius: 8px; }")
         frame_layout = QVBoxLayout(frame)
         frame_layout.setContentsMargins(1, 1, 1, 1)
         frame_layout.setSpacing(0)

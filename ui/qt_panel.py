@@ -89,6 +89,7 @@ from ui.qt_theme import (
     current_theme,
     fluent_icon,
     model_usage_color,
+    paint_glass_panel,
     panel_background,
     theme_controller,
 )
@@ -3011,6 +3012,7 @@ class MainPanel(QFrame):
         self.setMaximumSize(PANEL_MAX_WIDTH, PANEL_HEIGHT)
         self._theme_mode = "dark"
         self._resolved_theme = current_theme().name
+        self._glass_blur = False
         self._theme_feedback_message = ""
         self._button_specs: list[tuple[QToolButton, str, QStyle.StandardPixmap, str]] = []
         self._minute_provider_id = ""
@@ -4206,14 +4208,25 @@ class MainPanel(QFrame):
             bind_text(self.light_theme_button, self._theme_feedback_message, method='setToolTip')
             bind_text(self.dark_theme_button, self._theme_feedback_message, method='setToolTip')
 
+    def set_glass_blur(self, active: bool) -> None:
+        active = bool(active)
+        if self._glass_blur == active:
+            return
+        self._glass_blur = active
+        self.update()
+
     def paintEvent(self, event) -> None:
         # 背景独立绘制，透明度预览只需 update，文字和控件保持不透明。
         tokens = current_theme()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(tokens.border), 1))
-        painter.setBrush(panel_background(tokens.window, tokens))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 18, 18)
+        paint_glass_panel(
+            painter,
+            QRectF(self.rect()),
+            8,
+            panel_background(tokens.glass_tint, tokens, blur=self._glass_blur),
+            tokens,
+        )
         painter.end()
         super().paintEvent(event)
 

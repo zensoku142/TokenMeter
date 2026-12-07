@@ -4,8 +4,8 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPalette
 from PySide6.QtWidgets import QApplication, QMenu
 
 from ui.qt_theme import (
@@ -17,6 +17,7 @@ from ui.qt_theme import (
     configure_theme,
     current_theme,
     derive_theme_tokens,
+    paint_glass_panel,
     panel_background,
 )
 
@@ -274,3 +275,59 @@ def test_explicit_mode_ignores_system_change_notifications():
 
     assert controller.mode == "dark"
     assert controller.resolved == "dark"
+
+
+def test_panel_background_blur_opacity_mapping():
+    full = derive_theme_tokens(DARK_THEME, DARK_THEME.accent, 100)
+    low = derive_theme_tokens(DARK_THEME, DARK_THEME.accent, 70)
+
+    assert panel_background(full.glass_tint, full, blur=True).alpha() == 224
+    assert panel_background(low.glass_tint, low, blur=True).alpha() == 178
+    assert panel_background(full.glass_tint, full, blur=False).alpha() == 255
+    assert panel_background(low.glass_tint, low, blur=False).alpha() == round(255 * 0.70)
+
+
+def test_glass_worst_case_background_contrast():
+    for tokens, backdrop in ((DARK_THEME, "#FFFFFF"), (LIGHT_THEME, "#000000")):
+        tint = QColor(tokens.glass_tint)
+        back = QColor(backdrop)
+        # 88% 着色叠在最坏背景上，再按 glass_noise 比例混入中灰 (128, 128, 128)。
+        blended = [
+            0.88 * tint_c + 0.12 * back_c
+            for tint_c, back_c in (
+                (tint.red(), back.red()),
+                (tint.green(), back.green()),
+                (tint.blue(), back.blue()),
+            )
+        ]
+        noise = tokens.glass_noise
+        effective = QColor(
+            round((1.0 - noise) * blended[0] + noise * 128),
+            round((1.0 - noise) * blended[1] + noise * 128),
+            round((1.0 - noise) * blended[2] + noise * 128),
+        ).name()
+
+        for role in (tokens.value, tokens.text, tokens.subtext, tokens.muted):
+            assert _contrast(role, effective) >= 4.5
+        for role in (tokens.success, tokens.warning, tokens.danger):
+            assert _contrast(role, effective) >= 3.0
+
+
+def test_paint_glass_panel_preserves_alpha_and_adds_grain():
+    image = QImage(64, 64, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    fill = QColor(DARK_THEME.glass_tint)
+    fill.setAlpha(178)
+
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    paint_glass_panel(painter, QRectF(0, 0, 64, 64), 8, fill, DARK_THEME)
+    painter.end()
+
+    interior_colors = set()
+    for y in range(4, 60):
+        for x in range(4, 60):
+            pixel = image.pixelColor(x, y)
+            assert abs(pixel.alpha() - 178) <= 1
+            interior_colors.add((pixel.red(), pixel.green(), pixel.blue()))
+    assert len(interior_colors) > 1
