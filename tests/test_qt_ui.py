@@ -7729,3 +7729,82 @@ def test_trend_card_three_columns_summary_and_hidden_axes():
         assert trend.total_caption.text() == ""
     finally:
         trend.close()
+
+
+@pytest.mark.parametrize("view", ["annual", "minute"])
+@pytest.mark.parametrize("language", ["zh-cn", "en", "ja"])
+def test_portrait_panel_body_fits_viewport_without_scrollbars(view, language):
+    import dataclasses
+    from PySide6.QtCore import QRect
+    from ui.i18n import configure_language
+
+    controller = configure_language(APP, language)
+    data = sample_data()
+    if view == "minute":
+        today = date.today().isoformat()
+        minute_usage = []
+        for index, minute in enumerate(range(0, 24 * 60, 60)):
+            for token_type, amount in (
+                ("PROMPT_CACHE_HIT_TOKEN", 3_400 + index * 620),
+                ("PROMPT_CACHE_MISS_TOKEN", 2_100 + index * 540),
+                ("RESPONSE_TOKEN", 1_200 + index * 410),
+            ):
+                minute_usage.append(
+                    {"minute": minute, "token_type": token_type, "token_amount": amount}
+                )
+        data = dataclasses.replace(
+            data,
+            minute_usage=minute_usage,
+            minute_cost_usage=[
+                {"minute": minute, "cost_cny": Decimal("0.05")}
+                for minute in range(0, 24 * 60, 60)
+            ],
+            minute_usage_status="estimated",
+            minute_usage_date=today,
+            minute_usage_days=[today],
+            minute_usage_source="estimated",
+        )
+    panel = MainPanel()
+    panel.update_data(data)
+    if view == "minute":
+        panel._set_activity_view("minute")
+    panel.setFixedSize(PANEL_MIN_WIDTH, panel.preferred_height())
+    panel.show()
+    APP.processEvents()
+    try:
+        body = panel.body_scroll.widget()
+        viewport = panel.body_scroll.viewport()
+        # 设计高度下不出现纵向滚动条，主体也不能被内容撑得比视口宽。
+        assert panel.body_scroll.verticalScrollBar().maximum() == 0
+        assert body.width() == viewport.width()
+        assert body.minimumSizeHint().width() <= viewport.width()
+        for card in (panel.main_card, panel.account_card, panel.trend_card, panel.activity_card):
+            rect = QRect(card.mapTo(viewport, QPoint()), card.size())
+            assert viewport.rect().contains(rect), f"{view}/{language}: {rect} outside {viewport.rect()}"
+    finally:
+        panel.close()
+        controller.set_language("zh-cn")
+
+
+def test_provider_chip_strip_keeps_glass_behind_chips():
+    controller = configure_theme(APP, "dark")
+    panel = MainPanel()
+    panel.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    panel.update_data(sample_data())
+    panel.setFixedSize(PANEL_MIN_WIDTH, panel.preferred_height())
+    panel.show()
+    APP.processEvents()
+    try:
+        panel.set_glass_blur(True)
+        APP.processEvents()
+        image = panel.grab().toImage()
+        assert not panel.provider_shortcuts.autoFillBackground()
+        first_chip = next(iter(panel.provider_shortcuts.buttons.values()))
+        # 两枚胶囊之间的空隙必须和面板留白处一样透出玻璃，不能被内容控件的底色盖住。
+        gap = panel.provider_shortcuts.mapTo(panel, QPoint(first_chip.geometry().right() + 3, 15))
+        padding = QPoint(4, panel.height() // 2)
+        assert image.pixelColor(gap).alpha() == image.pixelColor(padding).alpha() < 255
+    finally:
+        panel.set_glass_blur(False)
+        panel.close()
+        controller.set_mode("dark")

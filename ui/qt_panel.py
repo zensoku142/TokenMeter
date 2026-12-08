@@ -4285,9 +4285,12 @@ class MainPanel(QFrame):
             self.activity_summary.hide()
             return
         margins = self.activity_card.layout().contentsMargins()
-        available = max(0, self.activity_card.width() - margins.left() - margins.right())
-        if available <= 0:
-            available = max(0, self.width() - 2 * PANEL_PADDING_X - margins.left() - margins.right())
+        # 以面板自身宽度为准：卡片宽度会被已显示的汇总撑大，滚动区视口在显示前也可能还没更新。
+        available = self.width() - 2 * PANEL_PADDING_X - margins.left() - margins.right()
+        scroll_bar = self.body_scroll.verticalScrollBar()
+        if scroll_bar.isVisible():
+            available -= scroll_bar.width()
+        available = max(0, available)
         if wrapped:
             spacing = self.minute_details_layout.spacing()
             others = [
@@ -4302,7 +4305,10 @@ class MainPanel(QFrame):
                 for widget in (self.activity_title, self.activity_mode_segment, *self.minute_controls)
                 if not widget.isHidden()
             ]
-        used = sum(widget.sizeHint().width() for widget in others) + spacing * len(others)
+        # 布局按 max(sizeHint, minimumWidth) 分配宽度；图例按钮设置了最小宽度。
+        used = sum(
+            max(widget.sizeHint().width(), widget.minimumWidth()) for widget in others
+        ) + spacing * len(others)
         self.activity_summary.ensurePolished()
         summary_fits = self.activity_summary.sizeHint().width() <= available - used
         self.activity_summary.setVisible(summary_fits)

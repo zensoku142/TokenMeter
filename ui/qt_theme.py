@@ -401,7 +401,7 @@ QDialog {{
 }}
 QFrame#panelFrame {{
     background: transparent;
-    border: 1px solid transparent;
+    border: 0;
     border-radius: 8px;
 }}
 QFrame#panelCard {{

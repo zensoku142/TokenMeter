@@ -651,6 +651,8 @@ class ProviderChipScroll(QScrollArea):
         if previous is not None:
             previous.removeEventFilter(self)
         super().setWidget(widget)
+        # QScrollArea 会把内容控件设为自动填充背景；胶囊行必须透出面板玻璃。
+        widget.setAutoFillBackground(False)
         widget.installEventFilter(self)
         self._update_fade()
 
