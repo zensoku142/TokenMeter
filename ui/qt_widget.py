@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
-from ctypes import wintypes
 from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -57,8 +55,6 @@ if TYPE_CHECKING:
 
 
 DEF_PANEL_W = 820
-WM_SETTINGCHANGE = 0x001A
-WM_DWMCOMPOSITIONCHANGED = 0x031E
 DEF_PANEL_H = 550
 DEF_BALL_SIZE = 88
 MIN_BALL_SIZE = 72
@@ -1072,14 +1068,6 @@ class FloatingWidget(QWidget):
     def _reapply_glass(self) -> None:
         if self._expanded:
             self._apply_native_window_shape(compact=False)
-
-    def nativeEvent(self, event_type, message):
-        if sys.platform == "win32" and bytes(event_type) == b"windows_generic_MSG":
-            msg = wintypes.MSG.from_address(int(message))
-            if msg.message in (WM_SETTINGCHANGE, WM_DWMCOMPOSITIONCHANGED):
-                # 系统透明效果、节电状态等变化后重新判断；延后一拍，等注册表写完。
-                QTimer.singleShot(0, self._reapply_glass)
-        return super().nativeEvent(event_type, message)
 
     def _arrange_expanded(self) -> None:
         panel = self._ensure_panel()

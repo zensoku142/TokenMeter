@@ -7266,24 +7266,30 @@ def test_acrylic_support_detection_and_zero_hwnd_safety(monkeypatch):
     assert set_window_acrylic(0, True) is False
 
 
-def test_acrylic_gradient_and_transparency_allowed_guards(monkeypatch):
+def test_acrylic_gradient_and_remote_session_guard(monkeypatch):
+    import ctypes
     import sys
-    import winreg
-    from ui.qt_backdrop import _acrylic_gradient, transparency_allowed
+    from ui.qt_backdrop import SM_REMOTESESSION, _acrylic_gradient, transparency_allowed
 
     assert _acrylic_gradient("#101013") == 0x01131010
     assert _acrylic_gradient("#FAFAFC") == 0x01FCFAFA
 
-    class _DummyKey:
-        def __enter__(self):
-            return self
+    remote = [1]
+    asked: list[int] = []
 
-        def __exit__(self, *_args):
-            return False
+    def get_metrics(index):
+        asked.append(index)
+        return remote[0]
 
-    monkeypatch.setattr(winreg, "OpenKey", lambda *_args, **_kwargs: _DummyKey())
-    monkeypatch.setattr(winreg, "QueryValueEx", lambda *_args: (0, winreg.REG_DWORD))
+    class _FakeUser32:
+        GetSystemMetrics = staticmethod(get_metrics)
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: _FakeUser32())
     assert transparency_allowed() is False
+    assert asked == [SM_REMOTESESSION]
+
+    remote[0] = 0
+    assert transparency_allowed() is True
 
     monkeypatch.setattr(sys, "platform", "linux")
     assert transparency_allowed() is False
