@@ -79,6 +79,7 @@ from ui.i18n import (
     tr,
 )
 from ui.provider_picker import ProviderPicker
+from ui.qt_backdrop import acrylic_supported
 from ui.qt_theme import DARK_THEME, LIGHT_THEME, current_theme, fluent_icon, theme_controller
 from ui.qt_update import AppUpdateController, PetExtensionWorker
 from updater.client import (
@@ -773,6 +774,16 @@ class SettingsWindow(QDialog):
         )
         appearance_form.addRow(bind_text(QLabel(), ""), self.reset_appearance_button)
         appearance_layout.addWidget(appearance_card)
+        self.glass_effect_check = _SettingsSwitch("毛玻璃效果")
+        self._add_switch_row(
+            appearance_layout,
+            "毛玻璃效果",
+            "展开面板时模糊背后的窗口，仅 Windows 11 支持",
+            self.glass_effect_check,
+        )
+        if not acrylic_supported():
+            self.glass_effect_check.setEnabled(False)
+            bind_text(self.glass_effect_check, "需要 Windows 11", method="setToolTip")
         appearance_layout.addStretch(1)
 
         behavior_layout = self._add_settings_page(
@@ -2594,6 +2605,7 @@ class SettingsWindow(QDialog):
             int(values.get(opacity_key, 100)),
         )
         self.sync_accent_check.setChecked(bool(values.get("UI_SYNC_ACCENT_COLOR", True)))
+        self.glass_effect_check.setChecked(bool(values.get("UI_GLASS_EFFECT", True)))
         self.edge_hide_check.setChecked(bool(values.get("EDGE_HIDE_ENABLED", True)))
         self.codex_reset_alert_check.setChecked(bool(values.get("CODEX_RESET_ALERT_ENABLED", False)))
         self.ring_follow_theme_check.setChecked(bool(values.get("FLOATING_RING_FOLLOW_THEME", True)))
@@ -2714,6 +2726,7 @@ class SettingsWindow(QDialog):
                 if check.isChecked()
             ],
             "UI_THEME": str(self.theme_combo.currentData() or "dark"),
+            "UI_GLASS_EFFECT": self.glass_effect_check.isChecked(),
             "EDGE_HIDE_ENABLED": self.edge_hide_check.isChecked(),
             "FLOATING_STYLE": str(self.floating_style_combo.currentData() or "ball"),
             "BACKGROUND_PROFILE_IDS": [pid for pid, check in self.ring_profile_checks.items() if check.isChecked()],

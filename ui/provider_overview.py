@@ -366,7 +366,7 @@ class ProviderOverview(QWidget):
             self._style_key = key
             self.setStyleSheet(f"""
             QWidget#providerOverview {{ background: transparent; color: {tokens.text}; }}
-            QFrame#overviewCard {{ background: {tokens.surface}; border: 1px solid {divider}; border-radius: 12px; }}
+            QFrame#overviewCard {{ background: {tokens.surface}; border: 1px solid {divider}; border-radius: 8px; }}
             QFrame#overviewCard QLabel {{ background: transparent; color: {tokens.text}; border: none; }}
             QFrame#overviewCard QLabel#overviewValue {{ font-size: 20px; font-weight: 600; }}
             QFrame#overviewCard QLabel#overviewTimestamp {{ color: {tokens.subtext}; }}

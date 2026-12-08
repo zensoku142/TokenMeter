@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, TypeAlias
+from typing import Literal, SupportsFloat, TypeAlias
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QFontDatabase,
     QGuiApplication,
     QIcon,
+    QLinearGradient,
     QPainter,
+    QPainterPath,
     QPalette,
     QPen,
     QPixmap,
@@ -49,6 +53,13 @@ class ThemeTokens:
     shadow: str
     heat: tuple[str, ...]
     panel_opacity: int
+    glass_tint: str
+    glass_border: str
+    glass_highlight: str
+    rail_fill: str
+    chart: str
+    glass_fill: str
+    glass_fill_hover: str
 
 
 LIGHT_THEME = ThemeTokens(
@@ -60,8 +71,8 @@ LIGHT_THEME = ThemeTokens(
     border_hover="#707782",
     text="#25272B",
     value="#111318",
-    subtext="#5E6571",
-    muted="#686F79",
+    subtext="#535A66",
+    muted="#565D69",
     disabled="#A8ADB5",
     accent="#2F72E8",
     accent_hover="#1E61D2",
@@ -75,6 +86,13 @@ LIGHT_THEME = ThemeTokens(
     shadow="#24111827",
     heat=("#F0F3F8", "#DCE8FB", "#B7D0F8", "#84AEF3", "#4E88ED", "#2F72E8"),
     panel_opacity=100,
+    glass_tint="#FAFAFC",
+    glass_border="#14111114",
+    glass_highlight="#F2FFFFFF",
+    rail_fill="#E6FAFAFC",
+    chart="#111114",
+    glass_fill="#0D111114",
+    glass_fill_hover="#17111114",
 )
 
 DARK_THEME = ThemeTokens(
@@ -86,8 +104,8 @@ DARK_THEME = ThemeTokens(
     border_hover="#858585",
     text="#E6E6E6",
     value="#FAFAFA",
-    subtext="#A8A8AD",
-    muted="#92929A",
+    subtext="#B4B4BA",
+    muted="#A8A8AE",
     disabled="#55555B",
     accent="#3478F6",
     accent_hover="#5A93FA",
@@ -101,6 +119,13 @@ DARK_THEME = ThemeTokens(
     shadow="#6E000000",
     heat=("#242424", "#28364E", "#294C7A", "#2B62A7", "#2F76D7", "#3B82F6"),
     panel_opacity=100,
+    glass_tint="#101013",
+    glass_border="#12FFFFFF",
+    glass_highlight="#47FFFFFF",
+    rail_fill="#E61C1C1F",
+    chart="#FFFFFF",
+    glass_fill="#12FFFFFF",
+    glass_fill_hover="#1FFFFFFF",
 )
 
 
@@ -141,7 +166,7 @@ C_HEAT = DARK_THEME.heat
 PANEL_PADDING = 14
 SECTION_SPACING = 8
 CARD_PADDING = 12
-CARD_RADIUS = 14
+CARD_RADIUS = 8
 CONTROL_RADIUS = 9
 HEADER_HEIGHT = 54
 METRIC_CARD_HEIGHT = 100
@@ -236,16 +261,77 @@ def derive_theme_tokens(
         on_accent="#000000" if black_contrast > white_contrast else "#FFFFFF",
         selection=normalized,
         heat=heat,
+        chart=normalized,
         panel_opacity=opacity,
     )
 
 
-def panel_background(color: str, theme: ThemeTokens | None = None) -> QColor:
+def panel_background(
+    color: str,
+    theme: ThemeTokens | None = None,
+    *,
+    blur: bool = False,
+) -> QColor:
     """Return a translucent panel background without fading foreground content."""
     tokens = theme or current_theme()
     result = QColor(color)
-    result.setAlpha(round(255 * tokens.panel_opacity / 100))
+    if blur:
+        alpha = round(255 * (0.15 + (tokens.panel_opacity - 70) / 30 * 0.15))
+    else:
+        alpha = round(255 * tokens.panel_opacity / 100)
+    result.setAlpha(alpha)
     return result
+
+
+def chart_color(tokens: ThemeTokens, strength: float) -> QColor:
+    """Return the chart ink at ``strength`` opacity (clamped to 0–1)."""
+    color = QColor(tokens.chart)
+    color.setAlphaF(max(0.0, min(1.0, float(strength))))
+    return color
+
+
+def chart_bar_colors(
+    values: Sequence[SupportsFloat],
+    tokens: ThemeTokens,
+    highlight: int | None = None,
+) -> list[QColor]:
+    """Value-proportional bar colors: 0.28 + 0.64 × value / peak; the highlighted bar is fully opaque."""
+    numbers = [max(0.0, float(value)) for value in values]
+    peak = max(numbers, default=0.0)
+    colors = []
+    for index, value in enumerate(numbers):
+        if index == highlight:
+            strength = 1.0
+        elif peak <= 0:
+            strength = 0.28
+        else:
+            strength = 0.28 + 0.64 * value / peak
+        colors.append(chart_color(tokens, strength))
+    return colors
+
+
+def paint_glass_panel(
+    painter: QPainter,
+    rect: QRectF,
+    radius: float,
+    fill: QColor,
+    tokens: ThemeTokens,
+) -> None:
+    """Paint a clean glass rounded panel: a flat tint plus a 1px gradient rim."""
+    painter.save()
+    bounds = QRectF(rect)
+    path = QPainterPath()
+    path.addRoundedRect(bounds.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(fill)
+    painter.drawPath(path)
+    # 边缘顶部亮、往下 40% 处过渡到普通描边，替代原来的颗粒、光泽和双层描边。
+    rim = QLinearGradient(bounds.topLeft(), bounds.bottomLeft())
+    rim.setColorAt(0.0, QColor(tokens.glass_highlight))
+    rim.setColorAt(0.4, QColor(tokens.glass_border))
+    rim.setColorAt(1.0, QColor(tokens.glass_border))
+    painter.strokePath(path, QPen(QBrush(rim), 1))
+    painter.restore()
 
 
 def _panel_css(color: str, theme: ThemeTokens) -> str:
@@ -272,6 +358,13 @@ def build_app_style(theme: ThemeTokens | str | None = None) -> str:
     panel_elevated = _panel_css(tokens.elevated, tokens)
     divider = QColor(tokens.border)
     divider_color = f"rgba({divider.red()}, {divider.green()}, {divider.blue()}, 82)"
+    glass_fill = QColor(tokens.glass_fill)
+    glass_fill_css = f"rgba({glass_fill.red()}, {glass_fill.green()}, {glass_fill.blue()}, {glass_fill.alpha()})"
+    glass_fill_hover = QColor(tokens.glass_fill_hover)
+    glass_fill_hover_css = (
+        f"rgba({glass_fill_hover.red()}, {glass_fill_hover.green()}, "
+        f"{glass_fill_hover.blue()}, {glass_fill_hover.alpha()})"
+    )
     return f"""
 QWidget {{
     color: {tokens.text};
@@ -287,7 +380,7 @@ QDialog {{
 QFrame#panelFrame {{
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 18px;
+    border-radius: 8px;
 }}
 QWidget#panelHeader, QWidget#topSection {{
     background: transparent;
@@ -296,7 +389,7 @@ QWidget#panelHeader, QWidget#topSection {{
 QFrame#card {{
     background: {panel_surface};
     border: 1px solid {tokens.border};
-    border-radius: 14px;
+    border-radius: 8px;
 }}
 QFrame#card:hover {{
     background: {panel_elevated};
@@ -305,7 +398,7 @@ QFrame#card:hover {{
 QFrame#settingsCard {{
     background: {tokens.surface};
     border: 1px solid {tokens.border};
-    border-radius: 12px;
+    border-radius: 8px;
 }}
 QFrame#activityTooltip {{
     background: {tokens.elevated};
@@ -416,7 +509,7 @@ QLabel#pricingBadge {{
 }}
 QLabel#pricingBadge[pricingState="peak"] {{
     color: {tokens.warning};
-    background: {tokens.surface};
+    background: {glass_fill_css};
     border-color: {tokens.warning};
 }}
 QLabel#cardTitle, QLabel#metricLabel, QLabel#statLabel {{
@@ -488,8 +581,8 @@ QToolButton#panelToolButton {{
     border-radius: {CONTROL_RADIUS}px;
 }}
 QToolButton#panelToolButton:hover {{
-    background: {tokens.elevated};
-    border-color: {tokens.border_hover};
+    background: {glass_fill_hover_css};
+    border-color: transparent;
 }}
 QToolButton#panelToolButton:pressed {{
     background: {tokens.accent_soft};
@@ -498,12 +591,12 @@ QToolButton#panelToolButton:pressed {{
 QToolButton#panelToolButton:focus {{ border-color: {tokens.accent}; }}
 QToolButton#panelToolButton[role="close"]:hover {{
     color: {tokens.danger};
-    background: {tokens.elevated};
+    background: {glass_fill_hover_css};
     border-color: {tokens.danger};
 }}
 QFrame#themeSegment {{
-    background: {tokens.surface};
-    border: 1px solid {tokens.border};
+    background: {glass_fill_css};
+    border: 1px solid transparent;
     border-radius: {CONTROL_RADIUS}px;
 }}
 QToolButton#themeButton {{
@@ -521,8 +614,8 @@ QToolButton#themeButton[selected="true"] {{
 }}
 QFrame#activityModeSegment,
 QWidget#minuteDateEdit {{
-    background: {tokens.surface};
-    border: 1px solid {tokens.border};
+    background: {glass_fill_css};
+    border: 1px solid transparent;
     border-radius: 6px;
 }}
 QToolButton#activityModeButton {{
@@ -542,8 +635,8 @@ QToolButton#activityModeButton:checked {{
     background: {tokens.selection};
 }}
 QFrame#modelRangeSegment {{
-    background: {tokens.surface};
-    border: 1px solid {tokens.border};
+    background: {glass_fill_css};
+    border: 1px solid transparent;
     border-radius: 6px;
 }}
 QToolButton#modelRangeButton {{
@@ -565,7 +658,7 @@ QLabel#modelCreditValue {{ color: {tokens.value}; font-size: 11px; font-weight: 
 QLabel#modelCreditShare {{ color: {tokens.subtext}; font-size: 9px; }}
 QLabel#modelCreditCount {{ color: {tokens.subtext}; font-size: 10px; }}
 QProgressBar#modelCreditBar {{
-    background: {tokens.surface};
+    background: {glass_fill_css};
     border: 0;
     border-radius: 2px;
 }}

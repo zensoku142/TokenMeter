@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from PySide6.QtCore import QPoint, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPen
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
 
 from ui.activity import (
@@ -18,7 +18,7 @@ from ui.activity import (
     normalize_activity,
 )
 from ui.i18n import bind_text, tr, ui_locale
-from ui.qt_theme import current_theme, panel_background, theme_controller
+from ui.qt_theme import current_theme, theme_controller
 
 
 class ActivityTooltip(QFrame):
@@ -86,9 +86,12 @@ class TokenActivityHeatmap(QWidget):
         # 固定格子与月份区域的垂直尺寸；底部图例移除后不保留占位。
         self.setMinimumWidth(width)
         self.setFixedHeight(height)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        # The custom painter already owns the transparent canvas. Avoid a local
-        # stylesheet here because Qt cascades it into the child tooltip surface.
+        # 通过调色板设透明底色而非 WA_TranslucentBackground，避免同时开启
+        # WA_NoSystemBackground 导致父面板 grab() 截图在热力图区域出现透明空洞；
+        # 也不使用局部样式表，防止级联覆盖子组件 tooltip 的表面样式。
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window, QColor(0, 0, 0, 0))
+        self.setPalette(palette)
         self._tooltip = ActivityTooltip(self)
         theme_controller().changed.connect(self._on_theme_changed)
 
@@ -135,8 +138,6 @@ class TokenActivityHeatmap(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        # 仅降低面板底色透明度，格子、文字和悬停边框仍保持清晰可辨。
-        painter.fillRect(self.rect(), panel_background(theme.window, theme))
         self._hits = []
         vertical_step = self.CELL + self.GAP
         # Horizontal spacing expands with the card so the year stays readable
@@ -183,28 +184,14 @@ class TokenActivityHeatmap(QWidget):
                 color = QColor(theme.heat[0])
             else:
                 color = QColor(theme.heat[self._levels.get(day.date, 0)])
-            level = self._levels.get(day.date, 0) if in_range else 0
-            if level > 0:
-                # Keep the selected blue depth visible at 11 px without letting
-                # the halo overpower the surrounding panel content.
-                glow = QColor(color)
-                glow.setAlpha(14 + level * 4)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(glow)
-                painter.drawRoundedRect(rect.adjusted(-0.8, -0.8, 0.8, 0.8), 3.2, 3.2)
-                painter.setBrush(color)
-            else:
-                painter.setBrush(color)
+            painter.setBrush(color)
             if day.date == self._hovered:
                 painter.setPen(QPen(QColor(theme.border_hover), 1.5))
             elif day.date == self._period.end:
                 painter.setPen(QPen(QColor(theme.accent), 1.2))
             else:
-                # Heatmap cells are decorative density marks, so their edges stay
-                # quieter than interactive control boundaries in both themes.
-                factor = 112 if level > 0 else 108
-                edge = color.lighter(factor) if theme.name == "dark" else color.darker(factor)
-                painter.setPen(QPen(edge, 0.7))
+                # 格子不加描边和光晕，保持干净的平面色块。
+                painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(rect, 2.8, 2.8)
             if day.date <= self._period.end:
                 self._hits.append((rect, day))

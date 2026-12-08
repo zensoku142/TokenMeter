@@ -7206,3 +7206,223 @@ def test_workbuddy_purchased_credits_stay_visible_in_the_card_area(monkeypatch):
     assert panel.today_card.detail.isHidden()
     assert panel.today_card.title_label.text() == "剩余积分"
     panel.close()
+
+
+def test_heatmap_leaves_background_transparent():
+    from PySide6.QtGui import QImage, QRegion
+    from ui.qt_heatmap import TokenActivityHeatmap
+
+    heatmap = TokenActivityHeatmap()
+    heatmap.resize(heatmap.minimumWidth(), heatmap.height())
+    image = QImage(heatmap.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    heatmap.render(image, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+
+    # 左上角 (2, 2) 位于星期标签与月份标签之外的空白区域，应完全透明。
+    assert image.pixelColor(2, 2).alpha() == 0
+    heatmap.close()
+
+
+def test_panel_grab_preserves_glass_behind_heatmap():
+    controller = configure_theme(APP, "dark")
+    panel = MainPanel()
+    panel.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    panel.update_data(sample_data())
+    panel.show()
+    APP.processEvents()
+    try:
+        assert panel.activity.isVisible()
+        point = panel.activity.mapTo(panel, QPoint(2, 2))
+
+        controller.preview_appearance("dark", controller.tokens.accent, 70)
+        APP.processEvents()
+        low_opacity = panel.grab().toImage().pixelColor(point)
+        assert low_opacity.alpha() == 178
+
+        controller.preview_appearance("dark", controller.tokens.accent, 100)
+        panel.set_glass_blur(True)
+        APP.processEvents()
+        blurred = panel.grab().toImage().pixelColor(point)
+        assert blurred.alpha() == 76
+    finally:
+        panel.set_glass_blur(False)
+        controller.set_appearance("dark", controller.tokens.accent, 100)
+        panel.close()
+        controller.set_mode("dark")
+
+
+def test_acrylic_support_detection_and_zero_hwnd_safety(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from PySide6.QtGui import QGuiApplication
+    from ui.qt_backdrop import acrylic_supported, set_window_acrylic
+
+    assert acrylic_supported() is False
+
+    monkeypatch.setattr(QGuiApplication, "platformName", lambda: "windows")
+    monkeypatch.setattr(sys, "getwindowsversion", lambda: SimpleNamespace(build=19045))
+    assert acrylic_supported() is False
+
+    assert set_window_acrylic(0, True) is False
+
+
+def test_acrylic_gradient_and_remote_session_guard(monkeypatch):
+    import ctypes
+    import sys
+    from ui.qt_backdrop import SM_REMOTESESSION, _acrylic_gradient, transparency_allowed
+
+    assert _acrylic_gradient("#101013") == 0x01131010
+    assert _acrylic_gradient("#FAFAFC") == 0x01FCFAFA
+
+    remote = [1]
+    asked: list[int] = []
+
+    def get_metrics(index):
+        asked.append(index)
+        return remote[0]
+
+    class _FakeUser32:
+        GetSystemMetrics = staticmethod(get_metrics)
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: _FakeUser32())
+    assert transparency_allowed() is False
+    assert asked == [SM_REMOTESESSION]
+
+    remote[0] = 0
+    assert transparency_allowed() is True
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert transparency_allowed() is False
+
+
+def test_floating_widget_toggles_acrylic_blur_on_expand_collapse_and_config_change(monkeypatch):
+    from ui.qt_theme import theme_controller
+
+    calls: list[tuple[int, bool, str]] = []
+    allowed = [True]
+
+    def fake_set_acrylic(hwnd: int, enabled: bool, tint: str = "#000000") -> bool:
+        calls.append((hwnd, enabled, tint))
+        return enabled
+
+    monkeypatch.setattr("ui.qt_widget.acrylic_supported", lambda: True)
+    monkeypatch.setattr("ui.qt_widget.transparency_allowed", lambda: allowed[0])
+    monkeypatch.setattr("ui.qt_widget.set_window_acrylic", fake_set_acrylic)
+    monkeypatch.setattr(config_manager, "save_widget_position", lambda _x, _y: None)
+    config_manager.save_config({"UI_GLASS_EFFECT": True})
+    controller = configure_theme(APP, "dark")
+
+    with patch("ui.qt_widget.FloatingWidget.refresh"):
+        widget = FloatingWidget()
+        try:
+            calls.clear()
+            widget.expand_panel()
+            assert widget.panel is not None
+            assert calls[-1][1:] == (True, current_theme().glass_tint)
+            assert widget.panel._glass_blur is True
+
+            widget.collapse_panel()
+            assert calls[-1][1] is False
+            assert widget.panel._glass_blur is False
+
+            widget.expand_panel()
+            assert calls[-1][1:] == (True, DARK_THEME.glass_tint)
+            assert widget.panel._glass_blur is True
+
+            theme_controller().set_mode("light")
+            assert calls[-1][1:] == (True, LIGHT_THEME.glass_tint)
+            assert widget.panel._glass_blur is True
+
+            allowed[0] = False
+            widget._reapply_glass()
+            assert calls[-1][1] is False
+            assert widget.panel._glass_blur is False
+
+            allowed[0] = True
+            widget._reapply_glass()
+            assert calls[-1][1:] == (True, LIGHT_THEME.glass_tint)
+            assert widget.panel._glass_blur is True
+
+            config_manager.save_config({"UI_GLASS_EFFECT": False})
+            widget._on_config_saved()
+            assert calls[-1][1] is False
+            assert widget.panel._glass_blur is False
+        finally:
+            controller.set_mode("dark")
+            widget._closed = True
+            widget.hide()
+
+
+def test_trend_bars_use_monochrome_chart_while_minute_chart_keeps_accent():
+    controller = configure_theme(APP, "dark")
+    trend = TrendCard()
+    minute = MinuteUsageChart()
+    rows = [
+        {
+            "minute": 600,
+            "token_type": "PROMPT_CACHE_MISS_TOKEN",
+            "token_amount": 10,
+        }
+    ]
+    try:
+        tokens = current_theme()
+        trend.set_rows(sample_data().daily_usage, date.today())
+        brushes = trend._series.opts["brushes"]
+        assert brushes
+        chart_rgb = QColor(tokens.chart).getRgb()[:3]
+        assert all(brush.color().getRgb()[:3] == chart_rgb for brush in brushes)
+        peak_index = max(range(len(trend._values)), key=lambda i: trend._values[i])
+        assert brushes[peak_index].color().alpha() == max(brush.color().alpha() for brush in brushes)
+
+        trend._hover_index = 0
+        trend.refresh_theme()
+        assert trend._series.opts["brushes"][0].color().alpha() == 255
+
+        minute.set_rows(rows, "recorded", chart_type="bar")
+        bar = minute._bars["PROMPT_CACHE_MISS_TOKEN"]
+        assert bar.opts["brush"].color().name().upper() == tokens.accent.upper()
+    finally:
+        trend.close()
+        minute.close()
+        controller.set_mode("dark")
+
+
+def test_settings_glass_effect_switch_round_trip_and_disabled_when_unsupported(monkeypatch):
+    values = dict(DEFAULT_CONFIG)
+    values["UI_GLASS_EFFECT"] = False
+
+    monkeypatch.setattr("ui.qt_settings.acrylic_supported", lambda: True)
+    with (
+        patch("ui.qt_settings.config_manager.load_config", return_value=values),
+        patch("ui.qt_settings.config_manager.all_config", return_value=values),
+        patch("ui.qt_settings.config_manager.get", side_effect=values.get),
+        patch("ui.qt_settings.config_manager.pending_data_dir", return_value=None),
+        patch("ui.qt_settings.config_manager.save_config", side_effect=lambda data: values.update(data)),
+    ):
+        window = SettingsWindow()
+        try:
+            assert window.glass_effect_check.isEnabled()
+            assert window.glass_effect_check.isChecked() is False
+            window.glass_effect_check.setChecked(True)
+            assert window._values()["UI_GLASS_EFFECT"] is True
+        finally:
+            window._save_pending = False
+            window._save_timer.stop()
+            window._appearance_save_timer.stop()
+            window.close()
+
+    monkeypatch.setattr("ui.qt_settings.acrylic_supported", lambda: False)
+    with (
+        patch("ui.qt_settings.config_manager.load_config", return_value=values),
+        patch("ui.qt_settings.config_manager.all_config", return_value=values),
+        patch("ui.qt_settings.config_manager.get", side_effect=values.get),
+        patch("ui.qt_settings.config_manager.pending_data_dir", return_value=None),
+    ):
+        unsupported_window = SettingsWindow()
+        try:
+            assert not unsupported_window.glass_effect_check.isEnabled()
+        finally:
+            unsupported_window._save_pending = False
+            unsupported_window._save_timer.stop()
+            unsupported_window._appearance_save_timer.stop()
+            unsupported_window.close()

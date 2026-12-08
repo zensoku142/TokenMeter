@@ -901,6 +901,14 @@ class ConfigTests(unittest.TestCase):
                 config_manager.clear_pending_update_cleanup()
                 self.assertEqual(config_manager.load_pending_update_cleanup(), {})
 
+    def test_ui_glass_effect_default_and_bool_validation(self):
+        defaults = config_manager.validate_config({})
+        self.assertTrue(defaults["UI_GLASS_EFFECT"])
+        disabled = config_manager.validate_config({"UI_GLASS_EFFECT": "false"})
+        self.assertFalse(disabled["UI_GLASS_EFFECT"])
+        enabled = config_manager.validate_config({"UI_GLASS_EFFECT": "true"})
+        self.assertTrue(enabled["UI_GLASS_EFFECT"])
+
 
 if __name__ == "__main__":
     unittest.main()

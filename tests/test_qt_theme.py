@@ -1,11 +1,12 @@
+from decimal import Decimal
 import os
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPalette
 from PySide6.QtWidgets import QApplication, QMenu
 
 from ui.qt_theme import (
@@ -14,9 +15,12 @@ from ui.qt_theme import (
     ThemeController,
     app_icon,
     build_app_style,
+    chart_bar_colors,
+    chart_color,
     configure_theme,
     current_theme,
     derive_theme_tokens,
+    paint_glass_panel,
     panel_background,
 )
 
@@ -274,3 +278,97 @@ def test_explicit_mode_ignores_system_change_notifications():
 
     assert controller.mode == "dark"
     assert controller.resolved == "dark"
+
+
+def test_panel_background_blur_opacity_mapping():
+    full = derive_theme_tokens(DARK_THEME, DARK_THEME.accent, 100)
+    low = derive_theme_tokens(DARK_THEME, DARK_THEME.accent, 70)
+
+    assert panel_background(full.glass_tint, full, blur=True).alpha() == 76
+    assert panel_background(low.glass_tint, low, blur=True).alpha() == 38
+    assert panel_background(full.glass_tint, full, blur=False).alpha() == 255
+    assert panel_background(low.glass_tint, low, blur=False).alpha() == round(255 * 0.70)
+
+
+def test_glass_worst_case_background_contrast():
+    # 来自 Windows 11 26200 实测：亚克力亮度归一后的最坏背景色（深色背白、浅色背黑）。
+    worst_backdrops = (
+        (DARK_THEME, (60, 60, 61)),
+        (LIGHT_THEME, (224, 224, 226)),
+    )
+    for tokens, back_rgb in worst_backdrops:
+        tint = QColor(tokens.glass_tint)
+        for alpha in (0.15, 0.30):
+            effective = QColor(
+                round(alpha * tint.red() + (1.0 - alpha) * back_rgb[0]),
+                round(alpha * tint.green() + (1.0 - alpha) * back_rgb[1]),
+                round(alpha * tint.blue() + (1.0 - alpha) * back_rgb[2]),
+            ).name()
+            for role in (tokens.value, tokens.text, tokens.subtext, tokens.muted):
+                assert _contrast(role, effective) >= 4.5
+            for role in (tokens.success, tokens.warning, tokens.danger):
+                assert _contrast(role, effective) >= 3.0
+
+
+def test_paint_glass_panel_is_flat_with_gradient_rim():
+    image = QImage(64, 64, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    fill = QColor(DARK_THEME.glass_tint)
+    fill.setAlpha(76)
+
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    paint_glass_panel(painter, QRectF(0, 0, 64, 64), 8, fill, DARK_THEME)
+    painter.end()
+
+    interior_colors = set()
+    for y in range(4, 60):
+        for x in range(4, 60):
+            pixel = image.pixelColor(x, y)
+            assert abs(pixel.alpha() - 76) <= 1
+            interior_colors.add((pixel.red(), pixel.green(), pixel.blue()))
+    assert len(interior_colors) == 1
+    assert image.pixelColor(32, 0).lightness() > image.pixelColor(32, 63).lightness()
+
+
+def test_chart_color_and_bar_colors_scale_with_value_and_highlight():
+    assert chart_color(DARK_THEME, -0.5).alpha() == 0
+    assert chart_color(DARK_THEME, 1.5).alpha() == 255
+
+    bars = chart_bar_colors([Decimal("0"), Decimal("5"), Decimal("10")], DARK_THEME, highlight=1)
+    assert len(bars) == 3
+    assert bars[2].alpha() == chart_color(DARK_THEME, 0.92).alpha()
+    assert bars[1].alpha() == 255
+    assert bars[0].alpha() == chart_color(DARK_THEME, 0.28).alpha()
+
+    zeros = chart_bar_colors([Decimal("0"), Decimal("0")], LIGHT_THEME)
+    expected_zero_alpha = chart_color(LIGHT_THEME, 0.28).alpha()
+    assert [color.alpha() for color in zeros] == [expected_zero_alpha, expected_zero_alpha]
+
+
+def test_derive_theme_tokens_updates_chart_only_for_custom_accent():
+    dark_default = derive_theme_tokens(DARK_THEME, DARK_THEME.accent, 100)
+    light_default = derive_theme_tokens(LIGHT_THEME, LIGHT_THEME.accent, 100)
+    assert dark_default.chart == "#FFFFFF"
+    assert light_default.chart == "#111114"
+
+    custom = derive_theme_tokens(DARK_THEME, "#D14C2F", 85)
+    assert custom.chart == "#D14C2F"
+    assert custom.heat[0] == DARK_THEME.heat[0]
+    assert custom.heat[-1] == "#D14C2F"
+    assert len(set(custom.heat)) == 6
+
+
+def test_build_app_style_uses_glass_fill_for_segmented_controls():
+    for tokens in (DARK_THEME, LIGHT_THEME):
+        style = build_app_style(tokens)
+        fill = QColor(tokens.glass_fill)
+        expected = f"background: rgba({fill.red()}, {fill.green()}, {fill.blue()}, {fill.alpha()});"
+        for selector in (
+            "QFrame#themeSegment",
+            "QFrame#activityModeSegment",
+            "QFrame#modelRangeSegment",
+        ):
+            rule = style.split(selector, 1)[1].split("}", 1)[0]
+            assert expected in rule
+            assert f"background: {tokens.surface};" not in rule
