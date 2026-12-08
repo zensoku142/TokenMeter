@@ -796,7 +796,6 @@ class LightRingWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         border = QColor(theme.border)
         border.setAlpha(130)
-        # 使用柔和的主题表面，保持文字和品牌图标不受窗口整体透明度影响。
         side = self._edge_side()
         if side:
             # 上下凹弧与屏幕边缘相接；离开边缘后不保留伸出的肩部。
@@ -823,6 +822,7 @@ class LightRingWidget(QWidget):
         for width, alpha in ((5, 16), (3, 28)):
             shadow.setAlpha(alpha)
             painter.strokePath(path, QPen(shadow, width))
+        # 使用柔和的主题表面，保持文字和品牌图标不受窗口整体透明度影响。
         painter.fillPath(path, QColor(theme.rail_fill))
         paint_glass_noise(painter, path, theme)
         painter.strokePath(path, QPen(border, 1))

@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from PySide6.QtCore import QPoint, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPen
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
 
 from ui.activity import (
@@ -86,9 +86,12 @@ class TokenActivityHeatmap(QWidget):
         # 固定格子与月份区域的垂直尺寸；底部图例移除后不保留占位。
         self.setMinimumWidth(width)
         self.setFixedHeight(height)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        # The custom painter already owns the transparent canvas. Avoid a local
-        # stylesheet here because Qt cascades it into the child tooltip surface.
+        # 通过调色板设透明底色而非 WA_TranslucentBackground，避免同时开启
+        # WA_NoSystemBackground 导致父面板 grab() 截图在热力图区域出现透明空洞；
+        # 也不使用局部样式表，防止级联覆盖子组件 tooltip 的表面样式。
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window, QColor(0, 0, 0, 0))
+        self.setPalette(palette)
         self._tooltip = ActivityTooltip(self)
         theme_controller().changed.connect(self._on_theme_changed)
 

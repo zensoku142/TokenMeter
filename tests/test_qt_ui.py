@@ -7223,6 +7223,34 @@ def test_heatmap_leaves_background_transparent():
     heatmap.close()
 
 
+def test_panel_grab_preserves_glass_behind_heatmap():
+    controller = configure_theme(APP, "dark")
+    panel = MainPanel()
+    panel.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    panel.update_data(sample_data())
+    panel.show()
+    APP.processEvents()
+    try:
+        assert panel.activity.isVisible()
+        point = panel.activity.mapTo(panel, QPoint(2, 2))
+
+        controller.preview_appearance("dark", controller.tokens.accent, 70)
+        APP.processEvents()
+        low_opacity = panel.grab().toImage().pixelColor(point)
+        assert low_opacity.alpha() == 178
+
+        controller.preview_appearance("dark", controller.tokens.accent, 100)
+        panel.set_glass_blur(True)
+        APP.processEvents()
+        blurred = panel.grab().toImage().pixelColor(point)
+        assert blurred.alpha() == 224
+    finally:
+        panel.set_glass_blur(False)
+        controller.set_appearance("dark", controller.tokens.accent, 100)
+        panel.close()
+        controller.set_mode("dark")
+
+
 def test_acrylic_support_detection_and_zero_hwnd_safety(monkeypatch):
     import sys
     from types import SimpleNamespace
