@@ -184,28 +184,14 @@ class TokenActivityHeatmap(QWidget):
                 color = QColor(theme.heat[0])
             else:
                 color = QColor(theme.heat[self._levels.get(day.date, 0)])
-            level = self._levels.get(day.date, 0) if in_range else 0
-            if level > 0:
-                # Keep the selected blue depth visible at 11 px without letting
-                # the halo overpower the surrounding panel content.
-                glow = QColor(color)
-                glow.setAlpha(14 + level * 4)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(glow)
-                painter.drawRoundedRect(rect.adjusted(-0.8, -0.8, 0.8, 0.8), 3.2, 3.2)
-                painter.setBrush(color)
-            else:
-                painter.setBrush(color)
+            painter.setBrush(color)
             if day.date == self._hovered:
                 painter.setPen(QPen(QColor(theme.border_hover), 1.5))
             elif day.date == self._period.end:
                 painter.setPen(QPen(QColor(theme.accent), 1.2))
             else:
-                # Heatmap cells are decorative density marks, so their edges stay
-                # quieter than interactive control boundaries in both themes.
-                factor = 112 if level > 0 else 108
-                edge = color.lighter(factor) if theme.name == "dark" else color.darker(factor)
-                painter.setPen(QPen(edge, 0.7))
+                # 格子不加描边和光晕，保持干净的平面色块。
+                painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(rect, 2.8, 2.8)
             if day.date <= self._period.end:
                 self._hits.append((rect, day))

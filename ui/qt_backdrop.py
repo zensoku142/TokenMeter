@@ -6,7 +6,7 @@ import ctypes
 import sys
 from ctypes import wintypes
 
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QColor, QGuiApplication
 
 
 class ACCENT_POLICY(ctypes.Structure):
@@ -26,13 +26,30 @@ class WINDOWCOMPOSITIONATTRIBDATA(ctypes.Structure):
     ]
 
 
+class SYSTEM_POWER_STATUS(ctypes.Structure):
+    _fields_ = [
+        ("ACLineStatus", ctypes.c_ubyte),
+        ("BatteryFlag", ctypes.c_ubyte),
+        ("BatteryLifePercent", ctypes.c_ubyte),
+        ("SystemStatusFlag", ctypes.c_ubyte),
+        ("BatteryLifeTime", wintypes.DWORD),
+        ("BatteryFullLifeTime", wintypes.DWORD),
+    ]
+
+
 WCA_ACCENT_POLICY = 19
 ACCENT_DISABLED = 0
 ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
-ACRYLIC_GRADIENT = 0x01241E1E  # AABBGGRR，alpha=1：系统着色几乎透明，颜色全由 Qt 绘制
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWCP_DONOTROUND = 1
 DWMWCP_ROUND = 2
+SM_REMOTESESSION = 0x1000
+
+
+def _acrylic_gradient(tint: str) -> int:
+    """AABBGGRR with alpha 1: DWM pulls the backdrop luminosity toward this color; Qt paints the visible tint."""
+    color = QColor(tint)
+    return 0x01000000 | (color.blue() << 16) | (color.green() << 8) | color.red()
 
 
 def _set_dwm_attribute(dwm, hwnd: int, attribute: int, value: int) -> bool:
@@ -58,7 +75,45 @@ def acrylic_supported() -> bool:
         return False
 
 
-def set_window_acrylic(hwnd: int, enabled: bool) -> bool:
+def transparency_allowed() -> bool:
+    """Return False when system transparency is disabled, remote, or in battery saver."""
+    # 这些情况下 DWM 不画模糊，只剩几乎透明的底色，文字会看不清。
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as key:
+            value, _reg_type = winreg.QueryValueEx(key, "EnableTransparency")
+            if value == 0:
+                return False
+    except OSError:
+        pass
+
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        get_metrics = user32.GetSystemMetrics
+        get_metrics.argtypes = (ctypes.c_int,)
+        get_metrics.restype = ctypes.c_int
+        if get_metrics(SM_REMOTESESSION) != 0:
+            return False
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        get_power_status = kernel32.GetSystemPowerStatus
+        get_power_status.argtypes = (ctypes.POINTER(SYSTEM_POWER_STATUS),)
+        get_power_status.restype = wintypes.BOOL
+        status = SYSTEM_POWER_STATUS()
+        if get_power_status(ctypes.byref(status)) and (status.SystemStatusFlag & 1):
+            return False
+    except (AttributeError, OSError):
+        return False
+    return True
+
+
+def set_window_acrylic(hwnd: int, enabled: bool, tint: str = "#000000") -> bool:
     """Enable or disable Windows 11 acrylic blur-behind for a native window handle."""
     if sys.platform != "win32" or not hwnd:
         return False
@@ -90,7 +145,7 @@ def set_window_acrylic(hwnd: int, enabled: bool) -> bool:
             policy = ACCENT_POLICY(
                 ACCENT_ENABLE_ACRYLICBLURBEHIND,
                 2,
-                ACRYLIC_GRADIENT,
+                _acrylic_gradient(tint),
                 0,
             )
             data = WINDOWCOMPOSITIONATTRIBDATA(

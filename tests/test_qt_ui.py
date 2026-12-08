@@ -7243,7 +7243,7 @@ def test_panel_grab_preserves_glass_behind_heatmap():
         panel.set_glass_blur(True)
         APP.processEvents()
         blurred = panel.grab().toImage().pixelColor(point)
-        assert blurred.alpha() == 224
+        assert blurred.alpha() == 76
     finally:
         panel.set_glass_blur(False)
         controller.set_appearance("dark", controller.tokens.accent, 100)
@@ -7266,17 +7266,45 @@ def test_acrylic_support_detection_and_zero_hwnd_safety(monkeypatch):
     assert set_window_acrylic(0, True) is False
 
 
-def test_floating_widget_toggles_acrylic_blur_on_expand_collapse_and_config_change(monkeypatch):
-    calls: list[tuple[int, bool]] = []
+def test_acrylic_gradient_and_transparency_allowed_guards(monkeypatch):
+    import sys
+    import winreg
+    from ui.qt_backdrop import _acrylic_gradient, transparency_allowed
 
-    def fake_set_acrylic(hwnd: int, enabled: bool) -> bool:
-        calls.append((hwnd, enabled))
+    assert _acrylic_gradient("#101013") == 0x01131010
+    assert _acrylic_gradient("#FAFAFC") == 0x01FCFAFA
+
+    class _DummyKey:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(winreg, "OpenKey", lambda *_args, **_kwargs: _DummyKey())
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda *_args: (0, winreg.REG_DWORD))
+    assert transparency_allowed() is False
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert transparency_allowed() is False
+
+
+def test_floating_widget_toggles_acrylic_blur_on_expand_collapse_and_config_change(monkeypatch):
+    from ui.qt_theme import theme_controller
+
+    calls: list[tuple[int, bool, str]] = []
+    allowed = [True]
+
+    def fake_set_acrylic(hwnd: int, enabled: bool, tint: str = "#000000") -> bool:
+        calls.append((hwnd, enabled, tint))
         return enabled
 
     monkeypatch.setattr("ui.qt_widget.acrylic_supported", lambda: True)
+    monkeypatch.setattr("ui.qt_widget.transparency_allowed", lambda: allowed[0])
     monkeypatch.setattr("ui.qt_widget.set_window_acrylic", fake_set_acrylic)
     monkeypatch.setattr(config_manager, "save_widget_position", lambda _x, _y: None)
     config_manager.save_config({"UI_GLASS_EFFECT": True})
+    controller = configure_theme(APP, "dark")
 
     with patch("ui.qt_widget.FloatingWidget.refresh"):
         widget = FloatingWidget()
@@ -7284,7 +7312,7 @@ def test_floating_widget_toggles_acrylic_blur_on_expand_collapse_and_config_chan
             calls.clear()
             widget.expand_panel()
             assert widget.panel is not None
-            assert calls[-1][1] is True
+            assert calls[-1][1:] == (True, current_theme().glass_tint)
             assert widget.panel._glass_blur is True
 
             widget.collapse_panel()
@@ -7292,7 +7320,21 @@ def test_floating_widget_toggles_acrylic_blur_on_expand_collapse_and_config_chan
             assert widget.panel._glass_blur is False
 
             widget.expand_panel()
-            assert calls[-1][1] is True
+            assert calls[-1][1:] == (True, DARK_THEME.glass_tint)
+            assert widget.panel._glass_blur is True
+
+            theme_controller().set_mode("light")
+            assert calls[-1][1:] == (True, LIGHT_THEME.glass_tint)
+            assert widget.panel._glass_blur is True
+
+            allowed[0] = False
+            widget._reapply_glass()
+            assert calls[-1][1] is False
+            assert widget.panel._glass_blur is False
+
+            allowed[0] = True
+            widget._reapply_glass()
+            assert calls[-1][1:] == (True, LIGHT_THEME.glass_tint)
             assert widget.panel._glass_blur is True
 
             config_manager.save_config({"UI_GLASS_EFFECT": False})
@@ -7300,8 +7342,43 @@ def test_floating_widget_toggles_acrylic_blur_on_expand_collapse_and_config_chan
             assert calls[-1][1] is False
             assert widget.panel._glass_blur is False
         finally:
+            controller.set_mode("dark")
             widget._closed = True
             widget.hide()
+
+
+def test_trend_bars_use_monochrome_chart_while_minute_chart_keeps_accent():
+    controller = configure_theme(APP, "dark")
+    trend = TrendCard()
+    minute = MinuteUsageChart()
+    rows = [
+        {
+            "minute": 600,
+            "token_type": "PROMPT_CACHE_MISS_TOKEN",
+            "token_amount": 10,
+        }
+    ]
+    try:
+        tokens = current_theme()
+        trend.set_rows(sample_data().daily_usage, date.today())
+        brushes = trend._series.opts["brushes"]
+        assert brushes
+        chart_rgb = QColor(tokens.chart).getRgb()[:3]
+        assert all(brush.color().getRgb()[:3] == chart_rgb for brush in brushes)
+        peak_index = max(range(len(trend._values)), key=lambda i: trend._values[i])
+        assert brushes[peak_index].color().alpha() == max(brush.color().alpha() for brush in brushes)
+
+        trend._hover_index = 0
+        trend.refresh_theme()
+        assert trend._series.opts["brushes"][0].color().alpha() == 255
+
+        minute.set_rows(rows, "recorded", chart_type="bar")
+        bar = minute._bars["PROMPT_CACHE_MISS_TOKEN"]
+        assert bar.opts["brush"].color().name().upper() == tokens.accent.upper()
+    finally:
+        trend.close()
+        minute.close()
+        controller.set_mode("dark")
 
 
 def test_settings_glass_effect_switch_round_trip_and_disabled_when_unsupported(monkeypatch):

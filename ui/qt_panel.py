@@ -86,6 +86,7 @@ from ui.provider_picker import ProviderManagerButton, ProviderPicker as Provider
 from ui.provider_overview import openai_balance_details, openai_status_message
 from ui.qt_theme import (
     app_icon,
+    chart_bar_colors,
     current_theme,
     fluent_icon,
     model_usage_color,
@@ -1118,8 +1119,8 @@ class TrendCard(QFrame):
             x=self._bar_positions,
             height=self._values,
             width=self._bar_width,
-            pen=pg.mkPen(tokens.accent),
-            brush=pg.mkBrush(tokens.accent),
+            pen=pg.mkPen(None),
+            brush=pg.mkBrush(tokens.chart),
         )
         self.plot.addItem(self._series)
         self.plot.getAxis("bottom").setTicks(
@@ -1253,33 +1254,13 @@ class TrendCard(QFrame):
                 )
             for model, label in self._legend_labels.items():
                 label.setStyleSheet(f"color: {self._model_color(model).name()};")
-        elif self._series is not None:
-            if self._hover_index is None:
-                self._series.setOpts(
-                    pens=None,
-                    brushes=None,
-                    pen=pg.mkPen(tokens.accent),
-                    brush=pg.mkBrush(tokens.accent),
-                )
-            else:
-                self._series.setOpts(
-                    pens=[
-                        pg.mkPen(
-                            tokens.accent_hover
-                            if index == self._hover_index
-                            else tokens.accent
-                        )
-                        for index in range(len(self._values))
-                    ],
-                    brushes=[
-                        pg.mkBrush(
-                            tokens.accent_hover
-                            if index == self._hover_index
-                            else tokens.accent
-                        )
-                        for index in range(len(self._values))
-                    ],
-                )
+        elif self._series is not None and self._values:
+            colors = chart_bar_colors(self._values, tokens, self._hover_index)
+            self._series.setOpts(
+                pens=None,
+                pen=pg.mkPen(None),
+                brushes=[pg.mkBrush(color) for color in colors],
+            )
         self.hover_tooltip.refresh_colors(self._token_colors())
 
     def _on_theme_changed(self, _mode: str, _resolved: str) -> None:
@@ -1498,8 +1479,8 @@ class MonthlyCreditChart(QWidget):
                 x=days,
                 height=[self._values[day] for day in days],
                 width=0.62,
-                pen=pg.mkPen(tokens.accent),
-                brush=pg.mkBrush(tokens.accent),
+                pen=pg.mkPen(None),
+                brush=pg.mkBrush(tokens.chart),
             )
             self.plot.addItem(self._series)
         self.plot.setYRange(0, top, padding=0)
@@ -1549,21 +1530,19 @@ class MonthlyCreditChart(QWidget):
         bottom_axis.setPen(pg.mkPen(axis_color))
         if self._today_band is not None:
             # 外框只有几个像素宽，透明度要比整列底纹稍高才看得出是“今天”。
-            band_color = QColor(tokens.accent)
+            band_color = QColor(tokens.chart)
             band_color.setAlpha(62 if tokens.name == "dark" else 52)
             self._today_band.setBrush(pg.mkBrush(band_color))
         if self._series is not None:
-            days = [day for day in sorted(self._values)]
-            brushes, pens = [], []
-            for day in days:
-                # 今天靠背景底纹区分；柱子保持统一柱色，避免出现“被截成两段”的观感。
-                if day == self._hover_day:
-                    brushes.append(pg.mkBrush(tokens.accent_hover))
-                    pens.append(pg.mkPen(tokens.accent_hover))
-                else:
-                    brushes.append(pg.mkBrush(tokens.accent))
-                    pens.append(pg.mkPen(tokens.accent))
-            self._series.setOpts(brushes=brushes, pens=pens)
+            # 柱子按数值深浅，悬停的柱子不透明；今天仍靠背景底纹区分。
+            days = sorted(self._values)
+            highlight = days.index(self._hover_day) if self._hover_day in days else None
+            colors = chart_bar_colors([self._values[day] for day in days], tokens, highlight)
+            self._series.setOpts(
+                pens=None,
+                pen=pg.mkPen(None),
+                brushes=[pg.mkBrush(color) for color in colors],
+            )
         self.hover_tooltip.refresh_colors(TrendCard._token_colors())
 
     def _on_theme_changed(self, _mode: str, _resolved: str) -> None:

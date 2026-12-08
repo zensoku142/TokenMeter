@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
+from ctypes import wintypes
 from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -43,7 +45,7 @@ from ui.geometry import (
     expanded_panel_geometry,
 )
 from ui.i18n import bind_text, tr
-from ui.qt_backdrop import acrylic_supported, set_window_acrylic
+from ui.qt_backdrop import acrylic_supported, set_window_acrylic, transparency_allowed
 from ui.qt_ball import FloatingUsageBall
 from ui.qt_theme import current_theme, theme_controller
 from ui.qt_update import AppUpdateController
@@ -55,6 +57,8 @@ if TYPE_CHECKING:
 
 
 DEF_PANEL_W = 820
+WM_SETTINGCHANGE = 0x001A
+WM_DWMCOMPOSITIONCHANGED = 0x031E
 DEF_PANEL_H = 550
 DEF_BALL_SIZE = 88
 MIN_BALL_SIZE = 72
@@ -917,6 +921,7 @@ class FloatingWidget(QWidget):
     def _on_theme_state_changed(self, mode: str, resolved: str) -> None:
         self._sync_theme_controls(mode, resolved)
         self._sync_vpet_usage()
+        self._reapply_glass()
 
     def _sync_theme_controls(self, mode: str, resolved: str) -> None:
         sync_panel = getattr(self.panel, "set_theme_mode", None)
@@ -1057,12 +1062,24 @@ class FloatingWidget(QWidget):
             self.clearMask()
         blur_active = False
         if acrylic_supported():
-            if not compact and bool(config_manager.get("UI_GLASS_EFFECT", True)):
-                blur_active = set_window_acrylic(int(self.winId()), True)
+            if not compact and bool(config_manager.get("UI_GLASS_EFFECT", True)) and transparency_allowed():
+                blur_active = set_window_acrylic(int(self.winId()), True, current_theme().glass_tint)
             else:
                 set_window_acrylic(int(self.winId()), False)
         if self.panel is not None:
             self.panel.set_glass_blur(blur_active)
+
+    def _reapply_glass(self) -> None:
+        if self._expanded:
+            self._apply_native_window_shape(compact=False)
+
+    def nativeEvent(self, event_type, message):
+        if sys.platform == "win32" and bytes(event_type) == b"windows_generic_MSG":
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message in (WM_SETTINGCHANGE, WM_DWMCOMPOSITIONCHANGED):
+                # 系统透明效果、节电状态等变化后重新判断；延后一拍，等注册表写完。
+                QTimer.singleShot(0, self._reapply_glass)
+        return super().nativeEvent(event_type, message)
 
     def _arrange_expanded(self) -> None:
         panel = self._ensure_panel()
