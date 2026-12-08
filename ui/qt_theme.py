@@ -578,10 +578,21 @@ QLabel#metricIcon {{
 }}
 QLabel#heroValue {{ color: {tokens.value}; font-size: 24px; font-weight: 700; }}
 QLabel#metricValue {{ color: {tokens.value}; font-size: 18px; font-weight: 700; }}
-QLabel#statValue {{ color: {tokens.value}; font-size: 18px; font-weight: 700; }}
+QLabel#statValue {{ color: {tokens.value}; font-size: 16px; font-weight: 700; }}
 QLabel#metricDetail {{
     color: {tokens.subtext};
     font-size: 11px;
+}}
+QLabel#quotaRowValue {{ color: {tokens.text}; font-size: 11px; }}
+QProgressBar#quotaBar, QProgressBar#quotaMiniBar {{
+    background: {glass_fill_active_css};
+    border: 0;
+}}
+QProgressBar#quotaBar, QProgressBar#quotaBar::chunk {{ border-radius: 3px; }}
+QProgressBar#quotaMiniBar, QProgressBar#quotaMiniBar::chunk {{ border-radius: 2px; }}
+QProgressBar#quotaBar::chunk, QProgressBar#quotaMiniBar::chunk {{ background: {tokens.accent}; }}
+QProgressBar#quotaBar[tone="low"]::chunk, QProgressBar#quotaMiniBar[tone="low"]::chunk {{
+    background: {tokens.danger};
 }}
 QLabel#muted, QLabel[tone="muted"] {{
     color: {tokens.subtext};

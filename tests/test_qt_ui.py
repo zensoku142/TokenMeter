@@ -160,7 +160,8 @@ def test_panel_token_values_use_readable_units():
     panel = MainPanel()
     panel.update_data(data)
 
-    assert panel.today_card.detail.text() == "150万"
+    assert panel.today_card.detail.text() == "150万 Token"
+    assert not panel.today_card.detail.isHidden()
     assert panel.balance_card.detail.text() == "约 2.5亿"
     assert panel.month_card.detail.text() == "6000万"
     statistics = [label.text() for label in panel.statistics._values]
@@ -507,9 +508,12 @@ def test_panel_quick_switches_provider_and_renders_subscription_quota():
     panel.provider_quick_combo.hidePopup()
     assert panel.today_card.title_label.text() == "每周额度"
     assert panel.today_card.value.text() == "剩余 75%"
-    assert not panel.today_card.detail.isHidden()
+    # 阶段二：已用比例留在悬停提示，重置时间移到标题行右侧，主卡显示剩余进度条。
+    assert panel.today_card.detail.isHidden()
     assert "已用 25%" in panel.today_card.detail.text()
     assert "8月20日 11:58重置" in panel.today_card.detail.text()
+    assert panel.quota_reset_label.text() == "8月20日 11:58重置"
+    assert panel.quota_bar.value() == 75
     assert panel.balance_card.title_label.text() == "可用 Credits"
     assert panel.balance_card.value.text() == "12.5"
     assert panel.month_card.title_label.text() == "订阅套餐"
@@ -574,7 +578,11 @@ def test_short_subscription_window_is_the_primary_summary(
     assert panel.today_card.title_label.text() == "5 小时额度"
     assert panel.today_card.value.text() == "剩余 65%"
     assert "已用 35%" in panel.today_card.detail.text()
-    assert panel.balance_card.title_label.text() == "每周额度"
+    # 阶段二：其余额度窗口显示在主卡的细进度行，账户卡改放套餐。
+    assert panel.quota_rows[0].title_label.text() == "每周额度"
+    assert panel.quota_rows[0].value.text() == "80%"
+    assert panel.quota_rows[1].isHidden()
+    assert panel.balance_card.title_label.text() == "订阅套餐"
     panel.close()
 
 
@@ -2094,7 +2102,7 @@ def test_minute_date_selection_updates_top_usage_card():
         panel.minute_previous_button.click()
         assert panel.today_card.title_label.text() == "7月13日使用金额"
         assert panel.today_card.value.text() == "¥0.12"
-        assert panel.today_card.detail.text() == "10万"
+        assert panel.today_card.detail.text() == "10万 Token"
 
         panel.annual_activity_button.click()
         assert panel.today_card.title_label.text() == "今日使用金额"
@@ -2133,7 +2141,7 @@ def test_statistics_show_cached_historical_total_with_scope_tooltip():
     statistics.set_data(sample_data())
     historical_label = next(
         label for label in statistics.findChildren(QLabel)
-        if label.text() == "历史使用总金额"
+        if label.text() == "历史总金额"
     )
 
     assert statistics._values[1].text() == "¥12.34"
@@ -7831,3 +7839,234 @@ def test_charts_declare_transparent_stylesheet_background():
         assert "background: transparent" in panel.trend.plot.styleSheet()
     finally:
         panel.close()
+
+
+def _quota_panel_data(provider_id, provider_name, windows, *, metrics=(), plan="", until=None):
+    data = sample_data()
+    data.quota_windows = list(windows)
+    data.quota_metrics = list(metrics)
+    data.account_plan = plan
+    data.account_plan_active_until = until
+    data.per_provider = [
+        PerProviderData(
+            provider_id,
+            provider_name,
+            quota_windows=list(windows),
+            quota_metrics=list(metrics),
+            account_plan=plan,
+            account_plan_active_until=until,
+        )
+    ]
+    return data
+
+
+def test_quota_main_card_shows_primary_bar_and_secondary_window_rows():
+    reset = datetime.now(timezone.utc) + timedelta(hours=3)
+    windows = [
+        QuotaWindow("seven_day", "每周额度", 61, resets_at=reset, window_minutes=10_080),
+        QuotaWindow("five_hour", "5 小时额度", 93, resets_at=reset, window_minutes=300),
+        QuotaWindow("seven_day_opus", "Opus 每周额度", 12, window_minutes=10_080),
+        QuotaWindow("extra", "第四个窗口", 50),
+    ]
+    panel = MainPanel()
+    panel.update_data(_quota_panel_data("claude", "Claude", windows, plan="Claude Max"))
+    try:
+        # 5 小时窗口固定为主额度：剩余比例、进度条和标题行右侧的重置时间。
+        assert panel.today_card.title_label.text() == "5 小时额度"
+        assert panel.today_card.value.text() == "剩余 7%"
+        assert panel.today_card.detail.isHidden()
+        assert "已用 93%" in panel.today_card.value.toolTip()
+        assert not panel.quota_reset_label.isHidden()
+        assert panel.quota_reset_label.text().endswith("后重置")
+        assert not panel.quota_block.isHidden()
+        assert panel.quota_bar.value() == 7
+        assert panel.quota_bar.property("tone") == "low"
+        # 其余窗口按原顺序最多两个，显示为细进度行；更多窗口只在额度明细里。
+        rows = panel.quota_rows
+        assert rows[0].title_label.text() == "每周额度"
+        assert rows[1].toolTip().startswith("Opus 每周额度")
+        assert [row.value.text() for row in rows] == ["39%", "88%"]
+        assert [row.bar.value() for row in rows] == [39, 88]
+        assert [row.bar.property("tone") for row in rows] == ["normal", "normal"]
+        assert "已用 61%" in rows[0].toolTip()
+        assert all("第四个窗口" not in row.toolTip() for row in rows)
+        # 账户卡只放账户信息，不再放额度窗口。
+        assert not panel.account_title.isHidden()
+        assert panel.balance_card.title_label.text() == "订阅套餐"
+        assert panel.balance_card.value.text() == "Claude Max"
+    finally:
+        panel.close()
+
+
+def test_quota_row_elides_long_window_titles_and_keeps_full_title_in_tooltip():
+    from ui.qt_panel import QuotaRow
+
+    row = QuotaRow()
+    title = "gemini-2.5-flash-lite-preview-09-2025"
+    row.set_window(title, 3, "已用 97% · 重置时间未知")
+    try:
+        text = row.title_label.text()
+        assert text != title and text.endswith("…")
+        assert row.title_label.fontMetrics().horizontalAdvance(text) <= QuotaRow.TITLE_WIDTH
+        assert row.toolTip().startswith(title)
+        assert row.value.text() == "3%"
+        assert row.bar.value() == 3
+        assert row.bar.property("tone") == "low"
+    finally:
+        row.close()
+
+
+def test_codex_account_card_folds_plan_expiry_when_credits_take_a_slot():
+    from ui.formatting import format_plan_active_until
+
+    until = datetime(2027, 1, 8, 12, tzinfo=timezone.utc)
+    expiry = format_plan_active_until(until)
+    windows = [
+        QuotaWindow("five-hour", "5 小时额度", 18, window_minutes=300),
+        QuotaWindow("weekly", "每周额度", 35, window_minutes=10_080),
+    ]
+    panel = MainPanel()
+    try:
+        panel.update_data(
+            _quota_panel_data(
+                "codex", "Codex", windows,
+                metrics=[QuotaMetric("可用 Credits", "12.5")], plan="pro", until=until,
+            )
+        )
+        # Credits 占一格时到期日并入套餐说明，套餐、到期和 Credits 都可见。
+        assert panel.balance_card.title_label.text() == "可用 Credits"
+        assert panel.month_card.title_label.text() == "订阅套餐"
+        assert panel.month_card.value.text() == "pro"
+        assert panel.month_card.detail.text() == f"{expiry} 到期"
+        assert not panel.month_card.detail.isHidden()
+        assert panel.quota_rows[0].title_label.text() == "每周额度"
+        assert panel.quota_rows[1].isHidden()
+
+        # 只有套餐和到期两项时仍各占一格，不合并。
+        panel.update_data(_quota_panel_data("codex", "Codex", windows, plan="pro", until=until))
+        assert panel.balance_card.title_label.text() == "订阅套餐"
+        assert panel.balance_card.detail.isHidden()
+        assert panel.month_card.title_label.text() == "套餐到期"
+        assert panel.month_card.value.text() == expiry
+    finally:
+        panel.close()
+
+
+def test_quota_account_card_hides_empty_slots_but_keeps_placeholders_before_data():
+    windows = [
+        QuotaWindow("pro", "gemini-2.5-pro", 40),
+        QuotaWindow("flash", "gemini-2.5-flash", 5),
+    ]
+    panel = MainPanel()
+    try:
+        panel.update_data(_quota_panel_data("gemini", "Gemini", windows))
+        # 有额度数据但没有套餐或指标时，不用“平台名 --”占满账户卡。
+        assert panel.balance_card.isHidden()
+        assert panel.month_card.isHidden()
+        assert not panel.account_title.isHidden()
+        assert not panel.quota_details_button.isHidden()
+
+        panel.update_data(
+            _quota_panel_data("gemini", "Gemini", windows, plan="Gemini Code Assist")
+        )
+        assert not panel.balance_card.isHidden()
+        assert panel.balance_card.value.text() == "Gemini Code Assist"
+        assert not panel.month_card.isHidden()
+
+        # 尚未取得任何额度数据时保留占位，加载完成前布局不跳动。
+        panel.update_data(_quota_panel_data("gemini", "Gemini", []), loading=True)
+        assert not panel.balance_card.isHidden()
+        assert not panel.month_card.isHidden()
+        assert panel.balance_card.value.text() == "--"
+        assert panel.quota_block.isHidden()
+        assert panel.quota_reset_label.isHidden()
+    finally:
+        panel.close()
+
+
+def test_money_main_card_shows_today_tokens_and_drops_quota_widgets_after_switch():
+    windows = [
+        QuotaWindow("five-hour", "5 小时额度", 18, window_minutes=300),
+        QuotaWindow("weekly", "每周额度", 35, window_minutes=10_080),
+    ]
+    panel = MainPanel()
+    try:
+        panel.update_data(_quota_panel_data("codex", "Codex", windows))
+        assert not panel.quota_block.isHidden()
+
+        data = sample_data()
+        data.today_tokens = 280_000
+        panel.update_data(data)
+        assert panel.quota_block.isHidden()
+        assert panel.quota_reset_label.isHidden()
+        assert panel.account_title.isHidden()
+        assert not panel.balance_card.isHidden()
+        assert not panel.month_card.isHidden()
+        assert panel.today_card.detail.text() == "28万 Token"
+        assert not panel.today_card.detail.isHidden()
+        # 余额不能折算 Token 时，平台的通用说明不占卡片空间。
+        assert panel.balance_card.detail.isHidden()
+
+        data.balance_tokens = 12_864_000
+        panel.update_data(data)
+        assert panel.balance_card.detail.text() == "约 1286.4万"
+        assert not panel.balance_card.detail.isHidden()
+    finally:
+        panel.close()
+
+
+@pytest.mark.parametrize("language", ["zh-cn", "en", "ja", "ko"])
+def test_portrait_top_cards_fit_stage_two_content_at_minimum_width(language):
+    from ui.i18n import configure_language
+
+    reset = datetime.now(timezone.utc) + timedelta(days=2, hours=5)
+    claude = _quota_panel_data(
+        "claude",
+        "Claude",
+        [
+            QuotaWindow("five_hour", "5 小时额度", 93, resets_at=reset, window_minutes=300),
+            QuotaWindow("seven_day", "每周额度", 61, resets_at=reset, window_minutes=10_080),
+            QuotaWindow("seven_day_opus", "Opus 每周额度", 100, window_minutes=10_080),
+        ],
+        plan="Claude Max",
+    )
+    claude.quota_statistics = [
+        QuotaMetric("累计 Token 数", "11.4亿"),
+        QuotaMetric("峰值 Token 数", "799.5万"),
+        QuotaMetric("最长任务时长", "52分 35秒"),
+    ]
+    codex = _quota_panel_data(
+        "codex",
+        "Codex",
+        [QuotaWindow("five-hour", "5 小时额度", 18, resets_at=reset, window_minutes=300)],
+        metrics=[QuotaMetric("可用 Credits", "12.5")],
+        plan="pro",
+        until=reset + timedelta(days=30),
+    )
+    money = sample_data()
+    money.today_tokens = 12_345_678
+    money.balance_tokens = 98_765_432
+    money.total_cost_cny = 570.92
+    money.monthly_usage_tokens = 9_742_800
+    controller = configure_language(APP, language)
+    panel = MainPanel()
+    panel.setFixedSize(PANEL_MIN_WIDTH, ANNUAL_PANEL_HEIGHT)
+    panel.show()
+    try:
+        for name, data in (("claude", claude), ("codex", codex), ("money", money)):
+            panel.update_data(data)
+            APP.processEvents()
+            for card in (panel.main_card, panel.account_card):
+                bottom = card.height() - card.layout().contentsMargins().bottom()
+                for label in card.findChildren(QLabel):
+                    if not label.isVisible() or not label.text():
+                        continue
+                    where = f"{language}/{name}: {label.objectName()} {label.text()!r}"
+                    # 文字不能被截断，也不能超出卡片内容区（换行说明除外）。
+                    if not label.wordWrap():
+                        assert label.sizeHint().width() <= label.width() + 1, where
+                    top = label.mapTo(card, QPoint()).y()
+                    assert top + label.height() <= bottom + 1, where
+    finally:
+        panel.close()
+        controller.set_language("zh-cn")

@@ -634,7 +634,7 @@ MESSAGES = {
     "最长任务时长": ("Longest task", "最長任務時間", "最長タスク時間", "최장 작업 시간"),
     "当前连续天数": ("Current streak", "目前連續天數", "現在の連続日数", "현재 연속 일수"),
     "最长连续天数": ("Longest streak", "最長連續天數", "最長連続日数", "최장 연속 일수"),
-    "历史使用总金额": ("Lifetime spend", "歷史使用總金額", "累計利用額", "누적 사용 금액"),
+    "历史总金额": ("Lifetime spend", "歷史總金額", "累計利用額", "누적 금액"),
     "本月使用金额": ("Month spend", "本月使用金額", "今月の利用額", "이번 달 사용 금액"),
     "本月 Token 数": ("Month tokens", "本月 Token 數", "今月の Token 数", "이번 달 Token 수"),
     "近 7 天使用金额": (
@@ -1895,6 +1895,9 @@ MESSAGES = {
     "账户可用余额": ("Available balance", "帳戶可用餘額", "利用可能残高", "사용 가능한 잔액"),
     "订阅套餐": ("Subscription", "訂閱方案", "サブスクリプション", "구독 요금제"),
     "套餐到期": ("Plan expiry", "方案到期", "プラン期限", "요금제 만료"),
+    "{value} 到期": ("Expires {value}", "{value} 到期", "{value} まで", "{value} 만료"),
+    "{value} Token": ("{value} tokens", "{value} Token", "{value} Token", "{value} Token"),
+    "账户": ("Account", "帳戶", "アカウント", "계정"),
     "更新与关于": ("About", "更新與關於", "更新と情報", "업데이트 및 정보"),
     "管理版本更新，查看项目主页与反馈入口。": (
         "Manage updates and visit the project or feedback page.",

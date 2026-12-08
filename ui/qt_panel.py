@@ -809,6 +809,66 @@ class MetricCard(QFrame):
         bind_text(self.title_label, title)
 
 
+def quota_progress_bar(name: str, height: int) -> QProgressBar:
+    bar = QProgressBar()
+    bar.setObjectName(name)
+    bar.setRange(0, 100)
+    bar.setTextVisible(False)
+    bar.setFixedHeight(height)
+    bar.setProperty("tone", "normal")
+    return bar
+
+
+def set_quota_progress(bar: QProgressBar, remaining: float | None) -> None:
+    """进度条显示剩余比例；剩余不超过 10% 时与总览页一样改用危险色。"""
+    bar.setValue(0 if remaining is None else round(remaining))
+    tone = "low" if remaining is not None and remaining <= 10 else "normal"
+    if bar.property("tone") != tone:
+        bar.setProperty("tone", tone)
+        bar.style().unpolish(bar)
+        bar.style().polish(bar)
+
+
+class QuotaRow(QWidget):
+    """主卡里的次要额度窗口：标题、细进度条和剩余比例排成一行，重置时间放在悬停提示。"""
+
+    TITLE_WIDTH = 84
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        self.title_label = QLabel()
+        self.title_label.setObjectName("metricDetail")
+        self.title_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.title_label.setFixedWidth(self.TITLE_WIDTH)
+        self.bar = quota_progress_bar("quotaMiniBar", 4)
+        self.value = QLabel()
+        self.value.setObjectName("quotaRowValue")
+        self.value.setTextFormat(Qt.TextFormat.PlainText)
+        self.value.setFixedWidth(34)
+        self.value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.title_label)
+        layout.addWidget(self.bar, 1, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.value)
+        self.hide()
+
+    def _elided_title(self, title: str) -> str:
+        # 模型名等长标题按实际字体截断，避免把进度条挤没；完整标题在悬停提示里。
+        self.title_label.ensurePolished()
+        return self.title_label.fontMetrics().elidedText(
+            tr(title), Qt.TextElideMode.ElideRight, self.TITLE_WIDTH
+        )
+
+    def set_window(self, title: str, remaining: float | None, tooltip: str) -> None:
+        bind_text(self.title_label, lambda: self._elided_title(title))
+        bind_text(self.value, "--" if remaining is None else f"{remaining:.0f}%")
+        bind_text(self, lambda: f"{tr(title)} · {tr(tooltip)}", method="setToolTip")
+        set_quota_progress(self.bar, remaining)
+        self.show()
+
+
 class TrendUsageTooltip(QFrame):
     """Top-chart-owned tooltip; never competes with Qt's global QToolTip."""
 
@@ -978,7 +1038,7 @@ class TrendCard(QFrame):
         columns.setSpacing(12)
 
         left_col = QWidget()
-        left_col.setFixedWidth(88)
+        left_col.setFixedWidth(96)
         left_layout = QVBoxLayout(left_col)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(1)
@@ -2988,7 +3048,7 @@ class StatisticsCard(QFrame):
 
     LABELS = (
         "本月使用金额",
-        "历史使用总金额",
+        "历史总金额",
         "本月 Token",
         "近 7 天使用金额",
         "近 7 天 Token",
@@ -3022,7 +3082,7 @@ class StatisticsCard(QFrame):
             name.setObjectName("statLabel")
             name.setTextFormat(Qt.TextFormat.PlainText)
             name.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
-            if label == "历史使用总金额":
+            if label == "历史总金额":
                 # The provider has no lifetime total; this value is the local cache scope.
                 bind_text(name, "按本机已缓存账单累计，未同步的早期账单不计入", method='setToolTip')
             value = bind_text(QLabel(), "--")
@@ -3060,7 +3120,7 @@ class StatisticsCard(QFrame):
         for name, text in zip(self._names, self.LABELS):
             bind_text(name, text)
             bind_text(name, "按本机已缓存账单累计，未同步的早期账单不计入"
-                if text == "历史使用总金额"
+                if text == "历史总金额"
                 else "", method='setToolTip')
         recent_rows = {str(row.get("date")): row for row in data.daily_usage}
         recent_dates = [date.today() - timedelta(days=offset) for offset in range(6, -1, -1)]
@@ -3290,12 +3350,30 @@ class MainPanel(QFrame):
         self.today_card.set_variant("hero")
         self.pricing_badge.setParent(self.today_card)
         self.today_card.title_row.addWidget(self.pricing_badge, 0, Qt.AlignmentFlag.AlignRight)
+        # 主额度窗口的重置时间放在标题行右侧，省出一行给进度条和次要窗口。
+        self.quota_reset_label = QLabel()
+        self.quota_reset_label.setObjectName("metricDetail")
+        self.quota_reset_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.quota_reset_label.hide()
+        self.today_card.title_row.addWidget(self.quota_reset_label)
+        self.quota_block = QWidget()
+        quota_block_layout = QVBoxLayout(self.quota_block)
+        quota_block_layout.setContentsMargins(0, 0, 0, 0)
+        quota_block_layout.setSpacing(6)
+        self.quota_bar = quota_progress_bar("quotaBar", 6)
+        quota_block_layout.addWidget(self.quota_bar)
+        self.quota_rows = [QuotaRow(), QuotaRow()]
+        for row in self.quota_rows:
+            quota_block_layout.addWidget(row)
+        self.quota_block.hide()
         main_card_divider = QFrame()
         main_card_divider.setObjectName("divider")
         main_card_divider.setFrameShape(QFrame.Shape.HLine)
         main_card_divider.setFixedHeight(1)
         self.statistics = StatisticsCard()
-        self.main_card.layout().addWidget(self.today_card, 1)
+        self.main_card.layout().addWidget(self.today_card)
+        self.main_card.layout().addWidget(self.quota_block)
+        self.main_card.layout().addStretch(1)
         self.main_card.layout().addWidget(main_card_divider)
         self.main_card.layout().addWidget(self.statistics)
 
@@ -3311,6 +3389,10 @@ class MainPanel(QFrame):
         self.account_header = QHBoxLayout()
         self.account_header.setContentsMargins(0, 0, 0, 0)
         self.account_header.setSpacing(0)
+        self.account_title = bind_text(QLabel(), "账户")
+        self.account_title.setObjectName("metricLabel")
+        self.account_title.hide()
+        self.account_header.addWidget(self.account_title)
         self.account_header.addStretch(1)
         self.account_header.addWidget(self.quota_details_button)
         self.balance_card = MetricCard("账户余额", "balance")
@@ -3935,13 +4017,17 @@ class MainPanel(QFrame):
             )
             cost = self._today_cost_cny
             token_count = self._today_tokens
+        token_text = (
+            ""
+            if self._usage_card_loading or token_count is None
+            else f"{compact_tokens(int(token_count))} Token"
+        )
         self.today_card.set_values(
             "--" if self._usage_card_loading else format_money(cost, self._currency),
-            "--"
-            if self._usage_card_loading or token_count is None
-            else compact_tokens(int(token_count)),
+            token_text,
             "",
         )
+        self.today_card.detail.setVisible(bool(token_text))
 
     def _update_minute_data(self, data: TokenData, loading: bool) -> None:
         previous_current_date = self._minute_current_date
@@ -4693,6 +4779,7 @@ class MainPanel(QFrame):
         )
         self._quota_data = data if quota_mode else None
         self.quota_details_button.setVisible(quota_mode)
+        self.account_title.setVisible(quota_mode)
         if self._quota_details_dialog is not None and self._quota_details_dialog.isVisible():
             # 外部设置变更可能在明细窗口打开时换平台或账号，关闭旧明细防止误认来源。
             if (
@@ -4740,6 +4827,7 @@ class MainPanel(QFrame):
             if provider_id in {"codex", "claude"}:
                 # 5 小时窗口决定短期内能否继续使用，应固定放在主卡片；接口调整窗口顺序时也不能降到小卡片。
                 visible_windows.sort(key=lambda window: window.window_minutes != 300)
+            window_views = []
             for window in visible_windows[:3]:
                 used = quota_used_percent(window.used_percent)
                 reset_text = (
@@ -4753,13 +4841,12 @@ class MainPanel(QFrame):
                 ]
                 if window.detail:
                     detail_parts.append(window.detail)
+                remaining = None if loading or used is None else max(0.0, 100 - used)
+                window_views.append((window.title, remaining, reset_text, " · ".join(detail_parts)))
+            # 主额度窗口占主卡；其余最多两个窗口在主卡里显示为细进度行，账户卡只放账户信息。
+            for title, remaining, _reset_text, detail in window_views[:1]:
                 summaries.append(
-                    (
-                        window.title,
-                        "--" if loading or used is None else f"剩余 {max(0, 100 - used):.0f}%",
-                        " · ".join(detail_parts),
-                        " · ".join(detail_parts),
-                    )
+                    (title, "--" if remaining is None else f"剩余 {remaining:.0f}%", detail, detail)
                 )
             if provider_id == "workbuddy":
                 # 官网不保证 CreditGroups 顺序；按已有指标标题固定主卡与两张积分来源卡。
@@ -4796,7 +4883,16 @@ class MainPanel(QFrame):
                     (metric.title, "--" if loading else metric.value, metric.detail, metric.detail)
                 )
             if len(summaries) < len(cards) and data.account_plan:
-                summaries.append(("订阅套餐", "--" if loading else data.account_plan, "", ""))
+                # 账户卡只有两格：套餐落在最后一格时把到期日并入说明，套餐、到期和 Credits 都能看到。
+                plan_detail = (
+                    tr("{value} 到期", value=format_plan_active_until(data.account_plan_active_until))
+                    if data.account_plan_active_until and not loading
+                    and len(summaries) == len(cards) - 1
+                    else ""
+                )
+                summaries.append(
+                    ("订阅套餐", "--" if loading else data.account_plan, plan_detail, plan_detail)
+                )
             if len(summaries) < len(cards) and (
                 data.account_plan or data.account_plan_active_until
             ):
@@ -4809,6 +4905,7 @@ class MainPanel(QFrame):
                         "",
                     )
                 )
+            filled = len(summaries)
             while len(summaries) < len(cards):
                 summaries.append((provider_name, "--", "正在读取额度" if loading else "", ""))
             for card, (title, value, detail, tooltip) in zip(cards, summaries):
@@ -4816,6 +4913,23 @@ class MainPanel(QFrame):
                 card.set_values(value, detail, "")
                 bind_text(card.value, tooltip, method='setToolTip')
                 card.detail.setVisible(bool(detail))
+            # 有数据时不用“平台名 --”占位：账户信息不足两项就收起空格子；完全没有数据时仍保留占位。
+            self.balance_card.setVisible(filled == 0 or filled >= 2)
+            self.month_card.setVisible(filled == 0 or filled >= 3)
+            primary = window_views[0] if window_views else None
+            self.quota_reset_label.setVisible(primary is not None)
+            self.quota_block.setVisible(primary is not None)
+            if primary is not None:
+                # 已用比例和窗口说明留在数值的悬停提示里，主卡只突出剩余比例。
+                self.today_card.detail.hide()
+                bind_text(self.quota_reset_label, primary[2])
+                set_quota_progress(self.quota_bar, primary[1])
+            for index, row in enumerate(self.quota_rows):
+                if index + 1 < len(window_views):
+                    title, remaining, _reset_text, detail = window_views[index + 1]
+                    row.set_window(title, remaining, detail)
+                else:
+                    row.hide()
             if provider_id == "workbuddy":
                 # 积分来源没有 Token/金额序列，不能沿用 Token 趋势和官方 Token 热力图。
                 self._render_workbuddy_credits(data, loading)
@@ -4869,6 +4983,10 @@ class MainPanel(QFrame):
             return
 
         # API billing providers retain the original amount, trend and Token activity view.
+        self.quota_reset_label.hide()
+        self.quota_block.hide()
+        self.balance_card.show()
+        self.month_card.show()
         for card in (self.today_card, self.balance_card, self.month_card):
             card.detail.hide()
         bind_text(self.activity_summary, self._minute_estimate_tooltip, method='setToolTip')
@@ -4889,6 +5007,8 @@ class MainPanel(QFrame):
             else getattr(provider_cls, "balance_description", "账户可用余额"),
             "",
         )
+        # 余额能折算 Token 时才显示说明，平台的通用描述不再占用卡片空间。
+        self.balance_card.detail.setVisible(bool(data.balance_tokens) and not openai_view)
         self.month_card.set_values(
             "--" if openai_view else money(data.monthly_cost_cny),
             "--" if openai_view else tokens(data.monthly_usage_tokens),
