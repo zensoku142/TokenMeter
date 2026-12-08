@@ -5,12 +5,20 @@ from __future__ import annotations
 from math import cos, pi, sin
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QPolygonF
+from PySide6.QtGui import (
+    QColor,
+    QGuiApplication,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QPolygonF,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
     QComboBox,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -18,6 +26,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QScrollArea,
     QStyle,
     QStyledItemDelegate,
     QToolButton,
@@ -597,29 +606,97 @@ class ProviderShortcuts(QWidget):
             self._provider_ids = provider_ids
             for provider_id in provider_ids:
                 button = QToolButton()
+                button.setObjectName("providerChip")
                 button.setCheckable(True)
-                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
                 self._group.addButton(button)
-                button.setFixedSize(28, 28)
-                button.setIconSize(QSize(20, 20))
+                button.setFixedHeight(30)
+                button.setIconSize(QSize(16, 16))
                 button.setCursor(Qt.CursorShape.PointingHandCursor)
                 button.clicked.connect(lambda _checked=False, value=provider_id: self.selected.emit(value))
+                bind_text(button, PROVIDERS[provider_id].name)
                 bind_text(button, PROVIDERS[provider_id].name, method="setToolTip")
                 bind_text(button, PROVIDERS[provider_id].name, method="setAccessibleName")
                 self._layout.addWidget(button)
+                button.show()
                 self.buttons[provider_id] = button
-        tokens = current_theme()
         for provider_id, button in self.buttons.items():
-            button.setIcon(provider_icon(provider_id, 20))
+            button.setIcon(provider_icon(provider_id, 16))
             button.setChecked(provider_id == self._current)
-            # 全局工具按钮有内边距；这里是紧凑纯图标按钮，必须保留实际的 20px 图标空间。
-            button.setStyleSheet(f"QToolButton {{ border: 0; border-radius: 7px; background: transparent; padding: 0; min-width: 0; min-height: 0; }} QToolButton:hover, QToolButton:checked {{ background: {tokens.accent_soft}; }} QToolButton:focus {{ border: 1px solid {tokens.accent}; }}")
+        self._layout.activate()
+        self.resize(self.sizeHint())
+        self.adjustSize()
+
+
+class ProviderChipScroll(QScrollArea):
+    """Horizontally scrollable provider chip strip with right-edge opacity fade."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFixedHeight(30)
+        self.viewport().setAutoFillBackground(False)
+        self._fade_effect = QGraphicsOpacityEffect(self.viewport())
+        self._fade_effect.setEnabled(False)
+        self.viewport().setGraphicsEffect(self._fade_effect)
+        bar = self.horizontalScrollBar()
+        bar.valueChanged.connect(self._update_fade)
+        bar.rangeChanged.connect(self._update_fade)
+
+    def setWidget(self, widget: QWidget) -> None:
+        previous = self.widget()
+        if previous is not None:
+            previous.removeEventFilter(self)
+        super().setWidget(widget)
+        widget.installEventFilter(self)
+        self._update_fade()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.widget() and event.type() == QEvent.Type.Resize:
+            self._update_fade()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_fade()
+
+    def wheelEvent(self, event) -> None:
+        delta = event.angleDelta().y() or event.angleDelta().x()
+        if delta:
+            bar = self.horizontalScrollBar()
+            bar.setValue(bar.value() - delta)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    def _update_fade(self, *_args) -> None:
+        content = self.widget()
+        viewport_width = self.viewport().width()
+        bar = self.horizontalScrollBar()
+        overflows = content is not None and (bar.maximum() > 0 or content.width() > viewport_width)
+        can_scroll_right = overflows and bar.value() < bar.maximum()
+        if can_scroll_right and viewport_width > 0:
+            gradient = QLinearGradient(0, 0, float(viewport_width), 0)
+            fade_start = max(0.0, (viewport_width - 36) / viewport_width)
+            gradient.setColorAt(0.0, QColor(0, 0, 0, 255))
+            gradient.setColorAt(fade_start, QColor(0, 0, 0, 255))
+            gradient.setColorAt(1.0, QColor(0, 0, 0, 0))
+            self._fade_effect.setOpacityMask(gradient)
+            self._fade_effect.setEnabled(True)
+        else:
+            self._fade_effect.setEnabled(False)
 
 
 class ProviderManagerButton(QToolButton):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(28, 28)
+        self.setFixedSize(30, 30)
+        self.setStyleSheet(
+            "QToolButton { min-width: 0; min-height: 0; padding: 0; border: 0; background: transparent; }"
+        )
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         bind_text(self, "管理平台", method="setToolTip")
         bind_text(self, "管理平台", method="setAccessibleName")
@@ -629,8 +706,12 @@ class ProviderManagerButton(QToolButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor(tokens.accent), 1) if self.hasFocus() else Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(tokens.accent_soft) if self.underMouse() or self.hasFocus() else Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 7, 7)
+        painter.setBrush(
+            QColor(tokens.glass_fill_hover)
+            if self.underMouse() or self.hasFocus()
+            else QColor(tokens.glass_fill)
+        )
+        painter.drawEllipse(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5))
         painter.setPen(QPen(QColor(tokens.subtext), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         center = QPointF(self.rect().center())
         painter.drawLine(center + QPointF(-5, 0), center + QPointF(5, 0))

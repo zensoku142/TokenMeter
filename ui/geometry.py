@@ -7,6 +7,11 @@ import os
 from dataclasses import dataclass
 from ctypes import wintypes
 
+PANEL_MIN_WIDTH = 460
+PANEL_MAX_WIDTH = 560
+# PR2 临时：设置、平台总览、本机统计内页沿用 640 宽，PR3 适配窄宽后删除。
+INNER_PAGE_WIDTH = 640
+
 
 @dataclass(frozen=True)
 class WorkArea:

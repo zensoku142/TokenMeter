@@ -45,20 +45,19 @@ def test_two_provider_choices_persist_without_duplicate_cards(tmp_path):
 
 
 def test_compact_header_and_round_corners_match_main_panel():
-    from ui.qt_panel import HEADER_HEIGHT, MainPanel
+    from PySide6.QtCore import QSize
+    from ui.compact_overview import HEADER_HEIGHT
     from ui.qt_theme import configure_theme
 
     configure_theme(APP, "light")
     window = CompactOverview()
     window.set_sources(["codex", "claude"])
     window.show()
-    main = MainPanel()
-    main.show()
     APP.processEvents()
     assert window.header.height() == HEADER_HEIGHT
     assert window.close_button.objectName() == "panelToolButton"
     assert window.close_button.property("role") == "close"
-    assert window.close_button.size() == main.close_button.size()
+    assert window.close_button.size() == QSize(34, 34)
     assert window.close_button.iconSize().width() == 18
     assert window.width() == 430
     image = window.grab().toImage()

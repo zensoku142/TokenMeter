@@ -145,13 +145,25 @@ def test_footer_hides_first_when_narrow_and_restores_without_relayout():
     panel.set_openai_balance(snapshot(), connected=True)
     label = panel.openai_balance_text
     bind_text(panel.updated_text, "额度更新于刚刚")
-    # 构造在 640px 放不下、820px 可放下的原状态行，避免依赖本机字体的固定字宽。
-    target = PANEL_MIN_WIDTH - label.sizeHint().width() - panel.updated_text.sizeHint().width() - 40
+    # 构造在 460px 放不下、560px 可放下的原状态行，避免依赖本机字体的固定字宽。
+    buttons_width = sum(
+        button.width() + 6
+        for button in (panel.view_button, panel.refresh_button, panel.settings_button)
+    )
+    target = (
+        PANEL_MIN_WIDTH
+        - label.sizeHint().width()
+        - panel.updated_text.sizeHint().width()
+        - buttons_width
+        - 20
+    )
     if panel.status_text.fontMetrics().horizontalAdvance(" · 接口") <= 0:
         pytest.skip("无头环境未加载可测量字体")
     source = "额度来源"
     while panel.status_text.fontMetrics().horizontalAdvance(source) < target:
         source += " · 接口"
+    panel.status_dot.show()
+    panel.status_text.show()
     bind_text(panel.status_text, source)
     panel.resize(PANEL_MIN_WIDTH, panel.height())
     APP.processEvents()
@@ -164,8 +176,8 @@ def test_footer_hides_first_when_narrow_and_restores_without_relayout():
     panel.resize(PANEL_MAX_WIDTH, panel.height())
     APP.processEvents()
     assert not label.isHidden()
-    assert panel.status_text.geometry().right() < label.geometry().left()
-    assert label.geometry().right() < panel.updated_text.geometry().left()
+    assert panel.updated_text.geometry().right() < label.geometry().left()
+    assert label.geometry().right() < panel.view_button.geometry().left()
     panel.close()
 
 

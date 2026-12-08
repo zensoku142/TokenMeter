@@ -23,7 +23,6 @@ from config import state
 from ui.i18n import add_item, bind_text
 from ui.provider_overview import ProviderOverview
 from ui.qt_panel import (
-    HEADER_HEIGHT,
     DraggableHeader,
     create_panel_tool_button,
     set_panel_tool_icon,
@@ -36,6 +35,8 @@ from ui.qt_theme import (
     panel_background,
     theme_controller,
 )
+
+HEADER_HEIGHT = 42
 
 
 class _CompactFrame(QFrame):

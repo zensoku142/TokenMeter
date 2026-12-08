@@ -44,13 +44,13 @@ from ui.qt_panel import (
     ACTIVITY_SECTION_HEIGHT,
     ANNUAL_ACTIVITY_SECTION_HEIGHT,
     ANNUAL_PANEL_HEIGHT,
-    HEADER_HEIGHT,
+    INNER_PAGE_WIDTH,
     PANEL_HEIGHT,
     PANEL_MAX_WIDTH,
     PANEL_MIN_WIDTH,
-    STATISTICS_SECTION_HEIGHT,
     STATUS_SECTION_HEIGHT,
     TOP_SECTION_HEIGHT,
+    TREND_SECTION_HEIGHT,
     MainPanel,
     MinuteDateEdit,
     MinuteUsageChart,
@@ -2141,63 +2141,6 @@ def test_statistics_show_cached_historical_total_with_scope_tooltip():
     statistics.close()
 
 
-def test_panel_uses_fixed_v3_layout_budget_and_fluent_actions():
-    panel = MainPanel()
-    panel.minute_activity_button.click()
-    panel.resize(820, 550)
-    panel.update_data(sample_data())
-    panel.show()
-    APP.processEvents()
-    panel.activity.grab()
-    status_bar = panel.findChild(QWidget, "statusBar")
-    buttons = panel.findChildren(QToolButton, "panelToolButton")
-
-    assert PANEL_MIN_WIDTH == 640
-    assert PANEL_MAX_WIDTH == 820
-    assert PANEL_HEIGHT == 550
-    assert HEADER_HEIGHT == 42
-    assert TOP_SECTION_HEIGHT == 160
-    assert ACTIVITY_SECTION_HEIGHT == 230
-    assert STATISTICS_SECTION_HEIGHT == 76
-    assert STATUS_SECTION_HEIGHT == 40
-    assert panel.minimumSize().width() == PANEL_MIN_WIDTH
-    assert panel.maximumSize().width() == PANEL_MAX_WIDTH
-    assert panel.minimumSize().height() == PANEL_HEIGHT
-    assert panel.maximumSize().height() == PANEL_HEIGHT
-    assert panel.header.height() == HEADER_HEIGHT
-    assert panel.top_section.height() == TOP_SECTION_HEIGHT
-    assert panel.activity_card.height() == ACTIVITY_SECTION_HEIGHT
-    assert panel.statistics.height() == STATISTICS_SECTION_HEIGHT
-    assert status_bar.height() == STATUS_SECTION_HEIGHT
-    assert panel.top_section.y() < panel.activity_card.y() < panel.statistics.y() < status_bar.y()
-    assert len(panel.activity._hits) >= 365
-    assert panel.activity.height() == 133
-    assert len(panel.statistics._values) == 5
-    assert all(
-        label.alignment() & Qt.AlignmentFlag.AlignHCenter
-        for label in panel.statistics._names + panel.statistics._values
-    )
-    assert [button.width() for button in panel.minute_legend_buttons.values()] == [64, 54, 44]
-    assert panel.activity_mode_segment.size() == QSize(148, 26)
-    assert panel.minute_date_edit.size() == QSize(118, 26)
-    assert panel.annual_activity_button.size() == QSize(72, 22)
-    assert panel.activity_summary.minimumWidth() == 200
-    assert all(
-        0 <= value.mapTo(panel.statistics, QPoint()).y()
-        and value.mapTo(panel.statistics, QPoint()).y() + value.height()
-        <= panel.statistics.height()
-        for value in panel.statistics._values
-    )
-    assert [button.toolTip() for button in buttons] == ["切换视图", "设置", "刷新", "收起"]
-    assert all(not button.icon().isNull() for button in buttons)
-    assert all(button.iconSize().width() == 18 for button in buttons)
-    assert panel.light_theme_button.size().width() == 24
-    assert panel.dark_theme_button.size().width() == 24
-    assert panel.light_theme_button.iconSize().width() == 14
-    assert panel.theme_segment.height() == 30
-    panel.close()
-
-
 def test_activity_switch_keeps_compact_controls_stable_and_fills_annual_page():
     panel = MainPanel()
     panel.resize(PANEL_MAX_WIDTH, ANNUAL_PANEL_HEIGHT)
@@ -2217,33 +2160,14 @@ def test_activity_switch_keeps_compact_controls_stable_and_fills_annual_page():
     )
     assert panel.height() == PANEL_HEIGHT
     assert panel.activity_card.height() == ACTIVITY_SECTION_HEIGHT
-    assert panel.annual_activity_button.size() == QSize(72, 22)
-    assert panel.minute_activity_button.size() == QSize(72, 22)
+    assert panel.annual_activity_button.height() == 22
+    assert panel.minute_activity_button.height() == 22
 
     panel.annual_activity_button.click()
     APP.processEvents()
     assert panel.height() == ANNUAL_PANEL_HEIGHT
     assert panel.activity_card.height() == ANNUAL_ACTIVITY_SECTION_HEIGHT
     assert panel.activity_scroll.height() == panel.activity_stack.height()
-    panel.close()
-
-
-def test_panel_at_640px_keeps_full_heatmap_without_horizontal_scrolling():
-    panel = MainPanel()
-    panel.resize(PANEL_MIN_WIDTH, PANEL_HEIGHT)
-    panel.update_data(sample_data())
-    panel.show()
-    APP.processEvents()
-    panel.activity.grab()
-    APP.processEvents()
-
-    assert panel.size().width() == PANEL_MIN_WIDTH
-    assert panel.activity.width() <= panel.activity_scroll.viewport().width()
-    assert not panel.activity_scroll.horizontalScrollBar().isVisible()
-    assert all(
-        not scroll.horizontalScrollBar().isVisible()
-        for scroll in panel.findChildren(QScrollArea)
-    )
     panel.close()
 
 
@@ -2288,18 +2212,10 @@ def test_panel_system_mode_selects_resolved_theme_and_explains_following():
     panel = MainPanel()
 
     panel.set_theme_mode("system", "light")
-    assert panel.light_theme_button.isChecked()
-    assert not panel.dark_theme_button.isChecked()
-    assert panel.light_theme_button.property("selected") is True
-    assert "跟随系统" in panel.theme_segment.toolTip()
-    assert "当前为浅色主题" in panel.light_theme_button.toolTip()
+    assert panel._resolved_theme == "light"
 
     panel.set_theme_mode("system", "dark")
-    assert not panel.light_theme_button.isChecked()
-    assert panel.dark_theme_button.isChecked()
-    assert panel.dark_theme_button.property("selected") is True
-    assert "跟随系统" in panel.theme_segment.toolTip()
-    assert "当前为深色主题" in panel.dark_theme_button.toolTip()
+    assert panel._resolved_theme == "dark"
     panel.close()
 
 
@@ -3087,37 +3003,42 @@ def test_panel_resizes_in_settings_without_refresh_and_restores_after_collapse(t
         patch.object(FloatingWidget, "_work_area", return_value=WorkArea(0, 0, 1920, 1080)),
     ):
         widget = FloatingWidget()
-        widget.open_settings()
-        settings = widget._settings_window
+        widget.expand_panel()
         refresh.reset_mock()
         APP.processEvents()
         handle = widget._panel_resize_handles[1]
         point = QPoint(3, 80)
         QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=point)
-        QTest.mouseMove(handle, point - QPoint(120, 0))
+        QTest.mouseMove(handle, point + QPoint(60, 0))
         QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=point)
-        assert widget.width() == widget.panel.width() == 700
-        assert not settings._save_pending
+        assert widget.width() == widget.panel.width() == 520
         assert widget._panel_width_save_timer.isActive()
         refresh.assert_not_called()
+        widget.open_settings()
+        settings = widget._settings_window
+        APP.processEvents()
+        assert not settings._save_pending
+        assert widget.width() == INNER_PAGE_WIDTH
         settings.reject()
+        APP.processEvents()
+        assert widget.width() == 520
         widget.panel.minute_activity_button.click()
-        assert widget.size() == QSize(700, PANEL_HEIGHT)
+        assert widget.size() == QSize(520, PANEL_HEIGHT)
         widget.collapse_panel()
         assert widget.width() == widget._compact_size()
         assert all(handle.isHidden() for handle in widget._panel_resize_handles)
         widget.expand_panel()
-        assert widget.width() == 700
+        assert widget.width() == 520
         # 关闭发生在防抖保存之前时，也必须留下最后一次宽度。
         widget.close()
-        assert config_manager.load_panel_width() == 700
+        assert config_manager.load_panel_width() == 520
         APP.processEvents()
         assert widget.isHidden()
         widget.deleteLater()
         APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         restored = FloatingWidget()
         restored.expand_panel()
-        assert restored.width() == 700
+        assert restored.width() == 520
         restored.close()
         restored.deleteLater()
         APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -3141,15 +3062,15 @@ def test_panel_edges_resize_and_keep_opposite_edge_anchored(left, tmp_path):
         point = QPoint(3, 80)
         assert widget.childAt(handle.mapTo(widget, point)) is handle
         QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=point)
-        QTest.mouseMove(handle, point + QPoint(120 if left else -120, 0))
+        QTest.mouseMove(handle, point + QPoint(-60 if left else 60, 0))
         QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=point)
-        assert widget.width() == 700
-        assert widget.x() == origin_x + (120 if left else 0)
+        assert widget.width() == 520
+        assert widget.x() == origin_x + (-60 if left else 0)
         assert widget._panel_resize_origin is None
         widget._set_panel_width(1)
-        assert widget.width() == 640
+        assert widget.width() == PANEL_MIN_WIDTH
         widget._set_panel_width(5000)
-        assert widget.width() == 820
+        assert widget.width() == PANEL_MAX_WIDTH
         widget.close()
         widget.deleteLater()
         APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -3160,18 +3081,18 @@ def test_panel_width_is_clamped_to_work_area_without_losing_saved_preference(tmp
         patch.object(APP, "quit"),
         patch("ui.qt_widget.FloatingWidget.refresh"),
         patch.object(config_manager, "WIDGET_STATE_PATH", tmp_path / "widget-state.json"),
-        patch.object(FloatingWidget, "_work_area", return_value=WorkArea(0, 0, 760, 900)),
+        patch.object(FloatingWidget, "_work_area", return_value=WorkArea(0, 0, 520, 900)),
     ):
-        config_manager.save_panel_width(810)
+        config_manager.save_panel_width(550)
         widget = FloatingWidget()
         widget.expand_panel()
-        assert widget.width() == 744
+        assert widget.width() == 504
         assert not widget._panel_width_save_timer.isActive()
-        assert config_manager.load_panel_width() == 810
-        widget._set_panel_width(820)
-        assert widget.width() == 744
+        assert config_manager.load_panel_width() == 550
+        widget._set_panel_width(560)
+        assert widget.width() == 504
         assert widget.x() >= 8
-        assert widget.x() + widget.width() <= 752
+        assert widget.x() + widget.width() <= 512
         widget.close()
         widget.deleteLater()
         APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -3197,15 +3118,16 @@ def test_settings_open_inside_panel_without_changing_expanded_geometry(view):
             assert widget.panel.content_stack.currentWidget() is settings
             assert widget.panel.header.isVisible()
             back = widget.panel.settings_back_button
-            back_center = back.mapTo(widget.panel.header, back.rect().center())
-            assert abs(back_center.y() - widget.panel.header.rect().center().y()) <= 1
+            back_center = back.mapTo(widget.panel.header_row, back.rect().center())
+            assert abs(back_center.y() - widget.panel.header_row.rect().center().y()) <= 1
             assert back_center.x() < widget.panel.header.width() // 2
             assert settings.isVisible()
             assert widget._expanded
             assert widget.ball.isHidden()
             assert widget.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
             if view != "compact":
-                assert widget.geometry() == geometry
+                assert widget.width() == INNER_PAGE_WIDTH
+                assert widget.height() == geometry.height()
 
             for index in range(settings.tabs.count()):
                 settings.tabs.setCurrentIndex(index)
@@ -6931,9 +6853,9 @@ def test_workbuddy_month_chart_thins_day_ticks_on_narrow_widths(monkeypatch):
         panel.update_data(workbuddy_data())
         chart = panel._credit_chart
         wide = [int(value) for value, _label in chart._day_ticks]
-        # 左栏只占约 60% 宽度，820 宽时已按“每刻度至少 22px”疏化，但仍保留逐日悬停。
+        # 竖版 560 宽 1:1 分栏下按“每刻度至少 22px”疏化，仍保留今天与月末。
         assert len(wide) < 30
-        assert len(wide) >= 12
+        assert len(wide) >= 6
         assert WORKBUDDY_TODAY.day in wide
         assert 30 in wide
         assert wide == sorted(wide)
@@ -7218,8 +7140,8 @@ def test_heatmap_leaves_background_transparent():
     image.fill(Qt.GlobalColor.transparent)
     heatmap.render(image, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
 
-    # 左上角 (2, 2) 位于星期标签与月份标签之外的空白区域，应完全透明。
-    assert image.pixelColor(2, 2).alpha() == 0
+    # x < LEFT (2) 的左侧留白区域应完全透明。
+    assert image.pixelColor(0, 2).alpha() == 0
     heatmap.close()
 
 
@@ -7232,18 +7154,22 @@ def test_panel_grab_preserves_glass_behind_heatmap():
     APP.processEvents()
     try:
         assert panel.activity.isVisible()
-        point = panel.activity.mapTo(panel, QPoint(2, 2))
+        # 热力图滚到最右端，取右端留白像素与活动卡背景像素比对，确认没有挖出透明空洞。
+        heatmap_point = panel.activity.mapTo(panel, QPoint(panel.activity.width() - 2, 2))
+        card_point = panel.activity_card.mapTo(panel, QPoint(6, 6))
 
         controller.preview_appearance("dark", controller.tokens.accent, 70)
         APP.processEvents()
-        low_opacity = panel.grab().toImage().pixelColor(point)
-        assert low_opacity.alpha() == 178
+        low_image = panel.grab().toImage()
+        assert low_image.pixelColor(heatmap_point).alpha() == low_image.pixelColor(card_point).alpha()
+        assert low_image.pixelColor(heatmap_point).alpha() > 0
 
         controller.preview_appearance("dark", controller.tokens.accent, 100)
         panel.set_glass_blur(True)
         APP.processEvents()
-        blurred = panel.grab().toImage().pixelColor(point)
-        assert blurred.alpha() == 76
+        blur_image = panel.grab().toImage()
+        assert blur_image.pixelColor(heatmap_point).alpha() == blur_image.pixelColor(card_point).alpha()
+        assert 0 < blur_image.pixelColor(heatmap_point).alpha() < low_image.pixelColor(heatmap_point).alpha()
     finally:
         panel.set_glass_blur(False)
         controller.set_appearance("dark", controller.tokens.accent, 100)
@@ -7426,3 +7352,380 @@ def test_settings_glass_effect_switch_round_trip_and_disabled_when_unsupported(m
             unsupported_window._save_timer.stop()
             unsupported_window._appearance_save_timer.stop()
             unsupported_window.close()
+
+
+def test_portrait_panel_layout_budget_and_round_buttons():
+    assert PANEL_MIN_WIDTH == 460
+    assert PANEL_MAX_WIDTH == 560
+    assert INNER_PAGE_WIDTH == 640
+    assert ANNUAL_PANEL_HEIGHT == 616
+    assert PANEL_HEIGHT == 700
+    assert TOP_SECTION_HEIGHT == 190
+    assert TREND_SECTION_HEIGHT == 104
+    assert ANNUAL_ACTIVITY_SECTION_HEIGHT == 160
+    assert ACTIVITY_SECTION_HEIGHT == 244
+    assert STATUS_SECTION_HEIGHT == 30
+
+    panel = MainPanel()
+    panel.resize(PANEL_MIN_WIDTH, ANNUAL_PANEL_HEIGHT)
+    panel.update_data(sample_data())
+    panel.show()
+    APP.processEvents()
+    try:
+        assert panel.width() == 460
+        assert panel.height() == 616
+        header_y = panel.header.mapTo(panel, QPoint()).y()
+        top_y = panel.top_section.mapTo(panel, QPoint()).y()
+        trend_y = panel.trend_card.mapTo(panel, QPoint()).y()
+        activity_y = panel.activity_card.mapTo(panel, QPoint()).y()
+        status_y = panel._status_bar.mapTo(panel, QPoint()).y()
+        assert header_y < top_y < trend_y < activity_y < status_y
+
+        ratio = panel.main_card.width() / panel.account_card.width()
+        assert abs(ratio - 1.62) <= 0.05
+
+        panel.minute_activity_button.click()
+        APP.processEvents()
+        assert panel.height() == 700
+
+        round_buttons = (
+            panel.pin_button,
+            panel.close_button,
+            panel.view_button,
+            panel.refresh_button,
+            panel.settings_button,
+        )
+        for button in round_buttons:
+            assert button.size() == QSize(28, 28)
+            assert button.iconSize() == QSize(16, 16)
+        assert not hasattr(panel, "theme_segment")
+    finally:
+        panel.close()
+
+
+@pytest.mark.parametrize("kind", ["amount", "quota"])
+@pytest.mark.parametrize("language", ["zh-cn", "en", "ja"])
+def test_portrait_panel_460px_does_not_clip_visible_labels_or_buttons(kind, language):
+    from PySide6.QtCore import QRect
+    from ui.i18n import configure_language
+
+    controller = configure_language(APP, language)
+    panel = MainPanel()
+    panel.resize(PANEL_MIN_WIDTH, ANNUAL_PANEL_HEIGHT)
+    if kind == "amount":
+        data = sample_data()
+    else:
+        windows = [
+            QuotaWindow("codex-5h", "5 小时额度", 25, window_minutes=300),
+            QuotaWindow("codex-week", "每周额度", 40, window_minutes=10080),
+        ]
+        metrics = [
+            QuotaMetric("Credits", "$12.50"),
+            QuotaMetric("套餐", "Plus"),
+        ]
+        stats = [
+            QuotaMetric("累计 Token", "1.2B"),
+            QuotaMetric("本月 Token", "240M"),
+            QuotaMetric("近 7 天 Token", "52M"),
+            QuotaMetric("活跃天数", "18"),
+            QuotaMetric("模型数", "3"),
+        ]
+        data = TokenData(
+            status="ok",
+            last_success_at=datetime.now(),
+            quota_windows=windows,
+            quota_metrics=metrics,
+            quota_statistics=stats,
+            quota_source="interface",
+            activity_source="interface",
+            statistics_source="interface",
+            daily_usage=sample_data().daily_usage,
+            per_provider=[
+                PerProviderData(
+                    "codex",
+                    "Codex",
+                    quota_windows=windows,
+                    quota_metrics=metrics,
+                    quota_statistics=stats,
+                    status="ok",
+                )
+            ],
+        )
+    panel.update_data(data)
+    panel.show()
+    APP.processEvents()
+    try:
+        containers = (
+            panel.main_card,
+            panel.account_card,
+            panel.trend_card,
+            panel.activity_card,
+            panel._status_bar,
+        )
+        for container in containers:
+            container_rect = container.rect()
+            for child in [*container.findChildren(QLabel), *container.findChildren(QToolButton)]:
+                if not child.isVisible():
+                    continue
+                # 排除位于 QScrollArea 视口内以及 pyqtgraph 内部的控件。
+                parent = child.parentWidget()
+                skip = False
+                while parent is not None and parent is not container:
+                    if isinstance(parent, (QScrollArea, pg.PlotWidget)):
+                        skip = True
+                        break
+                    parent = parent.parentWidget()
+                if skip:
+                    continue
+                rect = QRect(child.mapTo(container, QPoint()), child.size())
+                assert container_rect.contains(rect), (
+                    f"{kind}/{language}: {child.objectName() or child.text()!r} "
+                    f"rect={rect} outside {container.objectName()}={container_rect}"
+                )
+    finally:
+        panel.close()
+        controller.set_language("zh-cn")
+
+
+def test_pin_button_persists_auto_collapse_and_syncs_settings(monkeypatch):
+    from PySide6.QtTest import QSignalSpy
+
+    saved_values: list[bool] = []
+
+    def fake_save_auto_collapse(enabled: bool) -> bool:
+        saved_values.append(enabled)
+        config_manager._config["PANEL_AUTO_COLLAPSE_ON_DEACTIVATE"] = enabled
+        return enabled
+
+    config_manager.save_config({"PANEL_AUTO_COLLAPSE_ON_DEACTIVATE": True})
+    monkeypatch.setattr(config_manager, "save_panel_auto_collapse", fake_save_auto_collapse)
+
+    with patch("ui.qt_widget.FloatingWidget.refresh"):
+        widget = FloatingWidget()
+        try:
+            widget.expand_panel()
+            panel = widget.panel
+            assert panel is not None
+            assert not panel.pin_button.isChecked()
+            spy = QSignalSpy(panel.pin_toggled)
+
+            widget.open_settings()
+            settings = widget._settings_window
+            assert settings is not None
+            settings._save_pending = False
+            settings._save_timer.stop()
+
+            panel.pin_button.click()
+            APP.processEvents()
+            assert spy.count() == 1 and spy.at(0) == [True]
+            assert saved_values == [False]
+            assert not settings.panel_auto_collapse_check.isChecked()
+            assert not settings._save_pending
+            assert not settings._save_timer.isActive()
+
+            # 保存失败时按钮恢复原状态。
+            def fail_save(_enabled: bool) -> bool:
+                raise OSError("disk full")
+
+            monkeypatch.setattr(config_manager, "save_panel_auto_collapse", fail_save)
+            panel.pin_button.click()
+            APP.processEvents()
+            assert panel.pin_button.isChecked() is True
+
+            config_manager.save_config({"PANEL_AUTO_COLLAPSE_ON_DEACTIVATE": True})
+            widget._on_config_saved()
+            assert not panel.pin_button.isChecked()
+        finally:
+            widget._closed = True
+            widget.hide()
+
+
+def test_legacy_panel_width_migrates_and_clamps_to_portrait_range(tmp_path):
+    with (
+        patch.object(APP, "quit"),
+        patch("ui.qt_widget.FloatingWidget.refresh"),
+        patch.object(config_manager, "WIDGET_STATE_PATH", tmp_path / "widget-state.json"),
+        patch.object(FloatingWidget, "_work_area", return_value=WorkArea(0, 0, 1920, 1080)),
+    ):
+        config_manager.save_panel_width(820)
+        legacy = FloatingWidget()
+        legacy.expand_panel()
+        assert legacy.width() == 460
+        legacy._closed = True
+        legacy.hide()
+
+        config_manager.save_panel_width(500)
+        widget = FloatingWidget()
+        try:
+            widget.expand_panel()
+            assert widget.width() == 500
+            widget._set_panel_width(900)
+            assert widget.width() == 560
+            widget._set_panel_width(300)
+            assert widget.width() == 460
+        finally:
+            widget._closed = True
+            widget.hide()
+
+
+def test_inner_page_temporarily_widens_and_locks_width_drag(tmp_path):
+    with (
+        patch.object(APP, "quit"),
+        patch("ui.qt_widget.FloatingWidget.refresh"),
+        patch.object(config_manager, "WIDGET_STATE_PATH", tmp_path / "widget-state.json"),
+        patch.object(FloatingWidget, "_work_area", return_value=WorkArea(0, 0, 1920, 1080)),
+    ):
+        config_manager.save_panel_width(500)
+        widget = FloatingWidget()
+        try:
+            # 靠右放置，使面板向左展开。
+            widget.move(1750, 120)
+            widget.expand_panel()
+            APP.processEvents()
+            assert widget._expand_horizontal == "left"
+            assert widget.width() == 500
+            right_edge_before = widget.x() + widget.width()
+
+            widget.open_settings()
+            APP.processEvents()
+            assert widget.width() == 640
+            assert widget.x() + widget.width() == right_edge_before
+
+            # 内页时 _set_panel_width 不改宽、不写盘。
+            widget._panel_width_save_timer.stop()
+            widget._set_panel_width(520)
+            assert widget.width() == 640
+            assert not widget._panel_width_save_timer.isActive()
+            assert config_manager.load_panel_width() == 500
+
+            widget._settings_window.reject()
+            APP.processEvents()
+            assert widget.width() == 500
+            assert widget.x() + widget.width() == right_edge_before
+        finally:
+            widget._closed = True
+            widget.hide()
+
+
+def test_expanded_panel_height_clamps_to_work_area_with_vertical_scroll():
+    with (
+        patch("ui.qt_widget.FloatingWidget.refresh"),
+        patch.object(FloatingWidget, "_work_area", return_value=WorkArea(0, 0, 1920, 600)),
+    ):
+        widget = FloatingWidget()
+        try:
+            widget.expand_panel()
+            APP.processEvents()
+            assert widget.height() == 584
+            assert widget.panel is not None
+            assert widget.panel.height() == 584
+            assert widget.panel.body_scroll.verticalScrollBar().maximum() > 0
+            status_bottom = (
+                widget.panel._status_bar.mapTo(widget.panel, QPoint()).y()
+                + widget.panel._status_bar.height()
+            )
+            assert status_bottom <= widget.panel.height()
+
+            widget.panel.minute_activity_button.click()
+            APP.processEvents()
+            assert widget.height() == 584
+            assert widget.panel.height() == 584
+        finally:
+            widget._closed = True
+            widget.hide()
+
+
+def test_status_bar_hides_success_text_and_shows_errors():
+    panel = MainPanel()
+    panel.show()
+    try:
+        panel.update_data(sample_data())
+        APP.processEvents()
+        assert panel.status_text.isHidden()
+        assert panel.status_dot.isHidden()
+        assert panel.status_text.text() in panel.updated_text.toolTip()
+
+        not_configured = TokenData(
+            status="not_configured",
+            errors=[FetchError("NOT_CONFIGURED", "DeepSeek", "尚未配置凭据")],
+            per_provider=[PerProviderData("deepseek", "DeepSeek", status="not_configured")],
+        )
+        panel.update_data(not_configured)
+        APP.processEvents()
+        assert panel.status_text.isVisible()
+        assert panel.status_dot.isVisible()
+        assert panel.status_text.text().startswith("尚未配置")
+    finally:
+        panel.close()
+
+
+def test_compact_heatmap_omits_weekdays_and_scrolls_to_latest_week():
+    from PySide6.QtGui import QImage, QRegion
+    from ui.qt_heatmap import TokenActivityHeatmap
+
+    assert TokenActivityHeatmap.CELL == 9
+    assert TokenActivityHeatmap.GAP == 3
+    assert TokenActivityHeatmap.MIN_HORIZONTAL_GAP == 3
+    assert TokenActivityHeatmap.LEFT == 2
+    assert TokenActivityHeatmap.TOP == 0
+    assert TokenActivityHeatmap.BOTTOM == 14
+
+    heatmap = TokenActivityHeatmap()
+    assert heatmap.height() == 98
+    heatmap.resize(heatmap.minimumWidth(), heatmap.height())
+    image = QImage(heatmap.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    heatmap.render(image, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+    for x in range(2):
+        for y in range(heatmap.height()):
+            assert image.pixelColor(x, y).alpha() == 0
+    heatmap.close()
+
+    panel = MainPanel()
+    panel.resize(PANEL_MIN_WIDTH, ANNUAL_PANEL_HEIGHT)
+    today = date.today()
+    rows = [
+        {"date": (today - timedelta(days=offset)).isoformat(), "tokens": 1000 * (offset + 1)}
+        for offset in range(365)
+    ]
+    data = sample_data()
+    data.daily_usage = rows
+    panel.update_data(data)
+    panel.show()
+    APP.processEvents()
+    try:
+        bar = panel.activity_scroll.horizontalScrollBar()
+        assert bar.maximum() > 0
+        assert bar.value() == bar.maximum()
+    finally:
+        panel.close()
+
+
+def test_trend_card_three_columns_summary_and_hidden_axes():
+    trend = TrendCard()
+    today = date(2026, 12, 8)
+    rows = [
+        {"date": (today - timedelta(days=6 - i)).isoformat(), "cost_cny": float(i + 1), "tokens": (i + 1) * 1000}
+        for i in range(7)
+    ]
+    try:
+        trend.set_rows(rows, today=today, currency="CNY", token_mode=False)
+        assert trend.total_value.text() == format_money(28.0, "CNY")
+        assert trend.total_caption.text() == f"日均 {format_money(4.0, 'CNY')}"
+        assert trend.latest_value.text() == format_money(7.0, "CNY")
+        assert trend.latest_detail.text() == "12/08"
+        assert not trend.plot.getAxis("left").isVisible()
+        assert not trend.plot.getAxis("bottom").isVisible()
+
+        from ui.activity import compact_tokens
+
+        trend.set_rows(rows, today=today, currency="CNY", token_mode=True)
+        assert trend.total_value.text() == compact_tokens(28000)
+        assert trend.latest_value.text() == compact_tokens(7000)
+
+        trend.set_rows([], today=today)
+        assert trend.total_value.text() == "--"
+        assert trend.latest_value.text() == "--"
+        assert trend.total_caption.text() == ""
+    finally:
+        trend.close()

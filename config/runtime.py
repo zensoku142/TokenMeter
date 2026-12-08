@@ -622,3 +622,9 @@ def _save_ui_appearance_values(values: dict[str, Any]) -> dict[str, Any]:
     _config = updated
     return values
 
+
+def save_panel_auto_collapse(enabled: bool) -> bool:
+    value = validate_value("PANEL_AUTO_COLLAPSE_ON_DEACTIVATE", enabled)
+    _save_ui_appearance_values({"PANEL_AUTO_COLLAPSE_ON_DEACTIVATE": value})
+    return value
+

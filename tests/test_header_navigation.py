@@ -57,7 +57,7 @@ def isolated_navigation(monkeypatch, tmp_path):
 @pytest.fixture
 def panel():
     widget = MainPanel()
-    widget.resize(820, widget.height())
+    widget.resize(560, widget.height())
     widget.show()
     APP.processEvents()
     yield widget
@@ -109,10 +109,10 @@ def test_header_uses_only_brand_shortcuts_with_accessible_names(panel):
     assert panel.provider_manage_button.text() == ""
     assert panel.provider_manage_button.toolTip()
     assert panel.provider_manage_button.accessibleName()
-    for button in panel.provider_shortcuts.buttons.values():
+    for provider_id, button in panel.provider_shortcuts.buttons.items():
         assert button.isVisible()
-        assert button.text() == ""
-        assert button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
+        assert button.text() == PROVIDERS[provider_id].name
+        assert button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon
         assert button.toolTip() and button.accessibleName()
         assert not button.icon().isNull()
 
@@ -172,7 +172,7 @@ def test_returning_from_settings_keeps_icon_navigation(panel):
     assert panel.provider_manage_button.isVisible()
 
 
-@pytest.mark.parametrize("width", [640, 820])
+@pytest.mark.parametrize("width", [460, 560])
 def test_peak_badge_stays_in_today_card_and_never_moves_or_clips_header_buttons(panel, width):
     panel.resize(width, panel.height())
     APP.processEvents()
@@ -261,3 +261,77 @@ def test_switching_to_balance_provider_hides_and_closes_quota_details(panel):
     APP.processEvents()
     assert not dialog.isVisible()
     assert not panel.quota_details_button.isVisible()
+
+
+def test_provider_chips_scroll_fade_and_keep_current_visible(panel, tmp_path):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QWheelEvent
+
+    # 写 5 个有效平台收藏，在 460 宽下会超出可视区。
+    config_manager.PANEL_LAYOUT_PATH.write_text(
+        json.dumps({"pinned_providers": ["deepseek", "mimo", "codex", "claude", "workbuddy"]}),
+        encoding="utf-8",
+    )
+    panel.resize(460, panel.height())
+    panel.provider_shortcuts.refresh()
+    panel.provider_shortcuts.set_current("deepseek")
+    APP.processEvents()
+
+    for provider_id, button in panel.provider_shortcuts.buttons.items():
+        assert button.text() == PROVIDERS[provider_id].name
+        assert button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        assert button.height() == 30
+
+    bar = panel.provider_scroll.horizontalScrollBar()
+    assert bar.maximum() > 0
+    assert panel.provider_scroll._fade_effect.isEnabled()
+
+    # 切换到最后一个平台，确保其按钮完全落在视口内。
+    panel.update_data(provider_data("workbuddy"))
+    APP.processEvents()
+    last_button = panel.provider_shortcuts.buttons["workbuddy"]
+    viewport_rect = panel.provider_scroll.viewport().rect()
+    button_rect = QRect(last_button.mapTo(panel.provider_scroll.viewport(), QPoint()), last_button.size())
+    assert viewport_rect.contains(button_rect)
+
+    # 滚回最左，再发纵向滚轮事件，横向滚动值应变化。
+    bar.setValue(0)
+    APP.processEvents()
+    before = bar.value()
+    event = QWheelEvent(
+        QPointF(10, 10),
+        QPointF(10, 10),
+        QPoint(0, 0),
+        QPoint(0, -120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    APP.sendEvent(panel.provider_scroll.viewport(), event)
+    APP.processEvents()
+    assert bar.value() > before
+
+    # 滚到最右时渐隐关闭。
+    bar.setValue(bar.maximum())
+    APP.processEvents()
+    assert not panel.provider_scroll._fade_effect.isEnabled()
+
+
+def test_header_toggles_title_chips_and_back_button_across_pages(panel):
+    assert panel._title_label.text() == "用量统计"
+    assert panel._title_label.isVisible()
+    assert panel.chip_row.isVisible()
+    assert panel.settings_back_button.isHidden()
+
+    panel.show_settings(QWidget())
+    APP.processEvents()
+    assert panel._title_label.isHidden()
+    assert panel.chip_row.isHidden()
+    assert panel.settings_back_button.isVisible()
+
+    panel.show_overview()
+    APP.processEvents()
+    assert panel._title_label.isVisible()
+    assert panel.chip_row.isVisible()
+    assert panel.settings_back_button.isHidden()

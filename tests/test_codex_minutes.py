@@ -209,7 +209,7 @@ def test_malformed_log_record_does_not_block_valid_minute_usage(tmp_path, monkey
         provider.close()
 
 
-@pytest.mark.parametrize("width", [640, 775, 800, 820])
+@pytest.mark.parametrize("width", [460, 560])
 @pytest.mark.parametrize("language", ["zh-cn", "en", "ja"])
 def test_codex_panel_shows_local_minutes_and_keeps_quota_cards_on_refresh(width, language):
     app = QApplication.instance() or QApplication([])

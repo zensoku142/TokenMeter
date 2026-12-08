@@ -566,7 +566,7 @@ def test_directory_switch_clears_speed_snapshot_but_same_scope_failure_keeps_it(
 
 
 @pytest.mark.parametrize("provider,source", [("codex", "local"), ("nayuto", "provider")])
-@pytest.mark.parametrize("width,language", [(640, "zh-cn"), (820, "zh-cn"), (640, "en"), (820, "en")])
+@pytest.mark.parametrize("width,language", [(460, "zh-cn"), (560, "zh-cn"), (460, "en"), (560, "en")])
 def test_speed_tab_uses_model_legends_and_keeps_date_refresh_theme_and_other_tabs(provider, source, width, language):
     app = APP
     controller = configure_language(app, "zh-cn")

@@ -2521,4 +2521,9 @@ MESSAGES = {
         "펼친 패널 뒤의 창을 흐리게 표시합니다(Windows 11 전용)",
     ),
     "需要 Windows 11": ("Requires Windows 11", "需要 Windows 11", "Windows 11 が必要です", "Windows 11 필요"),
+    "用量统计": ("Usage", "用量統計", "使用状況", "사용량"),
+    "固定面板": ("Pin panel", "固定面板", "パネルを固定", "패널 고정"),
+    "取消固定面板": ("Unpin panel", "取消固定面板", "パネルの固定を解除", "패널 고정 해제"),
+    "日均 {value}": ("Daily avg {value}", "日均 {value}", "1日平均 {value}", "일평균 {value}"),
+    "最近一天": ("Latest day", "最近一天", "直近の日", "최근 하루"),
 }

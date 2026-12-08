@@ -60,6 +60,10 @@ class ThemeTokens:
     chart: str
     glass_fill: str
     glass_fill_hover: str
+    card_fill: str
+    card_border: str
+    card_highlight: str
+    glass_fill_active: str
 
 
 LIGHT_THEME = ThemeTokens(
@@ -93,6 +97,10 @@ LIGHT_THEME = ThemeTokens(
     chart="#111114",
     glass_fill="#0D111114",
     glass_fill_hover="#17111114",
+    card_fill="#94FFFFFF",
+    card_border="#0F111114",
+    card_highlight="#F2FFFFFF",
+    glass_fill_active="#1C111114",
 )
 
 DARK_THEME = ThemeTokens(
@@ -126,6 +134,10 @@ DARK_THEME = ThemeTokens(
     chart="#FFFFFF",
     glass_fill="#12FFFFFF",
     glass_fill_hover="#1FFFFFFF",
+    card_fill="#6B08080A",
+    card_border="#17FFFFFF",
+    card_highlight="#1AFFFFFF",
+    glass_fill_active="#29FFFFFF",
 )
 
 
@@ -316,6 +328,9 @@ def paint_glass_panel(
     radius: float,
     fill: QColor,
     tokens: ThemeTokens,
+    *,
+    highlight: QColor | None = None,
+    border: QColor | None = None,
 ) -> None:
     """Paint a clean glass rounded panel: a flat tint plus a 1px gradient rim."""
     painter.save()
@@ -326,10 +341,12 @@ def paint_glass_panel(
     painter.setBrush(fill)
     painter.drawPath(path)
     # 边缘顶部亮、往下 40% 处过渡到普通描边，替代原来的颗粒、光泽和双层描边。
+    rim_highlight = highlight if highlight is not None else QColor(tokens.glass_highlight)
+    rim_border = border if border is not None else QColor(tokens.glass_border)
     rim = QLinearGradient(bounds.topLeft(), bounds.bottomLeft())
-    rim.setColorAt(0.0, QColor(tokens.glass_highlight))
-    rim.setColorAt(0.4, QColor(tokens.glass_border))
-    rim.setColorAt(1.0, QColor(tokens.glass_border))
+    rim.setColorAt(0.0, rim_highlight)
+    rim.setColorAt(0.4, rim_border)
+    rim.setColorAt(1.0, rim_border)
     painter.strokePath(path, QPen(QBrush(rim), 1))
     painter.restore()
 
@@ -365,6 +382,11 @@ def build_app_style(theme: ThemeTokens | str | None = None) -> str:
         f"rgba({glass_fill_hover.red()}, {glass_fill_hover.green()}, "
         f"{glass_fill_hover.blue()}, {glass_fill_hover.alpha()})"
     )
+    glass_fill_active = QColor(tokens.glass_fill_active)
+    glass_fill_active_css = (
+        f"rgba({glass_fill_active.red()}, {glass_fill_active.green()}, "
+        f"{glass_fill_active.blue()}, {glass_fill_active.alpha()})"
+    )
     return f"""
 QWidget {{
     color: {tokens.text};
@@ -381,6 +403,10 @@ QFrame#panelFrame {{
     background: transparent;
     border: 1px solid transparent;
     border-radius: 8px;
+}}
+QFrame#panelCard {{
+    background: transparent;
+    border: 0;
 }}
 QWidget#panelHeader, QWidget#topSection {{
     background: transparent;
@@ -475,14 +501,25 @@ QFrame#settingsSwitchRow {{
 }}
 QLabel#settingsRowTitle {{ font-size: 14px; font-weight: 600; }}
 QLabel#settingsSaveStatus {{ font-size: 11px; }}
-QLabel#panelTitle {{ color: {tokens.value}; font-size: 17px; font-weight: 700; }}
-QComboBox#headerProviderCombo, QToolButton#settingsBackButton {{
+QLabel#panelTitle {{ color: {tokens.subtext}; font-size: 13px; font-weight: 400; }}
+QComboBox#headerProviderCombo {{
     background: transparent;
     border: 0;
     padding: 0;
     font-size: 12px;
 }}
-QToolButton#settingsBackButton:focus {{ background: {tokens.accent_soft}; }}
+QToolButton#settingsBackButton {{
+    min-height: 26px;
+    max-height: 26px;
+    padding: 0 12px 0 8px;
+    color: {tokens.text};
+    background: {glass_fill_css};
+    border: 1px solid transparent;
+    border-radius: 14px;
+    font-size: 12px;
+}}
+QToolButton#settingsBackButton:hover {{ background: {glass_fill_hover_css}; }}
+QToolButton#settingsBackButton:focus {{ border-color: {tokens.accent}; }}
 QFrame#headerProviderPopup {{
     background: transparent;
     border: 0;
@@ -512,10 +549,15 @@ QLabel#pricingBadge[pricingState="peak"] {{
     background: {glass_fill_css};
     border-color: {tokens.warning};
 }}
-QLabel#cardTitle, QLabel#metricLabel, QLabel#statLabel {{
-    color: {tokens.subtext};
-    font-size: 12px;
+QLabel#cardTitle {{
+    color: {tokens.text};
+    font-size: 11px;
     font-weight: 500;
+}}
+QLabel#metricLabel, QLabel#statLabel {{
+    color: {tokens.subtext};
+    font-size: 11px;
+    font-weight: 400;
 }}
 QToolButton#quotaDetailsButton {{
     color: {tokens.accent_text};
@@ -534,10 +576,14 @@ QLabel#metricIcon {{
     border: 1px solid {tokens.border};
     border-radius: 9px;
 }}
-QLabel#heroValue {{ color: {tokens.value}; font-size: 36px; font-weight: 700; }}
-QLabel#metricValue {{ color: {tokens.value}; font-size: 20px; font-weight: 700; }}
-QLabel#statValue {{ color: {tokens.value}; font-size: 17px; font-weight: 600; }}
-QLabel#metricDetail, QLabel#muted, QLabel[tone="muted"] {{
+QLabel#heroValue {{ color: {tokens.value}; font-size: 24px; font-weight: 700; }}
+QLabel#metricValue {{ color: {tokens.value}; font-size: 18px; font-weight: 700; }}
+QLabel#statValue {{ color: {tokens.value}; font-size: 18px; font-weight: 700; }}
+QLabel#metricDetail {{
+    color: {tokens.subtext};
+    font-size: 11px;
+}}
+QLabel#muted, QLabel[tone="muted"] {{
     color: {tokens.subtext};
     font-size: 12px;
 }}
@@ -553,7 +599,7 @@ QLabel#statusText {{ color: {tokens.muted}; font-size: 11px; }}
 QLabel#minuteUsageState {{ color: {tokens.subtext}; font-size: 12px; }}
 QLabel#minuteDateLabel {{ color: {tokens.subtext}; font-size: 11px; }}
 QFrame#divider {{ background: {divider_color}; border: 0; }}
-QWidget#statusBar {{ border-top: 1px solid {divider_color}; }}
+QWidget#statusBar {{ border-top: 0; }}
 QPushButton, QToolButton {{
     min-height: 32px;
     padding: 0 12px;
@@ -594,40 +640,67 @@ QToolButton#panelToolButton[role="close"]:hover {{
     background: {glass_fill_hover_css};
     border-color: {tokens.danger};
 }}
-QFrame#themeSegment {{
+QToolButton#panelToolButton[variant="round"] {{
+    min-width: 26px;
+    max-width: 26px;
+    min-height: 26px;
+    max-height: 26px;
+    padding: 0;
     background: {glass_fill_css};
     border: 1px solid transparent;
-    border-radius: {CONTROL_RADIUS}px;
+    border-radius: 14px;
 }}
-QToolButton#themeButton {{
-    min-width: 24px;
-    max-width: 24px;
-    min-height: 24px;
-    max-height: 24px;
-    padding: 0;
-    background: transparent;
-    border: 0;
+QToolButton#panelToolButton[variant="round"]:hover {{
+    background: {glass_fill_hover_css};
+    border-color: transparent;
 }}
-QToolButton#themeButton[selected="true"] {{
+QToolButton#panelToolButton[variant="round"]:checked,
+QToolButton#panelToolButton[variant="round"]:pressed {{
     color: {tokens.value};
-    background: {tokens.accent_soft};
+    background: {glass_fill_active_css};
+    border-color: transparent;
 }}
-QFrame#activityModeSegment,
+QToolButton#panelToolButton[variant="round"]:focus {{
+    border-color: {tokens.accent};
+}}
+QToolButton#providerChip {{
+    min-height: 28px;
+    max-height: 28px;
+    padding: 0 12px 0 8px;
+    color: {tokens.text};
+    background: {glass_fill_css};
+    border: 1px solid transparent;
+    border-radius: 15px;
+    font-size: 12px;
+}}
+QToolButton#providerChip:hover {{
+    background: {glass_fill_hover_css};
+}}
+QToolButton#providerChip:checked {{
+    color: {tokens.value};
+    background: {glass_fill_active_css};
+}}
+QToolButton#providerChip:focus {{
+    border-color: {tokens.accent};
+}}
+QFrame#activityModeSegment {{
+    background: {glass_fill_css};
+    border: 1px solid transparent;
+    border-radius: 12px;
+}}
 QWidget#minuteDateEdit {{
     background: {glass_fill_css};
     border: 1px solid transparent;
     border-radius: 6px;
 }}
 QToolButton#activityModeButton {{
-    min-width: 72px;
-    max-width: 72px;
     min-height: 22px;
     max-height: 22px;
     padding: 0;
     color: {tokens.subtext};
     background: transparent;
     border: 0;
-    border-radius: 5px;
+    border-radius: 11px;
     font-size: 11px;
 }}
 QToolButton#activityModeButton:checked {{
@@ -833,8 +906,8 @@ QComboBox QAbstractItemView::item:hover {{
     background: {tokens.accent_soft};
 }}
 QScrollArea {{ background: transparent; border: 0; }}
-QScrollBar:horizontal {{ background: {tokens.surface}; height: 8px; border-radius: 4px; }}
-QScrollBar:vertical {{ background: {tokens.surface}; width: 8px; border-radius: 4px; }}
+QScrollBar:horizontal {{ background: {glass_fill_css}; height: 8px; border-radius: 4px; }}
+QScrollBar:vertical {{ background: {glass_fill_css}; width: 8px; border-radius: 4px; }}
 QScrollBar::handle:horizontal {{ background: {tokens.border_hover}; min-width: 36px; border-radius: 4px; }}
 QScrollBar::handle:vertical {{ background: {tokens.border_hover}; min-height: 36px; border-radius: 4px; }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
@@ -1154,6 +1227,9 @@ _FLUENT_GLYPHS = {
     "moon": "\ue708",
     "check": "\ue73e",
     "chevron-down": "\ue70d",
+    "pin": "\ue718",
+    "pinned": "\ue840",
+    "chevron-up": "\ue70e",
 }
 
 
