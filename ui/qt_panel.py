@@ -122,6 +122,8 @@ USAGE_AXIS_WIDTH = 60
 def _make_plot_background_transparent(plot: pg.PlotWidget) -> None:
     """Let the shared translucent panel surface show through pyqtgraph views."""
     plot.setBackground(None)
+    # Windows 11 样式下仅清空调色板不够：屏幕上仍会画出不透明窗口色，必须用样式表声明透明背景。
+    plot.setStyleSheet("border: 0; background: transparent;")
     palette = plot.palette()
     transparent = QColor(0, 0, 0, 0)
     # QGraphicsView 会在场景画刷之外继续填充 Base/Window；两层都清空才能避免

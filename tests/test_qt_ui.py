@@ -7808,3 +7808,26 @@ def test_provider_chip_strip_keeps_glass_behind_chips():
         panel.set_glass_blur(False)
         panel.close()
         controller.set_mode("dark")
+
+
+def test_charts_declare_transparent_stylesheet_background():
+    from ui.qt_panel import _make_plot_background_transparent
+
+    plot = pg.PlotWidget()
+    try:
+        plot.setStyleSheet("border: 0;")
+        _make_plot_background_transparent(plot)
+        # Windows 11 样式下仅清空调色板，屏幕上仍会画出不透明的窗口色矩形。
+        assert "background: transparent" in plot.styleSheet()
+        assert "border: 0" in plot.styleSheet()
+    finally:
+        plot.close()
+
+    panel = MainPanel()
+    panel.update_data(sample_data())
+    panel.show()
+    APP.processEvents()
+    try:
+        assert "background: transparent" in panel.trend.plot.styleSheet()
+    finally:
+        panel.close()
