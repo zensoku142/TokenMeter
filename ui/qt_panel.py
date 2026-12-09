@@ -335,10 +335,10 @@ class DraggableHeader(QFrame):
         super().mouseReleaseEvent(event)
 
 
-def set_panel_tool_icon(button, name, standard, role="") -> None:
+def set_panel_tool_icon(button, name, standard, role="", color=None) -> None:
     tokens = current_theme()
     active_color = tokens.danger if role == "close" else tokens.accent_hover
-    icon = fluent_icon(name, active_color=active_color)
+    icon = fluent_icon(name, active_color=active_color, color=color)
     button.setIcon(icon if not icon.isNull() else button.style().standardIcon(standard))
 
 
@@ -4439,16 +4439,23 @@ class MainPanel(QFrame):
         blocker = QSignalBlocker(self.pin_button)
         self.pin_button.setChecked(pinned)
         del blocker
+        # 固定后换成实心图钉并用强调色，和未固定的线框图钉一眼可分。
         set_panel_tool_icon(
             self.pin_button,
             "pinned" if pinned else "pin",
             QStyle.StandardPixmap.SP_TitleBarUnshadeButton
             if pinned
             else QStyle.StandardPixmap.SP_TitleBarShadeButton,
+            color=current_theme().accent if pinned else None,
         )
-        label = "取消固定面板" if pinned else "固定面板"
-        bind_text(self.pin_button, label, method="setToolTip")
-        bind_text(self.pin_button, label, method="setAccessibleName")
+        bind_text(
+            self.pin_button,
+            "已固定：点击其他应用时不会收起，点击取消固定"
+            if pinned
+            else "固定面板：点击其他应用时不自动收起",
+            method="setToolTip",
+        )
+        bind_text(self.pin_button, "取消固定面板" if pinned else "固定面板", method="setAccessibleName")
 
     def _on_pin_clicked(self, checked: bool) -> None:
         self.set_pinned(checked)
@@ -4503,14 +4510,7 @@ class MainPanel(QFrame):
     def _refresh_icons(self) -> None:
         for button, name, standard, role in self._button_specs:
             set_panel_tool_icon(button, name, standard, role)
-        pinned = self.pin_button.isChecked()
-        set_panel_tool_icon(
-            self.pin_button,
-            "pinned" if pinned else "pin",
-            QStyle.StandardPixmap.SP_TitleBarUnshadeButton
-            if pinned
-            else QStyle.StandardPixmap.SP_TitleBarShadeButton,
-        )
+        self.set_pinned(self.pin_button.isChecked())
 
     def _set_status(self, text: str, role: str, updated_text: str) -> None:
         bind_text(self.status_text, text)

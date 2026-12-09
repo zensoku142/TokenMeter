@@ -382,6 +382,8 @@ def build_app_style(theme: ThemeTokens | str | None = None) -> str:
         f"rgba({glass_fill_hover.red()}, {glass_fill_hover.green()}, "
         f"{glass_fill_hover.blue()}, {glass_fill_hover.alpha()})"
     )
+    pinned_fill = QColor(tokens.accent)
+    pinned_fill_css = f"rgba({pinned_fill.red()}, {pinned_fill.green()}, {pinned_fill.blue()}, 56)"
     glass_fill_active = QColor(tokens.glass_fill_active)
     glass_fill_active_css = (
         f"rgba({glass_fill_active.red()}, {glass_fill_active.green()}, "
@@ -451,6 +453,18 @@ QTabBar::tab:selected {{
 QTabBar::tab:hover {{ color: {tokens.text}; }}
 QTabWidget#settingsTabs::pane {{ border: 0; top: 0; }}
 QTabWidget#settingsTabs QTabBar {{ background: transparent; font-size: 13px; }}
+QTabWidget#settingsTabs QTabBar::scroller {{ width: 56px; }}
+QTabWidget#settingsTabs QTabBar QToolButton {{
+    min-width: 0;
+    min-height: 0;
+    margin: 9px 2px;
+    padding: 0;
+    border: 0;
+    border-radius: 12px;
+    background: {glass_fill_css};
+}}
+QTabWidget#settingsTabs QTabBar QToolButton:hover {{ background: {glass_fill_hover_css}; }}
+QTabWidget#settingsTabs QTabBar QToolButton:disabled {{ background: transparent; }}
 QFrame#settingsSection {{ background: transparent; border: 0; }}
 QDialog#settingsPage QFrame#settingsCard {{ border-color: {divider_color}; }}
 QDialog#settingsPage QLineEdit, QDialog#settingsPage QPlainTextEdit,
@@ -665,10 +679,13 @@ QToolButton#panelToolButton[variant="round"]:hover {{
     background: {glass_fill_hover_css};
     border-color: transparent;
 }}
-QToolButton#panelToolButton[variant="round"]:checked,
 QToolButton#panelToolButton[variant="round"]:pressed {{
     color: {tokens.value};
     background: {glass_fill_active_css};
+    border-color: transparent;
+}}
+QToolButton#panelToolButton[variant="round"]:checked {{
+    background: {pinned_fill_css};
     border-color: transparent;
 }}
 QToolButton#panelToolButton[variant="round"]:focus {{
@@ -1239,7 +1256,7 @@ _FLUENT_GLYPHS = {
     "check": "\ue73e",
     "chevron-down": "\ue70d",
     "pin": "\ue718",
-    "pinned": "\ue840",
+    "pinned": "\ue842",
     "chevron-up": "\ue70e",
 }
 
@@ -1257,6 +1274,7 @@ def fluent_icon(
     name: str,
     size: int = 18,
     active_color: str | None = None,
+    color: str | None = None,
 ) -> QIcon:
     """Return a Windows Fluent line icon with consistent normal/hover states."""
     if name in {"views", "more"}:
@@ -1289,8 +1307,8 @@ def fluent_icon(
     tokens = current_theme()
     active = active_color or tokens.accent_hover
     icon = QIcon()
-    for mode, color in (
-        (QIcon.Mode.Normal, tokens.subtext),
+    for mode, pen_color in (
+        (QIcon.Mode.Normal, color or tokens.subtext),
         (QIcon.Mode.Active, active),
         (QIcon.Mode.Selected, active),
         (QIcon.Mode.Disabled, tokens.muted),
@@ -1302,7 +1320,7 @@ def fluent_icon(
         font = QFont(family)
         font.setPixelSize(size - 1)
         painter.setFont(font)
-        painter.setPen(QColor(color))
+        painter.setPen(QColor(pen_color))
         painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, glyph)
         painter.end()
         icon.addPixmap(pixmap, mode)

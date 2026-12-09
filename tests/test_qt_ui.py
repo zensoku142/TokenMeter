@@ -8070,3 +8070,93 @@ def test_portrait_top_cards_fit_stage_two_content_at_minimum_width(language):
     finally:
         panel.close()
         controller.set_language("zh-cn")
+
+
+def test_pin_button_shows_a_distinct_pinned_state():
+    from ui.qt_theme import build_app_style
+
+    panel = MainPanel()
+    try:
+        panel.set_pinned(False)
+        unpinned_icon = panel.pin_button.icon().pixmap(16, 16).toImage()
+        unpinned_tip = panel.pin_button.toolTip()
+        panel.set_pinned(True)
+        pinned_icon = panel.pin_button.icon().pixmap(16, 16).toImage()
+        # 固定前后必须一眼可分：图标不同，且固定后的图标用强调色。
+        assert pinned_icon != unpinned_icon
+        accent = QColor(current_theme().accent)
+        inked = [
+            pinned_icon.pixelColor(x, y)
+            for x in range(16)
+            for y in range(16)
+            if pinned_icon.pixelColor(x, y).alpha() == 255
+        ]
+        assert inked and all(color.rgb() == accent.rgb() for color in inked)
+        assert panel.pin_button.toolTip() != unpinned_tip
+        assert panel.pin_button.accessibleName() == "取消固定面板"
+        style = build_app_style(current_theme())
+        checked_rule = style.split('QToolButton#panelToolButton[variant="round"]:checked {', 1)[1].split("}", 1)[0]
+        assert f"rgba({accent.red()}, {accent.green()}, {accent.blue()}, 56)" in checked_rule
+        # 主题刷新后固定态保持。
+        panel._refresh_icons()
+        assert panel.pin_button.isChecked()
+        assert panel.pin_button.icon().pixmap(16, 16).toImage() == pinned_icon
+    finally:
+        panel.close()
+
+
+def test_settings_tab_scroll_buttons_show_arrows_and_never_cover_tabs():
+    from PySide6.QtGui import QImage, QRegion
+    from PySide6.QtWidgets import QTabWidget, QToolButton
+
+    from ui.qt_settings import _SettingsTabBar
+
+    # 和设置页相同的结构；宽度取到任何字体下页签都放不下，保证出现两端的滚动按钮。
+    tabs = QTabWidget()
+    tabs.setObjectName("settingsTabs")
+    tabs.setTabBar(_SettingsTabBar(tabs))
+    tabs.setDocumentMode(True)
+    for title in ("账户连接", "多账户", "外观", "悬浮与启动", "桌宠", "采集与统计", "数据存储", "更新与关于"):
+        tabs.addTab(QWidget(), title)
+    tabs.resize(320, 200)
+    tabs.show()
+    APP.processEvents()
+    try:
+        bar = tabs.tabBar()
+        bar.setCurrentIndex(0)
+        APP.processEvents()
+        assert sum(bar.tabSizeHint(index).width() for index in range(bar.count())) > bar.width()
+        buttons = [button for button in bar.findChildren(QToolButton) if button.isVisible()]
+        assert len(buttons) == 2
+        left, right = sorted(buttons, key=lambda button: button.x())
+        for button in (left, right):
+            assert button.width() == 28
+            image = button.grab().toImage()
+            center = button.rect().center()
+            # 箭头必须画得出来：按钮中心附近要有和底色明显不同的像素（原来只剩一个空胶囊）。
+            tones = {
+                image.pixelColor(center.x() + dx, center.y() + dy).lightness()
+                for dx in range(-4, 5)
+                for dy in range(-4, 5)
+            }
+            assert max(tones) - min(tones) > 60
+
+        # 放不下的页签会滚到按钮下面：页签栏自身只画轨道，按钮范围内不能出现页签文字或底色。
+        assert any(
+            bar.tabRect(index).intersects(button.geometry())
+            for index in range(bar.count())
+            for button in (left, right)
+        )
+        image = QImage(bar.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        bar.render(image, QPoint(), QRegion(), QWidget.RenderFlag.DrawWindowBackground)
+        track = QColor(current_theme().surface)
+        for button in (left, right):
+            area = button.geometry().intersected(bar.rect().adjusted(2, 2, -2, -2))
+            for x in range(area.left(), area.right() + 1):
+                for y in range(area.top(), area.bottom() + 1):
+                    pixel = image.pixelColor(x, y)
+                    if pixel.alpha() == 255:
+                        assert abs(pixel.lightness() - track.lightness()) <= 40, (x, y, pixel.name())
+    finally:
+        tabs.close()
