@@ -365,7 +365,6 @@ def test_build_app_style_uses_glass_fill_for_segmented_controls():
         fill = QColor(tokens.glass_fill)
         expected = f"background: rgba({fill.red()}, {fill.green()}, {fill.blue()}, {fill.alpha()});"
         for selector in (
-            "QFrame#themeSegment",
             "QFrame#activityModeSegment",
             "QFrame#modelRangeSegment",
         ):

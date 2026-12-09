@@ -909,6 +909,30 @@ class ConfigTests(unittest.TestCase):
         enabled = config_manager.validate_config({"UI_GLASS_EFFECT": "true"})
         self.assertTrue(enabled["UI_GLASS_EFFECT"])
 
+    def test_save_panel_auto_collapse_writes_only_public_flag_and_validates(self):
+        temp_root = Path.cwd() / ".test-appdata" / "tmp"
+        temp_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
+            config_path = Path(directory) / "config.json"
+            old_config = config_manager._config
+            try:
+                values = config_manager.DEFAULT_CONFIG.copy()
+                values["DEEPSEEK_API_KEY"] = "secret-key"
+                with (
+                    patch.object(config_manager, "CONFIG_PATH", config_path),
+                    patch.object(config_manager, "_config", values),
+                ):
+                    saved = config_manager.save_panel_auto_collapse(False)
+                    self.assertFalse(saved)
+                    public = json.loads(config_path.read_text(encoding="utf-8"))
+                    self.assertFalse(public["PANEL_AUTO_COLLAPSE_ON_DEACTIVATE"])
+                    for secret in config_manager.SECRET_KEYS:
+                        self.assertNotIn(secret, public)
+                    with self.assertRaises(ValueError):
+                        config_manager.save_panel_auto_collapse("not-a-bool")  # type: ignore[arg-type]
+            finally:
+                config_manager._config = old_config
+
 
 if __name__ == "__main__":
     unittest.main()

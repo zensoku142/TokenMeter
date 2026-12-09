@@ -16,6 +16,7 @@ from PySide6.QtCore import (
     QPointF,
     QPropertyAnimation,
     QRunnable,
+    QSignalBlocker,
     Qt,
     QThreadPool,
     QTimer,
@@ -37,6 +38,9 @@ from core.identity import APP_DISPLAY_NAME
 from data.store import PerProviderData, TokenData
 from ui.formatting import format_money, format_openai_balance, quota_used_percent
 from ui.geometry import (
+    INNER_PAGE_WIDTH,
+    PANEL_MAX_WIDTH,
+    PANEL_MIN_WIDTH,
     WorkArea,
     clamp_window,
     compact_geometry,
@@ -54,7 +58,7 @@ if TYPE_CHECKING:
     from ui.qt_settings import SettingsWindow
 
 
-DEF_PANEL_W = 820
+DEF_PANEL_W = PANEL_MIN_WIDTH
 DEF_PANEL_H = 550
 DEF_BALL_SIZE = 88
 MIN_BALL_SIZE = 72
@@ -799,17 +803,14 @@ class FloatingWidget(QWidget):
         panel.header.released.connect(self._end_drag)
         panel.settings_requested.connect(self.open_settings)
         panel.connection_requested.connect(self.open_settings)
-        panel.content_stack.currentChanged.connect(
-            lambda _index: self._refresh_openai_balance(dict(config_manager.all_config()))
-        )
+        panel.content_stack.currentChanged.connect(self._on_panel_page_changed)
         panel.refresh_requested.connect(self._refresh_from_panel)
         panel.overview_requested.connect(self._open_provider_overview)
         panel.compact_requested.connect(self._open_compact_overview)
         panel.provider_selected.connect(self._switch_provider)
         panel.provider_configuration_changed.connect(self._on_provider_configuration_changed)
         panel.close_requested.connect(self.collapse_panel)
-        if hasattr(panel, "theme_requested"):
-            panel.theme_requested.connect(self._request_theme_change)
+        panel.pin_toggled.connect(self._set_panel_pinned)
         panel.activity_height_changed.connect(self._resize_expanded_panel)
         self.panel = panel
         controller = theme_controller()
@@ -951,21 +952,56 @@ class FloatingWidget(QWidget):
             )
         return self._ball_size
 
+    def _on_panel_page_changed(self, _index: int) -> None:
+        self._refresh_openai_balance(dict(config_manager.all_config()))
+        self._apply_page_width()
+
+    def _set_panel_pinned(self, pinned: bool) -> None:
+        auto_collapse = not bool(pinned)
+        try:
+            config_manager.save_panel_auto_collapse(auto_collapse)
+        except (OSError, ValueError):
+            config_manager.logger().exception("Panel auto-collapse preference could not be saved")
+            if self.panel is not None:
+                self.panel.set_pinned(
+                    not bool(config_manager.get("PANEL_AUTO_COLLAPSE_ON_DEACTIVATE", True))
+                )
+            return
+        if self._settings_window is not None:
+            blocker = QSignalBlocker(self._settings_window.panel_auto_collapse_check)
+            self._settings_window.panel_auto_collapse_check.setChecked(auto_collapse)
+            del blocker
+
     def _expanded_size(self) -> tuple[int, int]:
+        panel = self._ensure_panel()
         if not hasattr(self, "_panel_width"):
             saved = config_manager.load_panel_width()
             size = config_manager.get("WIDGET_EXPANDED_SIZE", (DEF_PANEL_W, DEF_PANEL_H))
-            self._panel_width = int(size[0]) if saved is None else saved
-        width = max(640, min(DEF_PANEL_W, self._panel_width))
-        return width, self._ensure_panel().height()
+            raw_width = int(size[0]) if saved is None else int(saved)
+            self._panel_width = (
+                raw_width
+                if PANEL_MIN_WIDTH <= raw_width <= PANEL_MAX_WIDTH
+                else PANEL_MIN_WIDTH
+            )
+        if panel.content_stack.currentIndex() != 0:
+            width = INNER_PAGE_WIDTH
+        else:
+            width = (
+                self._panel_width
+                if PANEL_MIN_WIDTH <= self._panel_width <= PANEL_MAX_WIDTH
+                else PANEL_MIN_WIDTH
+            )
+        return width, panel.preferred_height()
 
     def _set_panel_width(self, width: int, right_edge: int | None = None) -> None:
         if not self._expanded:
             return
-        work = self._work_area()
-        width = min(max(640, min(DEF_PANEL_W, width)), max(1, work.width - 16))
         panel = self._ensure_panel()
-        panel.setMinimumWidth(min(640, width))
+        if panel.content_stack.currentIndex() != 0:
+            return
+        work = self._work_area()
+        width = min(max(PANEL_MIN_WIDTH, min(PANEL_MAX_WIDTH, width)), max(1, work.width - 16))
+        panel.setMinimumWidth(min(PANEL_MIN_WIDTH, width))
         self.setFixedWidth(width)
         if right_edge is not None:
             self.move(right_edge - width, self.y())
@@ -974,6 +1010,23 @@ class FloatingWidget(QWidget):
             self._panel_width = width
             # 连续拖动只在停顿后落盘，退出前再冲刷最后一次修改。
             self._panel_width_save_timer.start()
+
+    def _apply_page_width(self) -> None:
+        if not self._expanded or self.panel is None:
+            return
+        work = self._work_area()
+        target = (
+            INNER_PAGE_WIDTH
+            if self.panel.content_stack.currentIndex() != 0
+            else self._expanded_size()[0]
+        )
+        width = min(target, max(1, work.width - 16))
+        right_edge = self.x() + self.width()
+        self.panel.setMinimumWidth(min(PANEL_MIN_WIDTH, width))
+        self.setFixedWidth(width)
+        if self._expand_horizontal == "left":
+            self.move(right_edge - width, self.y())
+        self._clamp_to_work_area()
 
     def _save_panel_width(self) -> None:
         config_manager.save_panel_width(self._panel_width)
@@ -1022,6 +1075,10 @@ class FloatingWidget(QWidget):
     def _resize_expanded_panel(self, height: int) -> None:
         if not self._expanded:
             return
+        work = self._work_area()
+        height = min(height, max(1, work.height - 16))
+        panel = self._ensure_panel()
+        panel.setFixedHeight(height)
         # 视图切换发生在展开态；外层窗口必须同步尺寸，否则缩短的面板会在底部留下透明占位。
         self.setFixedHeight(height)
         self._clamp_to_work_area()
@@ -1105,7 +1162,8 @@ class FloatingWidget(QWidget):
             self.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, False)
             self._arrange_expanded()
             panel.show()
-            panel.setMinimumWidth(min(640, width))
+            panel.setMinimumWidth(min(PANEL_MIN_WIDTH, width))
+            panel.setFixedHeight(height)
             self.setFixedSize(width, height)
             self.move(x, y)
             self.show()
@@ -1593,6 +1651,10 @@ class FloatingWidget(QWidget):
         )
         if self._expanded:
             self._apply_native_window_shape(compact=False)
+        if self.panel is not None:
+            self.panel.set_pinned(
+                not bool(config_manager.get("PANEL_AUTO_COLLAPSE_ON_DEACTIVATE", True))
+            )
         active = str(config_manager.get("ACTIVE_PROVIDER", "deepseek"))
         disabled = config_manager.get("DISABLED_PROVIDER_IDS", [])
         if "mimo" in disabled and self._mimo_renewal_task is not None:

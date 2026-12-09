@@ -634,7 +634,7 @@ MESSAGES = {
     "最长任务时长": ("Longest task", "最長任務時間", "最長タスク時間", "최장 작업 시간"),
     "当前连续天数": ("Current streak", "目前連續天數", "現在の連続日数", "현재 연속 일수"),
     "最长连续天数": ("Longest streak", "最長連續天數", "最長連続日数", "최장 연속 일수"),
-    "历史使用总金额": ("Lifetime spend", "歷史使用總金額", "累計利用額", "누적 사용 금액"),
+    "历史总金额": ("Lifetime spend", "歷史總金額", "累計利用額", "누적 금액"),
     "本月使用金额": ("Month spend", "本月使用金額", "今月の利用額", "이번 달 사용 금액"),
     "本月 Token 数": ("Month tokens", "本月 Token 數", "今月の Token 数", "이번 달 Token 수"),
     "近 7 天使用金额": (
@@ -1895,6 +1895,9 @@ MESSAGES = {
     "账户可用余额": ("Available balance", "帳戶可用餘額", "利用可能残高", "사용 가능한 잔액"),
     "订阅套餐": ("Subscription", "訂閱方案", "サブスクリプション", "구독 요금제"),
     "套餐到期": ("Plan expiry", "方案到期", "プラン期限", "요금제 만료"),
+    "{value} 到期": ("Expires {value}", "{value} 到期", "{value} まで", "{value} 만료"),
+    "{value} Token": ("{value} tokens", "{value} Token", "{value} Token", "{value} Token"),
+    "账户": ("Account", "帳戶", "アカウント", "계정"),
     "更新与关于": ("About", "更新與關於", "更新と情報", "업데이트 및 정보"),
     "管理版本更新，查看项目主页与反馈入口。": (
         "Manage updates and visit the project or feedback page.",
@@ -2521,4 +2524,21 @@ MESSAGES = {
         "펼친 패널 뒤의 창을 흐리게 표시합니다(Windows 11 전용)",
     ),
     "需要 Windows 11": ("Requires Windows 11", "需要 Windows 11", "Windows 11 が必要です", "Windows 11 필요"),
+    "用量统计": ("Usage", "用量統計", "使用状況", "사용량"),
+    "固定面板": ("Pin panel", "固定面板", "パネルを固定", "패널 고정"),
+    "取消固定面板": ("Unpin panel", "取消固定面板", "パネルの固定を解除", "패널 고정 해제"),
+    "固定面板：点击其他应用时不自动收起": (
+        "Pin panel: keep it open when you click another app",
+        "固定面板：點擊其他應用程式時不自動收起",
+        "パネルを固定：他のアプリをクリックしても閉じません",
+        "패널 고정: 다른 앱을 클릭해도 접히지 않습니다",
+    ),
+    "已固定：点击其他应用时不会收起，点击取消固定": (
+        "Pinned: stays open when you click another app. Click to unpin",
+        "已固定：點擊其他應用程式時不會收起，點擊取消固定",
+        "固定中：他のアプリをクリックしても閉じません。クリックで固定を解除",
+        "고정됨: 다른 앱을 클릭해도 접히지 않습니다. 클릭하면 고정 해제",
+    ),
+    "日均 {value}": ("Daily avg {value}", "日均 {value}", "1日平均 {value}", "일평균 {value}"),
+    "最近一天": ("Latest day", "最近一天", "直近の日", "최근 하루"),
 }

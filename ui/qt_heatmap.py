@@ -66,12 +66,12 @@ class ActivityTooltip(QFrame):
 
 
 class TokenActivityHeatmap(QWidget):
-    CELL = 11
-    GAP = 4
-    MIN_HORIZONTAL_GAP = 2
-    LEFT = 28
-    TOP = 28
-    BOTTOM = 0
+    CELL = 9
+    GAP = 3
+    MIN_HORIZONTAL_GAP = 3
+    LEFT = 2
+    TOP = 0
+    BOTTOM = 14
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -149,10 +149,8 @@ class TokenActivityHeatmap(QWidget):
 
         painter.setFont(QFont("Microsoft YaHei UI", 8))
         painter.setPen(QColor(theme.muted))
-        for weekday, label in ((0, "一"), (2, "三"), (4, "五"), (6, "日")):
-            y = self.TOP + weekday * vertical_step
-            painter.drawText(QRectF(0, y - 1, self.LEFT - 7, self.CELL + 2), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, tr(label))
 
+        month_y = self.TOP + 7 * (self.CELL + self.GAP) - self.GAP + 2
         last_label_right = -100
         current = self._period.start.replace(day=1)
         if current < self._period.start:
@@ -163,7 +161,7 @@ class TokenActivityHeatmap(QWidget):
             label = ui_locale().monthName(current.month, ui_locale().FormatType.ShortFormat)
             width = painter.fontMetrics().horizontalAdvance(label)
             if x > last_label_right + 8:
-                painter.drawText(QRectF(x, 0, width + 5, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tr(label))
+                painter.drawText(QRectF(x, month_y, width + 5, 12), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tr(label))
                 last_label_right = x + width
             current = (current + timedelta(days=32)).replace(day=1)
 
@@ -192,7 +190,7 @@ class TokenActivityHeatmap(QWidget):
             else:
                 # 格子不加描边和光晕，保持干净的平面色块。
                 painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(rect, 2.8, 2.8)
+            painter.drawRoundedRect(rect, 2, 2)
             if day.date <= self._period.end:
                 self._hits.append((rect, day))
 

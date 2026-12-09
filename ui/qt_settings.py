@@ -27,7 +27,16 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
 )
-from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QGuiApplication,
+    QIcon,
+    QPainter,
+    QPen,
+    QPixmap,
+    QRegion,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -54,6 +63,7 @@ from PySide6.QtWidgets import (
     QTabBar,
     QTabWidget,
     QTimeEdit,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -236,6 +246,12 @@ class _SettingsTabBar(QTabBar):
         painter.setBrush(QColor(tokens.surface))
         track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         painter.drawRoundedRect(track, track.height() / 2, track.height() / 2)
+        # 页签放不下时两端会出现滚动按钮：滚到按钮下面的页签不绘制，避免文字和按钮叠在一起。
+        visible_tabs = QRegion(self.rect())
+        for button in self.findChildren(QToolButton):
+            if button.isVisible():
+                visible_tabs = visible_tabs.subtracted(QRegion(button.geometry()))
+        painter.setClipRegion(visible_tabs)
         for index in range(self.count()):
             rect = QRectF(self.tabRect(index)).adjusted(self.INSET, self.INSET, -self.INSET, -self.INSET)
             selected = index == self.currentIndex()
