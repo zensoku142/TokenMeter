@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -117,7 +118,6 @@ class LocalAnalyticsDialog(QDialog):
             self.setWindowFlags(Qt.WindowType.Widget)
         bind_text(self, "本机统计", method="setWindowTitle")
         self.resize(760, 560)
-        self.setMinimumSize(480, 360)
         self.scanner = LocalUsageScanner()
         self.rows = []
         self.issues = 0
@@ -148,7 +148,7 @@ class LocalAnalyticsDialog(QDialog):
         self._chart_scope = None
         self.legend_buttons = {}
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 14, 22, 14)
+        layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(8)
         heading = QHBoxLayout()
         title = bind_text(QLabel(), "本机统计")
@@ -237,29 +237,31 @@ class LocalAnalyticsDialog(QDialog):
             self.browse_buttons.append(browse)
             form.addRow("ZCode" if provider == "zcode" else provider.title(), row)
         layout.addWidget(self.directory_panel)
-        actions = QHBoxLayout()
+        actions = QGridLayout()
+        actions.setColumnStretch(0, 1)
+        actions.setColumnStretch(1, 1)
         self.period = _SettingsComboBox()
         for title, days in (("今日", 1), ("最近 7 天", 7), ("最近 30 天", 30), ("全部", 0)):
             add_item(self.period, title, days)
         add_item(self.period, "自定义日期", -1)
         self.period.setCurrentIndex(1)
         self.period.currentIndexChanged.connect(self.render)
-        actions.addWidget(self.period)
+        actions.addWidget(self.period, 0, 0)
         self.group = _SettingsComboBox()
         for title, key in (("模型", "model"), ("项目", "project"), ("日期", "day"), ("会话", "session")):
             add_item(self.group, title, key)
         self.group.currentIndexChanged.connect(self.render)
-        actions.addWidget(self.group)
+        actions.addWidget(self.group, 0, 1)
         self.chart_mode = _SettingsComboBox()
         add_item(self.chart_mode, "Top 排行", "rank")
         add_item(self.chart_mode, "按日模型对比", "daily")
         self.chart_mode.currentIndexChanged.connect(self.render)
-        actions.addWidget(self.chart_mode)
+        actions.addWidget(self.chart_mode, 1, 0)
         self.project = QLineEdit()
         bind_text(self.project, "筛选项目", method="setPlaceholderText")
         bind_text(self.project, "筛选项目", method="setAccessibleName")
         self.project.textChanged.connect(self._on_project_edited)
-        actions.addWidget(self.project, 1)
+        actions.addWidget(self.project, 1, 1)
         layout.addLayout(actions)
         self.date_controls = QWidget()
         date_layout = QHBoxLayout(self.date_controls)
@@ -301,6 +303,7 @@ class LocalAnalyticsDialog(QDialog):
         layout.addWidget(self.legend_scroll)
         self.table = QTableWidget(0, 7)
         self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(34)
@@ -311,8 +314,9 @@ class LocalAnalyticsDialog(QDialog):
         if controller is not None:
             controller.changed.connect(self._refresh_headers)
         self.table.horizontalHeader().setMinimumSectionSize(48)
+        self.table.horizontalHeader().setMaximumSectionSize(160)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setStretchLastSection(True)
         from ui.qt_panel import MinuteUsageTooltip, create_usage_navigator, create_usage_plot
 
         self.chart = create_usage_plot()
