@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 import requests
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QLabel, QToolButton, QWidget
 
@@ -80,11 +80,19 @@ def provider_data(provider_id="claude", account="synthetic-account", windows=Non
 
 
 def header_button_bounds(panel):
-    return {
-        button: QRect(button.mapTo(panel.header, QPoint()), button.size())
-        for button in panel.header.findChildren(QToolButton)
-        if button.isVisible()
-    }
+    # 平台胶囊在可横向滚动的视口里：只取视口内实际显示的部分，完全滚出视口的不计入。
+    viewport = panel.provider_scroll.viewport()
+    chip_area = QRect(viewport.mapTo(panel.header, QPoint()), viewport.size())
+    bounds = {}
+    for button in panel.header.findChildren(QToolButton):
+        if not button.isVisible():
+            continue
+        rect = QRect(button.mapTo(panel.header, QPoint()), button.size())
+        if viewport.isAncestorOf(button):
+            rect = rect.intersected(chip_area)
+        if not rect.isEmpty():
+            bounds[button] = rect
+    return bounds
 
 
 def details_labels(dialog):
@@ -181,6 +189,7 @@ def test_peak_badge_stays_in_today_card_and_never_moves_or_clips_header_buttons(
     assert not panel.header.isAncestorOf(panel.pricing_badge)
     baseline = header_button_bounds(panel)
     assert baseline and panel.provider_manage_button in baseline
+    assert panel.provider_manage_button.size() == QSize(30, 30)
     for enabled, peak, label in (
         (True, True, "峰时 2× · 12:00 结束"),
         (True, False, "谷时 1× · 08:00 结束"),

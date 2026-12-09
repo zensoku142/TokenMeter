@@ -697,7 +697,8 @@ class ProviderManagerButton(QToolButton):
         super().__init__(parent)
         self.setFixedSize(30, 30)
         self.setStyleSheet(
-            "QToolButton { min-width: 0; min-height: 0; padding: 0; border: 0; background: transparent; }"
+            "QToolButton { min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px;"
+            " padding: 0; border: 0; background: transparent; }"
         )
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         bind_text(self, "管理平台", method="setToolTip")
