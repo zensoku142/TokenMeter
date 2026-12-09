@@ -134,7 +134,7 @@ def test_new_provider_settings_keep_secrets_masked_and_explain_support(isolated,
                 assert editor.echoMode() == QLineEdit.EchoMode.Password
     assert set(window.background_provider_checks) == set(PROVIDER_IDS)
     layout = next(iter(window.background_provider_checks.values())).parentWidget().layout()
-    assert layout.columnCount() == 3
+    assert layout.columnCount() == 2
     # 表单保存仅需元数据，不能为每个供应商创建未关闭的网络连接池。
     with patch("api.providers.api_balance.build_session", side_effect=AssertionError("session leak")):
         window._values()

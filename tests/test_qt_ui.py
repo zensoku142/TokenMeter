@@ -44,7 +44,6 @@ from ui.qt_panel import (
     ACTIVITY_SECTION_HEIGHT,
     ANNUAL_ACTIVITY_SECTION_HEIGHT,
     ANNUAL_PANEL_HEIGHT,
-    INNER_PAGE_WIDTH,
     PANEL_HEIGHT,
     PANEL_MAX_WIDTH,
     PANEL_MIN_WIDTH,
@@ -3026,7 +3025,7 @@ def test_panel_resizes_in_settings_without_refresh_and_restores_after_collapse(t
         settings = widget._settings_window
         APP.processEvents()
         assert not settings._save_pending
-        assert widget.width() == INNER_PAGE_WIDTH
+        assert widget.width() == 520
         settings.reject()
         APP.processEvents()
         assert widget.width() == 520
@@ -3134,8 +3133,7 @@ def test_settings_open_inside_panel_without_changing_expanded_geometry(view):
             assert widget.ball.isHidden()
             assert widget.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
             if view != "compact":
-                assert widget.width() == INNER_PAGE_WIDTH
-                assert widget.height() == geometry.height()
+                assert widget.geometry() == geometry
 
             for index in range(settings.tabs.count()):
                 settings.tabs.setCurrentIndex(index)
@@ -5614,9 +5612,10 @@ def test_pet_update_channel_uses_latest_release_without_version_list(autosave_se
         assert window._pet_release is None
 
 
-@pytest.mark.parametrize("width", [560, 820])
+# 432 为 460 面板的内页宽度。
+@pytest.mark.parametrize("width", [432, 560, 820])
 @pytest.mark.parametrize("state", ["idle", "update", "download"])
-def test_pet_actions_stay_in_one_row_with_visible_version(width, state, tmp_path):
+def test_pet_actions_fit_settings_width_with_visible_version(width, state, tmp_path):
     with (
         patch("ui.qt_settings.pet_extension.installed_manifest", return_value={"version": "0.1.0"}),
         patch("ui.qt_settings.pet_extension.removable_directories", return_value=[tmp_path]),
@@ -5636,15 +5635,18 @@ def test_pet_actions_stay_in_one_row_with_visible_version(width, state, tmp_path
             parent.show()
             APP.processEvents()
             assert window.width() == width
-            first = window.pet_update_button if state == "update" else window.pet_uninstall_button
             last = window.pet_cancel_button if state == "download" else window.pet_check_button
-            buttons = [first, last] if state != "update" else [first, window.pet_uninstall_button, last]
+            row = [window.pet_update_button, last] if state == "update" else [last]
+            buttons = [*row, window.pet_uninstall_button]
             assert all(button.isVisible() for button in buttons)
-            positions = [button.mapTo(window, QPoint(0, 0)) for button in buttons]
+            positions = [button.mapTo(window, QPoint(0, 0)) for button in row]
             assert len({point.y() for point in positions}) == 1
-            for left, right, button in zip(positions, positions[1:], buttons):
+            for left, right, button in zip(positions, positions[1:], row):
                 assert left.x() + button.width() < right.x()
-            assert positions[-1].x() + last.width() <= window.width()
+            # 卸载是破坏性操作，单独一行放在更新操作下方，窄面板里也不会挤出页面。
+            assert window.pet_uninstall_button.mapTo(window, QPoint(0, 0)).y() > positions[0].y()
+            for button in buttons:
+                assert button.mapTo(window, QPoint(0, 0)).x() + button.width() <= window.width()
             assert window.pet_version_label.isVisible()
             assert window.pet_version_label.text() == "v0.1.0"
             assert window.pet_source_label.isVisible()
@@ -7365,7 +7367,6 @@ def test_settings_glass_effect_switch_round_trip_and_disabled_when_unsupported(m
 def test_portrait_panel_layout_budget_and_round_buttons():
     assert PANEL_MIN_WIDTH == 460
     assert PANEL_MAX_WIDTH == 560
-    assert INNER_PAGE_WIDTH == 640
     assert ANNUAL_PANEL_HEIGHT == 616
     assert PANEL_HEIGHT == 700
     assert TOP_SECTION_HEIGHT == 190
@@ -7495,6 +7496,58 @@ def test_portrait_panel_460px_does_not_clip_visible_labels_or_buttons(kind, lang
         controller.set_language("zh-cn")
 
 
+@pytest.mark.parametrize("language", ["zh-cn", "en", "ja", "ko"])
+def test_inner_pages_fit_minimum_panel_width(language):
+    from ui.i18n import configure_language
+
+    controller = configure_language(APP, language)
+    values = DEFAULT_CONFIG.copy()
+    panel = MainPanel()
+    panel.setFixedSize(PANEL_MIN_WIDTH, PANEL_HEIGHT)
+    panel.show()
+    try:
+        with (
+            patch("ui.qt_settings.config_manager.load_config", return_value=values),
+            patch("ui.qt_settings.config_manager.all_config", return_value=values),
+            patch("ui.qt_settings.config_manager.get", side_effect=values.get),
+            patch("ui.qt_settings.config_manager.pending_data_dir", return_value=None),
+            patch("ui.qt_settings.config_manager.save_config", side_effect=lambda changes: values),
+            patch("ui.qt_settings.config_manager.validate_data_dir_target", return_value=config_manager.CONFIG_DIR),
+        ):
+            settings = SettingsWindow(panel, embedded=True)
+            panel.show_settings(settings)
+            # 按钮行按最宽状态检查：桌宠可更新且可卸载、软件更新可跳过。
+            for button in (settings.pet_update_button, settings.pet_uninstall_button, settings.skip_update_button):
+                button.show()
+            try:
+                for index in range(settings.tabs.count()):
+                    settings.tabs.setCurrentIndex(index)
+                    APP.processEvents()
+                    page = settings.tabs.widget(index)
+                    name = f"{language}/{settings.tabs.tabText(index)}"
+                    assert page.widget().minimumSizeHint().width() <= page.viewport().width(), name
+                    assert page.horizontalScrollBar().maximum() == 0, name
+            finally:
+                settings._save_pending = False
+                settings._save_timer.stop()
+                settings._appearance_save_timer.stop()
+
+        panel._open_local_analytics()
+        analytics = panel._local_analytics_dialog
+        # 自定义日期和日志目录默认隐藏，展开后同样不能把页面撑出面板。
+        analytics.period.setCurrentIndex(analytics.period.findData(-1))
+        analytics.directory_button.setChecked(True)
+        APP.processEvents()
+        assert analytics.width() == panel.content_stack.width()
+        assert analytics.minimumSizeHint().width() <= analytics.width(), language
+        overview = panel.show_provider_overview()
+        APP.processEvents()
+        assert overview.minimumSizeHint().width() <= overview.width() == panel.content_stack.width(), language
+    finally:
+        panel.close()
+        controller.set_language("zh-cn")
+
+
 def test_pin_button_persists_auto_collapse_and_syncs_settings(monkeypatch):
     from PySide6.QtTest import QSignalSpy
 
@@ -7576,7 +7629,7 @@ def test_legacy_panel_width_migrates_and_clamps_to_portrait_range(tmp_path):
             widget.hide()
 
 
-def test_inner_page_temporarily_widens_and_locks_width_drag(tmp_path):
+def test_inner_page_keeps_panel_width_and_allows_width_drag(tmp_path):
     with (
         patch.object(APP, "quit"),
         patch("ui.qt_widget.FloatingWidget.refresh"),
@@ -7596,19 +7649,19 @@ def test_inner_page_temporarily_widens_and_locks_width_drag(tmp_path):
 
             widget.open_settings()
             APP.processEvents()
-            assert widget.width() == 640
+            assert widget.width() == 500
             assert widget.x() + widget.width() == right_edge_before
 
-            # 内页时 _set_panel_width 不改宽、不写盘。
+            # 内页与主面板共用宽度：拖动照常改宽并保存。
             widget._panel_width_save_timer.stop()
-            widget._set_panel_width(520)
-            assert widget.width() == 640
-            assert not widget._panel_width_save_timer.isActive()
-            assert config_manager.load_panel_width() == 500
+            widget._set_panel_width(520, right_edge_before)
+            assert widget.width() == 520
+            assert widget.x() + widget.width() == right_edge_before
+            assert widget._panel_width_save_timer.isActive()
 
             widget._settings_window.reject()
             APP.processEvents()
-            assert widget.width() == 500
+            assert widget.width() == 520
             assert widget.x() + widget.width() == right_edge_before
         finally:
             widget._closed = True

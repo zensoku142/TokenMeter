@@ -604,6 +604,7 @@ class SettingsWindow(QDialog):
         )
         peak_layout.addWidget(self.deepseek_peak_pricing_enabled)
         peak_form = QFormLayout()
+        peak_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         peak_form.setHorizontalSpacing(16)
         peak_form.setVerticalSpacing(8)
         self.deepseek_peak_period_1_start = self._peak_time_edit()
@@ -623,15 +624,15 @@ class SettingsWindow(QDialog):
             ),
         )
         weekday_row = QWidget()
-        weekday_layout = QHBoxLayout(weekday_row)
+        weekday_layout = QGridLayout(weekday_row)
         weekday_layout.setContentsMargins(0, 0, 0, 0)
         weekday_layout.setSpacing(10)
         self.deepseek_peak_weekday_checks = []
-        for name in ("周一", "周二", "周三", "周四", "周五", "周六", "周日"):
+        for index, name in enumerate(("周一", "周二", "周三", "周四", "周五", "周六", "周日")):
             check = bind_text(_SettingsCheckBox(), name)
             self.deepseek_peak_weekday_checks.append(check)
-            weekday_layout.addWidget(check)
-        weekday_layout.addStretch(1)
+            weekday_layout.addWidget(check, index // 3, index % 3)
+        weekday_layout.setColumnStretch(3, 1)
         self.deepseek_peak_weekday_label = bind_text(QLabel(), "高峰适用日")
         peak_form.addRow(self.deepseek_peak_weekday_label, weekday_row)
 
@@ -646,9 +647,12 @@ class SettingsWindow(QDialog):
         offpeak_picker_layout.addWidget(self.deepseek_offpeak_start_date)
         offpeak_picker_layout.addWidget(bind_text(QLabel(), "至"))
         offpeak_picker_layout.addWidget(self.deepseek_offpeak_end_date)
-        offpeak_picker_layout.addWidget(self.deepseek_offpeak_add_button)
         offpeak_picker_layout.addStretch(1)
         peak_form.addRow(bind_text(QLabel(), "添加空闲日期"), offpeak_picker)
+        offpeak_add_row = QHBoxLayout()
+        offpeak_add_row.addWidget(self.deepseek_offpeak_add_button)
+        offpeak_add_row.addStretch(1)
+        peak_form.addRow("", offpeak_add_row)
 
         self.deepseek_offpeak_dates = QLineEdit()
         bind_text(
@@ -660,7 +664,7 @@ class SettingsWindow(QDialog):
         peak_form.addRow(bind_text(QLabel(), "已配置日期"), self.deepseek_offpeak_dates)
 
         official_actions = QWidget()
-        official_actions_layout = QHBoxLayout(official_actions)
+        official_actions_layout = QVBoxLayout(official_actions)
         official_actions_layout.setContentsMargins(0, 0, 0, 0)
         official_actions_layout.setSpacing(8)
         self.deepseek_offpeak_official_button = bind_text(
@@ -673,9 +677,8 @@ class SettingsWindow(QDialog):
         self.deepseek_offpeak_source_button.clicked.connect(
             lambda: self._open_external_url(_deepseek_2026_holiday_notice_url())
         )
-        official_actions_layout.addWidget(self.deepseek_offpeak_official_button)
-        official_actions_layout.addWidget(self.deepseek_offpeak_source_button)
-        official_actions_layout.addStretch(1)
+        official_actions_layout.addWidget(self.deepseek_offpeak_official_button, 0, Qt.AlignmentFlag.AlignLeft)
+        official_actions_layout.addWidget(self.deepseek_offpeak_source_button, 0, Qt.AlignmentFlag.AlignLeft)
         peak_form.addRow(bind_text(QLabel(), "官方日历"), official_actions)
         peak_layout.addLayout(peak_form)
         self.deepseek_peak_hint = bind_text(
@@ -756,7 +759,7 @@ class SettingsWindow(QDialog):
             "默认同步主色；取消勾选后可分别设置，面板透明度始终独立。",
             method="setToolTip",
         )
-        appearance_form.addRow("", self.sync_accent_check)
+        appearance_form.addRow(self.sync_accent_check)
 
         opacity_row = QWidget()
         opacity_layout = QHBoxLayout(opacity_row)
@@ -913,6 +916,7 @@ class SettingsWindow(QDialog):
             pet_role_rows.addLayout(row)
         pet_layout.addLayout(pet_role_rows)
         self.pet_character_hint = bind_text(QLabel(), "选择默认角色后在下次启用桌宠时生效；多开请使用桌宠右键菜单。")
+        self.pet_character_hint.setWordWrap(True)
         self.pet_character_hint.setProperty("tone", "muted")
         pet_layout.addWidget(self.pet_character_hint)
         pet_update_layout = QVBoxLayout()
@@ -950,11 +954,14 @@ class SettingsWindow(QDialog):
         self.pet_cancel_button.clicked.connect(self._cancel_pet_download)
         self.pet_check_button.clicked.connect(lambda: self._start_pet_task("check"))
         self.pet_update_button.clicked.connect(self._update_pet)
-        for button in (self.pet_update_button, self.pet_uninstall_button,
-                       self.pet_check_button, self.pet_cancel_button):
+        for button in (self.pet_update_button, self.pet_check_button, self.pet_cancel_button):
             pet_actions.addWidget(button)
         pet_actions.addStretch(1)
         pet_update_layout.addLayout(pet_actions)
+        pet_uninstall_row = QHBoxLayout()
+        pet_uninstall_row.addWidget(self.pet_uninstall_button)
+        pet_uninstall_row.addStretch(1)
+        pet_update_layout.addLayout(pet_uninstall_row)
         pet_layout.addLayout(pet_update_layout)
         self.pet_source_label = bind_text(QLabel(), lambda: tr(
             "桌宠源码来源：{link}",
@@ -996,7 +1003,7 @@ class SettingsWindow(QDialog):
             check = bind_text(_SettingsCheckBox(), provider_name)
             bind_text(check, "勾选后，即使不是当前数据来源也会在后台定时获取", method='setToolTip')
             self.background_provider_checks[provider_id] = check
-            background_provider_layout.addWidget(check, index // 3, index % 3)
+            background_provider_layout.addWidget(check, index // 2, index % 2)
         source_widget = QWidget()
         source_layout = QVBoxLayout(source_widget)
         source_layout.setContentsMargins(0, 0, 0, 0)
@@ -1010,7 +1017,8 @@ class SettingsWindow(QDialog):
         source_layout.addLayout(self.ring_profile_choices)
         self._refresh_ring_profile_choices()
         self.profile_list_changed.connect(self._refresh_ring_profile_choices)
-        runtime_form.addRow(bind_text(QLabel(), "同时获取"), source_widget)
+        runtime_form.addRow(bind_text(QLabel(), "同时获取"))
+        runtime_form.addRow(source_widget)
         alert_row = QWidget()
         alert_layout = QHBoxLayout(alert_row)
         alert_layout.setContentsMargins(0, 0, 0, 0)
@@ -1024,11 +1032,11 @@ class SettingsWindow(QDialog):
         self.quota_alert_threshold.setEnabled(False)
         self.quota_alert_check.toggled.connect(self.quota_alert_threshold.setEnabled)
         bind_text(self.quota_alert_check, "仅在成功刷新后提醒，同一低额度状态不会重复打扰。", method="setToolTip")
-        alert_layout.addWidget(self.quota_alert_check)
-        alert_layout.addStretch()
         alert_layout.addWidget(bind_text(QLabel(), "剩余不高于"))
         alert_layout.addWidget(self.quota_alert_threshold)
-        runtime_form.addRow(bind_text(QLabel(), "订阅额度"), alert_row)
+        alert_layout.addStretch()
+        runtime_form.addRow(bind_text(QLabel(), "订阅额度"), self.quota_alert_check)
+        runtime_form.addRow("", alert_row)
         self.quota_recovery_check = bind_text(_SettingsCheckBox(), "额度恢复时提醒")
         self.quota_alert_check.toggled.connect(self.quota_recovery_check.setEnabled)
         self.quota_recovery_check.setEnabled(False)
@@ -1134,7 +1142,6 @@ class SettingsWindow(QDialog):
         self.project_homepage_button.clicked.connect(self._open_project_homepage)
         update_actions.addWidget(self.check_updates_button)
         update_actions.addWidget(self.skip_update_button)
-        update_actions.addWidget(self.project_homepage_button)
         update_actions.addStretch(1)
         update_layout.addLayout(update_actions)
         # 常驻入口比弹窗索要 Star 更克制，也让安装版用户能随时找到源码和反馈渠道。
@@ -1143,6 +1150,10 @@ class SettingsWindow(QDialog):
         project_hint.setProperty("tone", "muted")
         project_hint.setStyleSheet("font-size: 12px;")
         update_layout.addWidget(project_hint)
+        project_actions = QHBoxLayout()
+        project_actions.addWidget(self.project_homepage_button)
+        project_actions.addStretch(1)
+        update_layout.addLayout(project_actions)
 
         update_page_layout.addWidget(self.update_card)
         update_page_layout.addStretch(1)

@@ -79,7 +79,7 @@ from ui.formatting import (
     is_codex_spark_quota,
     quota_used_percent,
 )
-from ui.geometry import INNER_PAGE_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH
+from ui.geometry import PANEL_MAX_WIDTH, PANEL_MIN_WIDTH
 from ui.i18n import add_item, bind_text, current_language, tr, ui_locale
 from ui.qt_heatmap import TokenActivityHeatmap
 from ui.quota_details import QuotaDetailsDialog
@@ -3197,7 +3197,7 @@ class MainPanel(QFrame):
         self.setObjectName("panelFrame")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumWidth(PANEL_MIN_WIDTH)
-        self.setMaximumWidth(INNER_PAGE_WIDTH)
+        self.setMaximumWidth(PANEL_MAX_WIDTH)
         self._theme_mode = "dark"
         self._resolved_theme = current_theme().name
         self._glass_blur = False

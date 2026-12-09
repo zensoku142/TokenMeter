@@ -38,7 +38,6 @@ from core.identity import APP_DISPLAY_NAME
 from data.store import PerProviderData, TokenData
 from ui.formatting import format_money, format_openai_balance, quota_used_percent
 from ui.geometry import (
-    INNER_PAGE_WIDTH,
     PANEL_MAX_WIDTH,
     PANEL_MIN_WIDTH,
     WorkArea,
@@ -954,7 +953,6 @@ class FloatingWidget(QWidget):
 
     def _on_panel_page_changed(self, _index: int) -> None:
         self._refresh_openai_balance(dict(config_manager.all_config()))
-        self._apply_page_width()
 
     def _set_panel_pinned(self, pinned: bool) -> None:
         auto_collapse = not bool(pinned)
@@ -983,22 +981,17 @@ class FloatingWidget(QWidget):
                 if PANEL_MIN_WIDTH <= raw_width <= PANEL_MAX_WIDTH
                 else PANEL_MIN_WIDTH
             )
-        if panel.content_stack.currentIndex() != 0:
-            width = INNER_PAGE_WIDTH
-        else:
-            width = (
-                self._panel_width
-                if PANEL_MIN_WIDTH <= self._panel_width <= PANEL_MAX_WIDTH
-                else PANEL_MIN_WIDTH
-            )
+        width = (
+            self._panel_width
+            if PANEL_MIN_WIDTH <= self._panel_width <= PANEL_MAX_WIDTH
+            else PANEL_MIN_WIDTH
+        )
         return width, panel.preferred_height()
 
     def _set_panel_width(self, width: int, right_edge: int | None = None) -> None:
         if not self._expanded:
             return
         panel = self._ensure_panel()
-        if panel.content_stack.currentIndex() != 0:
-            return
         work = self._work_area()
         width = min(max(PANEL_MIN_WIDTH, min(PANEL_MAX_WIDTH, width)), max(1, work.width - 16))
         panel.setMinimumWidth(min(PANEL_MIN_WIDTH, width))
@@ -1010,23 +1003,6 @@ class FloatingWidget(QWidget):
             self._panel_width = width
             # 连续拖动只在停顿后落盘，退出前再冲刷最后一次修改。
             self._panel_width_save_timer.start()
-
-    def _apply_page_width(self) -> None:
-        if not self._expanded or self.panel is None:
-            return
-        work = self._work_area()
-        target = (
-            INNER_PAGE_WIDTH
-            if self.panel.content_stack.currentIndex() != 0
-            else self._expanded_size()[0]
-        )
-        width = min(target, max(1, work.width - 16))
-        right_edge = self.x() + self.width()
-        self.panel.setMinimumWidth(min(PANEL_MIN_WIDTH, width))
-        self.setFixedWidth(width)
-        if self._expand_horizontal == "left":
-            self.move(right_edge - width, self.y())
-        self._clamp_to_work_area()
 
     def _save_panel_width(self) -> None:
         config_manager.save_panel_width(self._panel_width)
