@@ -32,6 +32,9 @@ ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWCP_DONOTROUND = 1
 DWMWCP_ROUND = 2
+DWMWA_BORDER_COLOR = 34
+DWMWA_COLOR_DEFAULT = 0xFFFFFFFF
+DWMWA_COLOR_NONE = 0xFFFFFFFE
 SM_REMOTESESSION = 0x1000
 
 
@@ -109,6 +112,8 @@ def set_window_acrylic(hwnd: int, enabled: bool, tint: str = "#000000") -> bool:
                 DWMWA_WINDOW_CORNER_PREFERENCE,
                 DWMWCP_ROUND,
             )
+            # 系统给圆角窗口加的 1px 深灰描边会在玻璃外圈画出一道灰线，改由面板自己画浅色边缘。
+            _set_dwm_attribute(dwm, hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE)
             policy = ACCENT_POLICY(
                 ACCENT_ENABLE_ACRYLICBLURBEHIND,
                 2,
@@ -129,6 +134,7 @@ def set_window_acrylic(hwnd: int, enabled: bool, tint: str = "#000000") -> bool:
             ctypes.sizeof(policy),
         )
         set_composition(wintypes.HWND(hwnd), ctypes.byref(data))
+        _set_dwm_attribute(dwm, hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT)
         _set_dwm_attribute(
             dwm,
             hwnd,

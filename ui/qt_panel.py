@@ -30,6 +30,7 @@ from PySide6.QtGui import (
     QGuiApplication,
     QIcon,
     QKeySequence,
+    QLinearGradient,
     QPainter,
     QPalette,
     QPen,
@@ -92,6 +93,7 @@ from ui.provider_picker import (
 from ui.provider_overview import openai_balance_details, openai_status_message
 from ui.qt_theme import (
     chart_bar_colors,
+    chart_color,
     current_theme,
     fluent_icon,
     model_usage_color,
@@ -724,7 +726,7 @@ class StatusDot(QWidget):
 
 
 class PanelCard(QFrame):
-    """玻璃上的浮起卡片：深色主题比玻璃更深，浅色主题比玻璃更白。"""
+    """玻璃上的浮起卡片：一层很薄的白色，深色主题比玻璃略亮，浅色主题比玻璃更白。"""
 
     def __init__(
         self,
@@ -1451,7 +1453,16 @@ class TrendCard(QFrame):
             for model, label in self._legend_labels.items():
                 label.setStyleSheet(f"color: {self._model_color(model).name()};")
         elif self._series is not None and self._values:
-            colors = chart_bar_colors(self._values, tokens, self._hover_index)
+            # 前几天用同一档浅墨色（浅色主题更淡），最后一天（今日）用强调色；悬停的柱子加深。
+            ink = 0.22 if tokens.name == "light" else 0.3
+            colors = [chart_color(tokens, ink) for _ in self._values]
+            colors[-1] = QColor(tokens.accent)
+            if self._hover_index is not None:
+                colors[self._hover_index] = (
+                    QColor(tokens.accent_hover)
+                    if self._hover_index == len(colors) - 1
+                    else chart_color(tokens, 0.55)
+                )
             self._series.setOpts(
                 pens=None,
                 pen=pg.mkPen(None),
@@ -3541,6 +3552,7 @@ class MainPanel(QFrame):
         self._minute_details_wrapped = False
 
         self.activity_scroll = QScrollArea()
+        self.activity_scroll.setObjectName("activityScroll")
         self.activity_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.activity_scroll.setWidgetResizable(True)
         self.activity_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -4489,6 +4501,13 @@ class MainPanel(QFrame):
             panel_background(tokens.glass_tint, tokens, blur=self._glass_blur),
             tokens,
         )
+        # 顶部一层淡白光泽，到 38% 高度处消失，让玻璃有受光面而不是一块平涂。
+        sheen = QLinearGradient(0, 0, 0, self.height())
+        sheen.setColorAt(0, QColor(255, 255, 255, 26))
+        sheen.setColorAt(0.38, QColor(255, 255, 255, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(sheen)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
         painter.end()
         super().paintEvent(event)
 

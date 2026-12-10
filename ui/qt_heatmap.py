@@ -65,6 +65,18 @@ class ActivityTooltip(QFrame):
         self.raise_()
 
 
+HEAT_ALPHAS = (0.28, 0.45, 0.62, 0.8, 1.0)
+
+
+def heat_color(theme, level: int) -> QColor:
+    """空格子是玻璃上的淡色，有用量的格子是半透明强调色，档位越高越实，背后的模糊能透出来。"""
+    if level <= 0:
+        return QColor(theme.glass_fill)
+    color = QColor(theme.accent)
+    color.setAlphaF(HEAT_ALPHAS[min(level, len(HEAT_ALPHAS)) - 1])
+    return color
+
+
 class TokenActivityHeatmap(QWidget):
     CELL = 9
     GAP = 3
@@ -174,15 +186,8 @@ class TokenActivityHeatmap(QWidget):
                 self.CELL,
             )
             in_range = self._period.start <= day.date <= self._period.end
-            if day.date > self._period.end:
-                # Complete-week padding is not data; matching unused cells keeps
-                # future dates present without introducing a black visual break.
-                color = QColor(theme.heat[0])
-            elif not in_range:
-                color = QColor(theme.heat[0])
-            else:
-                color = QColor(theme.heat[self._levels.get(day.date, 0)])
-            painter.setBrush(color)
+            # 补齐整周的未来日期和范围外的日期不是数据，和空格子同色。
+            painter.setBrush(heat_color(theme, self._levels.get(day.date, 0) if in_range else 0))
             if day.date == self._hovered:
                 painter.setPen(QPen(QColor(theme.border_hover), 1.5))
             elif day.date == self._period.end:

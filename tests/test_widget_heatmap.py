@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication
 
 from ui.activity import activity_levels, calendar_position, compact_tokens, normalize_activity
-from ui.qt_heatmap import ActivityTooltip, TokenActivityHeatmap
+from ui.qt_heatmap import ActivityTooltip, TokenActivityHeatmap, heat_color
 from ui.qt_theme import configure_theme, current_theme
 
 APP = QApplication.instance() or QApplication([])
@@ -216,7 +216,17 @@ def test_heatmap_renders_outlier_and_ordinary_usage_in_distinct_bands():
                 center_y = (
                     heatmap.TOP + weekday * (heatmap.CELL + heatmap.GAP) + heatmap.CELL // 2
                 )
-                assert image.pixelColor(center_x, center_y) == QColor(current_theme().heat[level])
+                actual = image.pixelColor(center_x, center_y)
+                expected = heat_color(current_theme(), level)
+                # 半透明格子按预乘格式存储，换算到预乘值再比较，各通道允许 ±2 的取整误差。
+                actual_values, expected_values = (
+                    [round(channel * color.alpha() / 255) for channel in color.getRgb()[:3]]
+                    + [color.alpha()]
+                    for color in (actual, expected)
+                )
+                assert all(
+                    abs(a - b) <= 2 for a, b in zip(actual_values, expected_values)
+                ), (level, actual.getRgb(), expected.getRgb())
     finally:
         controller.set_mode("dark")
         heatmap.close()
@@ -268,7 +278,7 @@ def test_existing_heatmap_repaints_in_place_without_rebinding_activity():
         heatmap.TOP + weekday * (heatmap.CELL + heatmap.GAP) + heatmap.CELL // 2,
     )
     dark_color = heatmap.grab().toImage().pixelColor(*center)
-    assert dark_color == QColor(current_theme().heat[5])
+    assert dark_color == heat_color(current_theme(), 5)
 
     try:
         with patch.object(heatmap, "set_activity") as set_activity:
@@ -277,7 +287,7 @@ def test_existing_heatmap_repaints_in_place_without_rebinding_activity():
             light_color = heatmap.grab().toImage().pixelColor(*center)
 
             assert id(heatmap) == heatmap_identity
-            assert light_color == QColor(current_theme().heat[5])
+            assert light_color == heat_color(current_theme(), 5)
             assert light_color != dark_color
 
             controller.set_mode("dark")

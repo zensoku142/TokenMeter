@@ -7466,14 +7466,16 @@ def test_trend_bars_use_monochrome_chart_while_minute_chart_keeps_accent():
         trend.set_rows(sample_data().daily_usage, date.today())
         brushes = trend._series.opts["brushes"]
         assert brushes
+        # 前六天是同一档浅墨色，最后一天（今日）用强调色。
         chart_rgb = QColor(tokens.chart).getRgb()[:3]
-        assert all(brush.color().getRgb()[:3] == chart_rgb for brush in brushes)
-        peak_index = max(range(len(trend._values)), key=lambda i: trend._values[i])
-        assert brushes[peak_index].color().alpha() == max(brush.color().alpha() for brush in brushes)
+        assert all(brush.color().getRgb()[:3] == chart_rgb for brush in brushes[:-1])
+        assert len({brush.color().alpha() for brush in brushes[:-1]}) == 1
+        assert brushes[-1].color().name().upper() == tokens.accent.upper()
 
         trend._hover_index = 0
         trend.refresh_theme()
-        assert trend._series.opts["brushes"][0].color().alpha() == 255
+        hovered = trend._series.opts["brushes"][0].color()
+        assert hovered.alpha() > brushes[1].color().alpha()
 
         minute.set_rows(rows, "recorded", chart_type="bar")
         bar = minute._bars["PROMPT_CACHE_MISS_TOKEN"]
@@ -8024,7 +8026,8 @@ def test_provider_chip_strip_keeps_glass_behind_chips():
         first_chip = next(iter(panel.provider_shortcuts.buttons.values()))
         # 两枚胶囊之间的空隙必须和面板留白处一样透出玻璃，不能被内容控件的底色盖住。
         gap = panel.provider_shortcuts.mapTo(panel, QPoint(first_chip.geometry().right() + 3, 15))
-        padding = QPoint(4, panel.height() // 2)
+        # 顶部有一层自上而下变淡的光泽，留白取同一高度比较。
+        padding = QPoint(4, gap.y())
         assert image.pixelColor(gap).alpha() == image.pixelColor(padding).alpha() < 255
     finally:
         panel.set_glass_blur(False)

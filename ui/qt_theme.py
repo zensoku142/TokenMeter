@@ -64,6 +64,10 @@ class ThemeTokens:
     card_border: str
     card_highlight: str
     glass_fill_active: str
+    chip_fill: str
+    chip_active_fill: str
+    chip_active_border: str
+    button_fill: str
 
 
 LIGHT_THEME = ThemeTokens(
@@ -90,17 +94,21 @@ LIGHT_THEME = ThemeTokens(
     shadow="#24111827",
     heat=("#F0F3F8", "#DCE8FB", "#B7D0F8", "#84AEF3", "#4E88ED", "#2F72E8"),
     panel_opacity=100,
-    glass_tint="#FAFAFC",
-    glass_border="#14111114",
-    glass_highlight="#F2FFFFFF",
+    glass_tint="#F8F9FC",
+    glass_border="#1A111318",
+    glass_highlight="#E6FFFFFF",
     rail_fill="#E6FAFAFC",
     chart="#111114",
-    glass_fill="#0D111114",
+    glass_fill="#12111318",
     glass_fill_hover="#17111114",
-    card_fill="#94FFFFFF",
-    card_border="#0F111114",
-    card_highlight="#F2FFFFFF",
+    card_fill="#85FFFFFF",
+    card_border="#BFFFFFFF",
+    card_highlight="#D9FFFFFF",
     glass_fill_active="#1C111114",
+    chip_fill="#73FFFFFF",
+    chip_active_fill="#F2FFFFFF",
+    chip_active_border="#14111318",
+    button_fill="#8CFFFFFF",
 )
 
 DARK_THEME = ThemeTokens(
@@ -127,17 +135,21 @@ DARK_THEME = ThemeTokens(
     shadow="#6E000000",
     heat=("#242424", "#28364E", "#294C7A", "#2B62A7", "#2F76D7", "#3B82F6"),
     panel_opacity=100,
-    glass_tint="#101013",
-    glass_border="#12FFFFFF",
-    glass_highlight="#47FFFFFF",
+    glass_tint="#16161C",
+    glass_border="#29FFFFFF",
+    glass_highlight="#33FFFFFF",
     rail_fill="#E61C1C1F",
     chart="#FFFFFF",
     glass_fill="#12FFFFFF",
     glass_fill_hover="#1FFFFFFF",
-    card_fill="#6B08080A",
-    card_border="#17FFFFFF",
-    card_highlight="#1AFFFFFF",
+    card_fill="#0FFFFFFF",
+    card_border="#1AFFFFFF",
+    card_highlight="#12FFFFFF",
     glass_fill_active="#29FFFFFF",
+    chip_fill="#14FFFFFF",
+    chip_active_fill="#38FFFFFF",
+    chip_active_border="#24FFFFFF",
+    button_fill="#1AFFFFFF",
 )
 
 
@@ -288,11 +300,19 @@ def panel_background(
     tokens = theme or current_theme()
     result = QColor(color)
     if blur:
-        alpha = round(255 * (0.15 + (tokens.panel_opacity - 70) / 30 * 0.15))
+        # 深色玻璃多盖一层底色，背后是白色窗口时不会透成一片灰雾；浅色玻璃本身已经够亮，
+        # 只薄薄盖一层，让背后的颜色透出来，接近设计稿的通透感。
+        base = 0.40 if tokens.name == "dark" else 0.0
+        alpha = round(255 * (base + (tokens.panel_opacity - 70) / 30 * 0.15))
     else:
         alpha = round(255 * tokens.panel_opacity / 100)
     result.setAlpha(alpha)
     return result
+
+
+def _rgba_css(color: str) -> str:
+    value = QColor(color)
+    return f"rgba({value.red()}, {value.green()}, {value.blue()}, {value.alpha()})"
 
 
 def chart_color(tokens: ThemeTokens, strength: float) -> QColor:
@@ -388,6 +408,16 @@ def build_app_style(theme: ThemeTokens | str | None = None) -> str:
     glass_fill_active_css = (
         f"rgba({glass_fill_active.red()}, {glass_fill_active.green()}, "
         f"{glass_fill_active.blue()}, {glass_fill_active.alpha()})"
+    )
+    # 平台胶囊、分段控件和圆形按钮：浅色是白色玻璃，深色是白色薄染；选中项更实并带细描边。
+    chip_css, chip_on_css, chip_on_border_css, round_button_css = (
+        _rgba_css(color)
+        for color in (
+            tokens.chip_fill,
+            tokens.chip_active_fill,
+            tokens.chip_active_border,
+            tokens.button_fill,
+        )
     )
     return f"""
 QWidget {{
@@ -671,7 +701,7 @@ QToolButton#panelToolButton[variant="round"] {{
     min-height: 26px;
     max-height: 26px;
     padding: 0;
-    background: {glass_fill_css};
+    background: {round_button_css};
     border: 1px solid transparent;
     border-radius: 14px;
 }}
@@ -696,7 +726,7 @@ QToolButton#providerChip {{
     max-height: 28px;
     padding: 0 12px 0 8px;
     color: {tokens.text};
-    background: {glass_fill_css};
+    background: {chip_css};
     border: 1px solid transparent;
     border-radius: 15px;
     font-size: 12px;
@@ -706,13 +736,14 @@ QToolButton#providerChip:hover {{
 }}
 QToolButton#providerChip:checked {{
     color: {tokens.value};
-    background: {glass_fill_active_css};
+    background: {chip_on_css};
+    border-color: {chip_on_border_css};
 }}
 QToolButton#providerChip:focus {{
     border-color: {tokens.accent};
 }}
 QFrame#activityModeSegment {{
-    background: {glass_fill_css};
+    background: {chip_css};
     border: 1px solid transparent;
     border-radius: 12px;
 }}
@@ -732,8 +763,8 @@ QToolButton#activityModeButton {{
     font-size: 11px;
 }}
 QToolButton#activityModeButton:checked {{
-    color: {activity_text};
-    background: {tokens.selection};
+    color: {tokens.value};
+    background: {chip_on_css};
 }}
 QFrame#modelRangeSegment {{
     background: {glass_fill_css};
@@ -940,6 +971,20 @@ QScrollBar::handle:horizontal {{ background: {tokens.border_hover}; min-width: 3
 QScrollBar::handle:vertical {{ background: {tokens.border_hover}; min-height: 36px; border-radius: 4px; }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+/* 热力图下方只留一条 4px 细滚动条。 */
+QScrollArea#activityScroll QScrollBar:horizontal {{
+    background: {glass_fill_active_css};
+    height: 4px;
+    border-radius: 2px;
+}}
+QScrollArea#activityScroll QScrollBar::handle:horizontal {{
+    background: {tokens.border};
+    border-radius: 2px;
+}}
+QScrollArea#activityScroll QScrollBar::add-page:horizontal,
+QScrollArea#activityScroll QScrollBar::sub-page:horizontal {{
+    background: none;
+}}
 QMenu {{
     color: {tokens.text};
     background: {tokens.surface};
