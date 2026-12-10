@@ -157,9 +157,21 @@ def test_minute_tooltip_cost_uses_each_theme_accent():
         assert f"color: {tokens.accent};" in cost_rule
 
 
-def test_activity_selected_mode_uses_the_specified_blue_and_white_text():
+def test_activity_selected_mode_uses_chip_fill_and_value_text():
+    for tokens in (LIGHT_THEME, DARK_THEME):
+        style = build_app_style(tokens)
+        checked_rule = style.split("QToolButton#activityModeButton:checked", 1)[1].split("}", 1)[0]
+        fill = QColor(tokens.chip_active_fill)
+        assert f"color: {tokens.value};" in checked_rule
+        assert (
+            f"background: rgba({fill.red()}, {fill.green()}, {fill.blue()}, {fill.alpha()});"
+            in checked_rule
+        )
+
+
+def test_model_range_selected_mode_uses_the_specified_blue_and_white_text():
     style = build_app_style(LIGHT_THEME)
-    checked_rule = style.split("QToolButton#activityModeButton:checked", 1)[1].split("}", 1)[0]
+    checked_rule = style.split("QToolButton#modelRangeButton:checked", 1)[1].split("}", 1)[0]
 
     assert "color: #FFFFFF;" in checked_rule
     assert "background: #2076FA;" in checked_rule
@@ -171,10 +183,10 @@ def test_activity_selected_mode_uses_the_specified_blue_and_white_text():
     ("#3154A2", "#FFFFFF"), ("#FFADFA", "#000000"),
     ("#FFE58A", "#000000"), ("#FFFFFF", "#000000"),
 ])
-def test_activity_selected_mode_remains_readable_with_custom_accent(base, accent, expected_text):
+def test_model_range_selected_mode_remains_readable_with_custom_accent(base, accent, expected_text):
     tokens = derive_theme_tokens(base, accent)
     style = build_app_style(tokens)
-    checked_rule = style.split("QToolButton#activityModeButton:checked", 1)[1].split("}", 1)[0]
+    checked_rule = style.split("QToolButton#modelRangeButton:checked", 1)[1].split("}", 1)[0]
 
     assert f"color: {expected_text};" in checked_rule
     assert f"background: {tokens.selection};" in checked_rule
@@ -284,10 +296,15 @@ def test_panel_background_blur_opacity_mapping():
     full = derive_theme_tokens(DARK_THEME, DARK_THEME.accent, 100)
     low = derive_theme_tokens(DARK_THEME, DARK_THEME.accent, 70)
 
-    assert panel_background(full.glass_tint, full, blur=True).alpha() == 76
-    assert panel_background(low.glass_tint, low, blur=True).alpha() == 38
+    assert panel_background(full.glass_tint, full, blur=True).alpha() == 140
+    assert panel_background(low.glass_tint, low, blur=True).alpha() == 102
     assert panel_background(full.glass_tint, full, blur=False).alpha() == 255
     assert panel_background(low.glass_tint, low, blur=False).alpha() == round(255 * 0.70)
+    # 浅色玻璃在系统模糊上只盖 0%–15%。
+    light_full = derive_theme_tokens(LIGHT_THEME, LIGHT_THEME.accent, 100)
+    light_low = derive_theme_tokens(LIGHT_THEME, LIGHT_THEME.accent, 70)
+    assert panel_background(light_full.glass_tint, light_full, blur=True).alpha() == 38
+    assert panel_background(light_low.glass_tint, light_low, blur=True).alpha() == 0
 
 
 def test_glass_worst_case_background_contrast():
@@ -362,12 +379,15 @@ def test_derive_theme_tokens_updates_chart_only_for_custom_accent():
 def test_build_app_style_uses_glass_fill_for_segmented_controls():
     for tokens in (DARK_THEME, LIGHT_THEME):
         style = build_app_style(tokens)
-        fill = QColor(tokens.glass_fill)
-        expected = f"background: rgba({fill.red()}, {fill.green()}, {fill.blue()}, {fill.alpha()});"
-        for selector in (
-            "QFrame#activityModeSegment",
-            "QFrame#modelRangeSegment",
+        # 活动分段控件和平台胶囊同用 chip 底；积分时段切换仍是玻璃控件底。
+        for selector, color in (
+            ("QFrame#activityModeSegment", tokens.chip_fill),
+            ("QFrame#modelRangeSegment", tokens.glass_fill),
         ):
+            fill = QColor(color)
+            expected = (
+                f"background: rgba({fill.red()}, {fill.green()}, {fill.blue()}, {fill.alpha()});"
+            )
             rule = style.split(selector, 1)[1].split("}", 1)[0]
             assert expected in rule
             assert f"background: {tokens.surface};" not in rule

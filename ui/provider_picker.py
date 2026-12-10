@@ -712,7 +712,7 @@ class ProviderManagerButton(QToolButton):
         painter.setBrush(
             QColor(tokens.glass_fill_hover)
             if self.underMouse() or self.hasFocus()
-            else QColor(tokens.glass_fill)
+            else QColor(tokens.button_fill)
         )
         painter.drawEllipse(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5))
         painter.setPen(QPen(QColor(tokens.subtext), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
