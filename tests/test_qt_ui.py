@@ -11,8 +11,8 @@ os.environ["APPDATA"] = str(Path.cwd() / ".test-appdata")
 
 import pyqtgraph as pg
 import pytest
-from PySide6.QtCore import QDate, QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTime
-from PySide6.QtGui import QColor, QEnterEvent, QKeyEvent, QPainterPath
+from PySide6.QtCore import QDate, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTime
+from PySide6.QtGui import QColor, QEnterEvent, QKeyEvent, QPainterPath, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -39,7 +39,14 @@ from api.providers.base import FetchError, QuotaMetric, QuotaWindow
 from updater.client import CheckResult, PetReleaseInfo, ReleaseAsset, ReleaseInfo, SemVer
 from data.store import PerProviderData, TokenData
 from ui.geometry import WorkArea
-from ui.qt_ball import CodexLiquidMotion, FloatingUsageBall, LiquidSurfaceState
+from ui.qt_ball import (
+    PILL_HEIGHT,
+    PILL_WIDTH,
+    CodexLiquidMotion,
+    FloatingUsageBall,
+    FloatingUsagePill,
+    LiquidSurfaceState,
+)
 from ui.qt_panel import (
     ACTIVITY_SECTION_HEIGHT,
     ANNUAL_ACTIVITY_SECTION_HEIGHT,
@@ -3715,6 +3722,160 @@ def test_edge_unsnap_clears_hover_state_before_next_snap():
 
         widget._closed = True
         widget.hide()
+
+
+def _pill_widget(monkeypatch) -> FloatingWidget:
+    monkeypatch.setattr(config_manager, "save_widget_position", lambda _x, _y: None)
+    config_manager.save_config({"FLOATING_STYLE": "pill"})
+    with patch("ui.qt_widget.FloatingWidget.refresh"):
+        return FloatingWidget()
+
+
+def test_pill_style_replaces_ball_and_expands_from_its_anchor(monkeypatch):
+    widget = _pill_widget(monkeypatch)
+    try:
+        assert isinstance(widget.ball, FloatingUsagePill)
+        assert widget.size() == QSize(PILL_WIDTH, PILL_HEIGHT)
+        assert widget.mask().boundingRect() == widget.rect()
+        with (
+            patch.object(widget, "_work_area", return_value=WorkArea(0, 0, 1920, 1080)),
+            patch("ui.qt_widget.FloatingWidget.refresh"),
+        ):
+            # 左半屏：面板左上角对齐胶囊左上角，收起后回到原位。
+            widget.move(100, 200)
+            widget.expand_panel()
+            assert widget.pos() == QPoint(100, 200)
+            widget.collapse_panel()
+            assert widget.geometry() == QRect(100, 200, PILL_WIDTH, PILL_HEIGHT)
+            # 右半屏：面板右边缘对齐胶囊右边缘。
+            right = 1920 - 8
+            widget.move(right - PILL_WIDTH, 200)
+            widget.expand_panel()
+            assert widget.x() + widget.width() == right
+            widget.collapse_panel()
+            assert widget.geometry() == QRect(right - PILL_WIDTH, 200, PILL_WIDTH, PILL_HEIGHT)
+        # 胶囊尺寸固定，滚轮不改变大小。
+        event = QWheelEvent(
+            QPointF(10, 10), QPointF(widget.mapToGlobal(QPoint(10, 10))), QPoint(), QPoint(0, 120),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        QApplication.sendEvent(widget.ball, event)
+        assert widget.size() == QSize(PILL_WIDTH, PILL_HEIGHT)
+    finally:
+        widget._closed = True
+        widget.hide()
+
+
+@pytest.mark.parametrize("direction", ("left", "right"))
+def test_pill_edge_snap_and_hide_use_pill_width(monkeypatch, direction):
+    widget = _pill_widget(monkeypatch)
+    work = WorkArea(0, 0, 1920, 1080)
+    try:
+        with patch.object(widget, "_work_area", return_value=work):
+            # 胶囊一端已经越过屏幕边缘，按整条胶囊判断吸附。
+            widget.move(-30 if direction == "left" else work.right - PILL_WIDTH + 30, 300)
+            assert widget._try_edge_snap()
+            assert widget._edge_direction == direction
+            snapped_x = 0 if direction == "left" else work.right - PILL_WIDTH
+            assert widget._edge_animation.endValue() == QPoint(snapped_x, 300)
+            widget._edge_animation.stop()
+            widget.move(snapped_x, 300)
+            widget._do_edge_hide()
+            assert widget._edge_visible_extent() == 12
+            hidden_x = -PILL_WIDTH + 12 if direction == "left" else work.right - 12
+            assert widget._edge_animation.endValue() == QPoint(hidden_x, 300)
+            widget._edge_animation.stop()
+            widget._edge_unsnap()
+            assert widget.pos() == QPoint(snapped_x, 300)
+    finally:
+        widget._closed = True
+        widget.hide()
+
+
+def test_switching_floating_style_swaps_compact_widget_and_keeps_readings(monkeypatch):
+    monkeypatch.setattr(config_manager, "save_widget_position", lambda _x, _y: None)
+    config_manager.save_config({"ACTIVE_PROVIDER": "codex"})
+    with patch("ui.qt_widget.FloatingWidget.refresh"):
+        widget = FloatingWidget()
+    try:
+        widget._data = TokenData(
+            status="ok", last_success_at=datetime.now(),
+            per_provider=[PerProviderData("codex", "Codex")],
+            quota_windows=[QuotaWindow("5h", "5 小时额度", 18, resets_at=datetime(2026, 12, 9, 14, 30), window_minutes=300)],
+        )
+        widget._apply_update()
+        ball = widget.ball
+        assert type(ball) is FloatingUsageBall
+        config_manager.save_config({"FLOATING_STYLE": "pill"})
+        widget._on_config_saved()
+        assert isinstance(widget.ball, FloatingUsagePill)
+        assert widget.size() == QSize(PILL_WIDTH, PILL_HEIGHT)
+        assert widget.ball._quota_remaining == 82
+        assert widget.ball._text_parts() == ("5 小时额度", "82%", "14:30")
+        # 展开时切换：面板不变，收起后换成新形态。
+        widget.expand_panel()
+        config_manager.save_config({"FLOATING_STYLE": "ball"})
+        widget._on_config_saved()
+        assert type(widget.ball) is FloatingUsageBall
+        assert widget.ball.isHidden()
+        assert widget.width() >= PANEL_MIN_WIDTH
+        widget.collapse_panel()
+        assert widget.size() == QSize(widget._compact_size(), widget._compact_size())
+        assert widget.ball.isVisible()
+        assert widget.ball._quota_remaining == 82
+    finally:
+        widget._closed = True
+        widget.hide()
+
+
+@pytest.mark.parametrize("language", ("zh-cn", "zh-tw", "en", "ja", "ko"))
+def test_pill_keeps_readings_inside_its_bounds(language):
+    from ui.i18n import configure_language, tr
+
+    controller = configure_language(APP, language)
+    try:
+        cases = (
+            (lambda pill: pill.set_quota_state(82, "14:30", "5 小时额度", reset_clock="14:30"), "82%", "14:30"),
+            (lambda pill: pill.set_quota_state(None, "额度暂不可用", "周额度"), "--", tr("额度暂不可用")),
+            (lambda pill: (pill.set_labels("今日使用", "余额"), pill.set_values("¥13.94", "¥1,128.64")),
+             "¥13.94", f"{tr('余额')} ¥1,128.64"),
+        )
+        for apply, value, detail in cases:
+            pill = FloatingUsagePill()
+            apply(pill)
+            drawn: list[tuple[QRectF, str]] = []
+            with patch.object(FloatingUsagePill, "_draw_pill_text",
+                              side_effect=lambda _p, _f, _c, rect, text: drawn.append((QRectF(rect), text))):
+                pill.grab()
+            texts = [text for _rect, text in drawn]
+            assert value in texts and detail in texts
+            rects = [rect for rect, _text in drawn]
+            assert all(rect.left() >= 0 and rect.right() <= pill.width() - 14 for rect in rects)
+            assert all(a.right() <= b.left() for a, b in zip(rects, rects[1:]))
+    finally:
+        controller.set_language("zh-cn")
+
+
+@pytest.mark.parametrize(("remaining", "token"), ((82, "accent"), (7, "danger")))
+def test_pill_ring_turns_danger_at_low_quota(remaining, token):
+    pill = FloatingUsagePill()
+    pill.set_quota_state(remaining, "14:30", "5 小时额度", reset_clock="14:30")
+    image = pill.grab().toImage()
+    # 圆环从 12 点方向开始，顶端像素就是进度弧的颜色。
+    sample = image.pixelColor(21, round(PILL_HEIGHT / 2 - 9))
+    expected = QColor(getattr(current_theme(), token))
+    assert abs(sample.red() - expected.red()) + abs(sample.green() - expected.green()) + abs(sample.blue() - expected.blue()) < 90
+
+
+def test_settings_offers_pill_style():
+    assert config_manager.validate_config({"FLOATING_STYLE": "pill"})["FLOATING_STYLE"] == "pill"
+    settings = SettingsWindow()
+    index = settings.floating_style_combo.findData("pill")
+    assert index >= 0
+    settings.floating_style_combo.setCurrentIndex(index)
+    assert settings._values()["FLOATING_STYLE"] == "pill"
+    assert settings.edge_hide_check.isEnabled()
+    assert settings.ring_sources_widget.isHidden()
 
 
 def test_settings_keep_unsaved_provider_drafts_when_switching():

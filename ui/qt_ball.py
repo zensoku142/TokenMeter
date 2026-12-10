@@ -10,11 +10,13 @@ from PySide6.QtCore import QElapsedTimer, QPoint, QPointF, QRectF, Qt, QTimer, S
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetrics,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QRadialGradient,
+    QRegion,
 )
 from PySide6.QtWidgets import QWidget
 
@@ -73,6 +75,8 @@ CODEX_IDLE_AMPLITUDE_PX = 3.5
 CODEX_DYNAMIC_AMPLITUDE_PX = 1.2
 CODEX_AREA_SAMPLES = 128
 CODEX_SURFACE_SAMPLES = 64
+PILL_WIDTH = 240
+PILL_HEIGHT = 36
 
 
 class CodexLiquidMotion:
@@ -1121,6 +1125,9 @@ class FloatingUsageBall(QWidget):
             self.released.emit(event.globalPosition().toPoint())
             event.accept()
 
+    def mask_region(self) -> QRegion:
+        return QRegion(0, 0, self.width(), self.height(), QRegion.RegionType.Ellipse)
+
     def wheelEvent(self, event) -> None:
         delta = event.angleDelta().y()
         if delta == 0:
@@ -1873,3 +1880,131 @@ class FloatingUsageBall(QWidget):
         painter.end()
         if profile_timer.isValid():
             self._record_debug_profile("paintEvent", profile_timer.nsecsElapsed())
+
+
+class FloatingUsagePill(FloatingUsageBall):
+    """胶囊收起形态：沿用悬浮球的数据、提示和拖动信号，只把读数横排成一行。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(PILL_HEIGHT, parent)
+        self.setFixedSize(PILL_WIDTH, PILL_HEIGHT)
+
+    def _ensure_animation(self) -> None:
+        # 胶囊没有液面，不需要动画帧。
+        return
+
+    def wheelEvent(self, event) -> None:
+        # 胶囊尺寸固定，滚轮不改变大小。
+        event.ignore()
+
+    def mask_region(self) -> QRegion:
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), self.height() / 2, self.height() / 2)
+        return QRegion(path.toFillPolygon().toPolygon())
+
+    def _text_parts(self) -> tuple[str, str, str]:
+        if not self._quota_mode:
+            return (
+                tr(self._primary_label),
+                tr(self._today),
+                f"{tr(self._secondary_label)} {tr(self._balance)}",
+            )
+        percentage = tr(self._quota_value_text) if self._quota_value_text else (
+            "--" if self._quota_remaining is None else f"{self._quota_remaining:.0f}%"
+        )
+        # 短周期窗口显示重置时刻；读数未知时显示状态说明。其他重置时间留在悬停提示里。
+        detail = self._quota_reset_clock or (
+            tr(self._quota_reset_text) if self._quota_remaining is None else ""
+        )
+        return tr(self._quota_title), percentage, detail
+
+    def paintEvent(self, _event) -> None:
+        theme = current_theme()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        # 与轻底细环一致：内缩 2px 画软边和半透明底，抗锯齿留在遮罩以内。
+        path = QPainterPath()
+        body = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        path.addRoundedRect(body, body.height() / 2, body.height() / 2)
+        shadow = QColor(theme.shadow)
+        for width, alpha in ((5, 16), (3, 28)):
+            shadow.setAlpha(alpha)
+            painter.strokePath(path, QPen(shadow, width))
+        painter.fillPath(path, QColor(theme.rail_fill))
+        peak_color = QColor("#FFB000" if theme.name == "light" else theme.warning)
+        if self._peak_highlight:
+            painter.strokePath(path, QPen(peak_color, 1.5))
+        else:
+            border = QColor(theme.accent_hover if self._hovered else theme.border)
+            border.setAlpha(200 if self._hovered else 130)
+            painter.strokePath(path, QPen(border, 1))
+
+        center_y = self.height() / 2
+        if self._quota_mode:
+            ring = QRectF(12, center_y - 9, 18, 18)
+            track = QColor(theme.border)
+            track.setAlpha(95)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(track, 2.6))
+            painter.drawEllipse(ring)
+            if self._quota_remaining is not None and self._quota_remaining > 0:
+                # 与主面板额度进度条一致：剩余不超过 10% 时改用危险色。
+                color = theme.danger if self._quota_remaining <= 10 else theme.accent
+                pen = QPen(QColor(color), 2.6)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.setPen(pen)
+                painter.drawArc(ring, 90 * 16, -round(self._quota_remaining * 3.6 * 16))
+            x = ring.right() + 8
+        else:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(peak_color if self._peak_highlight else QColor(theme.success))
+            painter.drawEllipse(QRectF(16, center_y - 4, 8, 8))
+            x = 32.0
+
+        label, value, detail = self._text_parts()
+        small = QFont(self.font())
+        small.setPixelSize(12)
+        strong = QFont(self.font())
+        strong.setPixelSize(14)
+        strong.setWeight(QFont.Weight.DemiBold)
+        small_metrics, strong_metrics = QFontMetrics(small), QFontMetrics(strong)
+        gap = 6
+        right = self.width() - 14
+        value_width = strong_metrics.horizontalAdvance(value)
+        detail_width = small_metrics.horizontalAdvance(detail) if detail else 0
+        detail_gap = 12 if detail else 0
+        # 读数优先：短标题放不下就不显示，长标题（如模型名）至少留 64px 才截断；再截断右侧说明。
+        label_space = right - x - value_width - gap - detail_gap - detail_width
+        full_label_width = small_metrics.horizontalAdvance(label) if label else 0
+        label_width = min(full_label_width, label_space)
+        if label_width < full_label_width and label_width < 64:
+            label_width = 0
+            detail_width = max(0, min(detail_width, right - x - value_width - detail_gap))
+        if label_width:
+            self._draw_pill_text(
+                painter, small, theme.subtext, QRectF(x, 0, label_width, self.height()), label
+            )
+            x += label_width + gap
+        self._draw_pill_text(
+            painter, strong, theme.value, QRectF(x, 0, value_width, self.height()), value
+        )
+        if detail_width:
+            # 说明靠右对齐，固定宽度的胶囊里读数和说明分居两端。
+            self._draw_pill_text(
+                painter, small, theme.subtext,
+                QRectF(right - detail_width, 0, detail_width, self.height()), detail,
+            )
+        painter.end()
+
+    @staticmethod
+    def _draw_pill_text(
+        painter: QPainter, font: QFont, color: str, rect: QRectF, text: str
+    ) -> None:
+        painter.setFont(font)
+        painter.setPen(QColor(color))
+        painter.drawText(
+            rect,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, round(rect.width())),
+        )

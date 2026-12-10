@@ -22,6 +22,7 @@ MESSAGES = {
     "圆环自定义颜色": ("Custom ring color", "圓環自訂顏色", "リングのカスタム色", "사용자 지정 링 색상"),
     "悬浮球": ("Floating ball", "懸浮球", "フローティングボール", "플로팅 볼"),
     "轻底细环": ("Light rings", "輕底細環", "ライトリング", "라이트 링"),
+    "胶囊": ("Pill", "膠囊", "カプセル", "캡슐"),
     "拖动可移动窗口；长按后上下拖动可排序。": (
         "Drag to move the window; press and hold, then drag vertically to reorder.",
         "拖曳可移動視窗；長按後上下拖曳可排序。",

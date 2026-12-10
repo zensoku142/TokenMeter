@@ -126,18 +126,19 @@ def expanded_panel_geometry(
 
 def compact_geometry(
     panel: tuple[int, int, int, int],
-    compact_size: int,
+    compact_size: tuple[int, int],
     horizontal: str,
     vertical: str,
     work: WorkArea,
     margin: int = 8,
 ) -> tuple[int, int]:
     x, y, width, height = panel
-    compact_x = x if horizontal == "right" else x + width - compact_size
-    compact_y = y if vertical == "down" else y + height - compact_size
+    compact_width, compact_height = compact_size
+    compact_x = x if horizontal == "right" else x + width - compact_width
+    compact_y = y if vertical == "down" else y + height - compact_height
     # 收起时保留原锚点，不再把悬浮球强制吸附到左右边缘。
     return clamp_window(
-        compact_x, compact_y, compact_size, compact_size, work, margin
+        compact_x, compact_y, compact_width, compact_height, work, margin
     )
 
 

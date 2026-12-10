@@ -233,7 +233,7 @@ class LanguageController(QObject):
             for widget in QApplication.allWidgets():
                 if widget.__class__.__name__ == "MainPanel":
                     widget.refresh_language_layout()
-                if widget.__class__.__name__ in {"TokenActivityHeatmap", "FloatingUsageBall"}:
+                if widget.__class__.__name__ in {"TokenActivityHeatmap", "FloatingUsageBall", "FloatingUsagePill"}:
                     widget.update()
                 if widget.__class__.__name__ == "PlotWidget":
                     for axis in widget.getPlotItem().axes.values():

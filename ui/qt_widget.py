@@ -23,7 +23,7 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QPalette, QRegion
+from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QPalette
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMenu, QSystemTrayIcon, QWidget
 
 from api import cc_switch
@@ -47,7 +47,7 @@ from ui.geometry import (
 )
 from ui.i18n import bind_text, tr
 from ui.qt_backdrop import acrylic_supported, set_window_acrylic, transparency_allowed
-from ui.qt_ball import FloatingUsageBall
+from ui.qt_ball import FloatingUsageBall, FloatingUsagePill
 from ui.qt_theme import current_theme, theme_controller
 from ui.qt_update import AppUpdateController
 from ui.vpet_host import VPetHost, usage_message
@@ -332,10 +332,7 @@ class FloatingWidget(QWidget):
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
-        self.ball = FloatingUsageBall(self._compact_size())
-        self.ball.set_secondary_quota_counterclockwise(
-            bool(config_manager.get("QUOTA_WEEKLY_RING_COUNTERCLOCKWISE", False))
-        )
+        self.ball = self._new_compact_widget()
         # 图表面板会加载 pyqtgraph/NumPy；悬浮球常驻时延迟创建可显著降低基线内存。
         self.panel: MainPanel | None = None
         self._layout.addWidget(self.ball, 0, Qt.AlignmentFlag.AlignTop)
@@ -345,7 +342,6 @@ class FloatingWidget(QWidget):
             handle.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
             handle.installEventFilter(self)
             handle.hide()
-        self._connect_ui()
         controller = theme_controller()
         controller.changed.connect(self._on_theme_state_changed)
         self._sync_theme_controls(controller.mode, controller.resolved)
@@ -784,11 +780,40 @@ class FloatingWidget(QWidget):
         elif action == "quit":
             self.close()
 
-    def _connect_ui(self) -> None:
-        self.ball.pressed.connect(lambda point: self._start_drag(point, "ball"))
-        self.ball.dragged.connect(self._move_drag)
-        self.ball.released.connect(self._end_drag)
-        self.ball.resize_requested.connect(self._resize_ball_by_wheel)
+    def _new_compact_widget(self) -> FloatingUsageBall:
+        if config_manager.get("FLOATING_STYLE", "ball") == "pill":
+            ball = FloatingUsagePill(self)
+        else:
+            ball = FloatingUsageBall(self._compact_size(), self)
+        ball.set_secondary_quota_counterclockwise(
+            bool(config_manager.get("QUOTA_WEEKLY_RING_COUNTERCLOCKWISE", False))
+        )
+        ball.pressed.connect(lambda point: self._start_drag(point, "ball"))
+        ball.dragged.connect(self._move_drag)
+        ball.released.connect(self._end_drag)
+        ball.resize_requested.connect(self._resize_ball_by_wheel)
+        return ball
+
+    def _sync_compact_style(self) -> None:
+        pill = config_manager.get("FLOATING_STYLE", "ball") == "pill"
+        if pill == isinstance(self.ball, FloatingUsagePill):
+            return
+        old = self.ball
+        self.ball = self._new_compact_widget()
+        old.hide()
+        old.deleteLater()
+        if self._expanded:
+            # 展开态由面板占据窗口；新形态在下次收起时放回布局。
+            self.ball.hide()
+        else:
+            self._edge_unsnap()
+            self._layout.removeWidget(old)
+            self._layout.addWidget(self.ball, 0, Qt.AlignmentFlag.AlignTop)
+            self.ball.show()
+            self.setFixedSize(*self._compact_dims())
+            self._clamp_to_work_area()
+            self._apply_native_window_shape(compact=True)
+        self._apply_update()
 
     def _ensure_panel(self) -> MainPanel:
         if self.panel is not None:
@@ -951,6 +976,10 @@ class FloatingWidget(QWidget):
             )
         return self._ball_size
 
+    def _compact_dims(self) -> tuple[int, int]:
+        # 悬浮球是正方形，胶囊是固定尺寸的横条；收起态窗口始终与当前形态同尺寸。
+        return self.ball.width(), self.ball.height()
+
     def _on_panel_page_changed(self, _index: int) -> None:
         self._refresh_openai_balance(dict(config_manager.all_config()))
 
@@ -1060,19 +1089,19 @@ class FloatingWidget(QWidget):
         self._clamp_to_work_area()
 
     def _show_compact_at_saved_position(self) -> None:
-        size = self._compact_size()
+        width, height = self._compact_dims()
         screen = QGuiApplication.primaryScreen().availableGeometry()
         saved = config_manager.load_widget_position()
         if saved is None:
-            x = screen.center().x() - size // 2
+            x = screen.center().x() - width // 2
             y = screen.top() + 90
         else:
             work = WorkArea(screen.x(), screen.y(), screen.x() + screen.width(), screen.y() + screen.height())
-            x, y = clamp_window(saved[0], saved[1], size, size, work)
+            x, y = clamp_window(saved[0], saved[1], width, height, work)
         if self.panel is not None:
             self.panel.hide()
         self.ball.show()
-        self.setFixedSize(size, size)
+        self.setFixedSize(width, height)
         self.clearMask()
         self.move(x, y)
         self.show()
@@ -1084,9 +1113,7 @@ class FloatingWidget(QWidget):
         # setMask 来控制可见区域。直接调用 Win32 容易在
         # devicePixelRatio 非 1 时把整个窗口切到屏幕外。
         if compact:
-            size = self._compact_size()
-            region = QRegion(0, 0, size, size, QRegion.RegionType.Ellipse)
-            self.setMask(region)
+            self.setMask(self.ball.mask_region())
         else:
             self.clearMask()
         blur_active = False
@@ -1123,12 +1150,12 @@ class FloatingWidget(QWidget):
             return
         self._edge_unsnap()
         self._transitioning = True
-        size = self._compact_size()
+        width, height = self._compact_dims()
         try:
             panel = self._ensure_panel()
             work = self._work_area()
             geometry = expanded_panel_geometry(
-                (self.x(), self.y(), size, size), self._expanded_size(), work
+                (self.x(), self.y(), width, height), self._expanded_size(), work
             )
             x, y, width, height, horizontal, vertical = geometry
             self._expanded = True
@@ -1159,7 +1186,7 @@ class FloatingWidget(QWidget):
             return
         self._transitioning = True
         try:
-            size = self._compact_size()
+            size = self._compact_dims()
             work = self._work_area()
             x, y = compact_geometry(
                 (self.x(), self.y(), self.width(), self.height()),
@@ -1172,7 +1199,7 @@ class FloatingWidget(QWidget):
             self._panel_resize_origin = None
             if self.panel is not None:
                 self.panel.hide()
-            self.setFixedSize(size, size)
+            self.setFixedSize(*size)
             while self._layout.count():
                 self._layout.takeAt(0)
             self._layout.addWidget(self.ball, 0, Qt.AlignmentFlag.AlignTop)
@@ -1270,17 +1297,17 @@ class FloatingWidget(QWidget):
         self._edge_leave_timer.stop()
         if self._edge_snapped:
             self._edge_unsnap()
-            size = self._compact_size()
+            width, height = self._compact_dims()
             work = self._work_area()
             x, y = self.x(), self.y()
             if x < work.left:
                 x = work.left
-            elif x + size > work.right:
-                x = work.right - size
+            elif x + width > work.right:
+                x = work.right - width
             if y < work.top:
                 y = work.top
-            elif y + size > work.bottom:
-                y = work.bottom - size
+            elif y + height > work.bottom:
+                y = work.bottom - height
             self.move(x, y)
         self._drag_origin = point
         self._window_origin = self.pos()
@@ -1378,9 +1405,9 @@ class FloatingWidget(QWidget):
         if self._expanded:
             x, y = clamp_window(self.x(), self.y(), self.width(), self.height(), work)
         else:
-            size = self._compact_size()
+            width, height = self._compact_dims()
             # 自由拖拽仍需限制在工作区内，避免悬浮球被拖出屏幕后无法找回。
-            x, y = clamp_window(self.x(), self.y(), size, size, work)
+            x, y = clamp_window(self.x(), self.y(), width, height, work)
             config_manager.save_widget_position(x, y)
         self.move(x, y)
 
@@ -1401,7 +1428,7 @@ class FloatingWidget(QWidget):
             self._edge_unsnap()
             return False
         work = self._work_area()
-        size = self._compact_size()
+        width, height = self._compact_dims()
         x, y = self.x(), self.y()
         threshold = 36
 
@@ -1410,7 +1437,7 @@ class FloatingWidget(QWidget):
         # 只要球已经接触/覆盖边缘，就按 0 距离立即吸附。
         def edge_distance(edge_x: int) -> int:
             ball_left = x
-            ball_right = x + size
+            ball_right = x + width
             if ball_left <= edge_x <= ball_right:
                 return 0
             return min(abs(ball_left - edge_x), abs(ball_right - edge_x))
@@ -1429,8 +1456,8 @@ class FloatingWidget(QWidget):
         if direction == "left":
             x = work.left
         elif direction == "right":
-            x = work.right - size
-        y = max(work.top, min(y, work.bottom - size))
+            x = work.right - width
+        y = max(work.top, min(y, work.bottom - height))
         self._animate_edge_to(QPoint(x, y), 180)
         config_manager.save_widget_position(x, y)
         self._edge_direction = direction
@@ -1460,11 +1487,11 @@ class FloatingWidget(QWidget):
         ):
             return
         work = self._work_area()
-        size = self._compact_size()
+        width = self._compact_dims()[0]
         visible_extent = self._edge_visible_extent()
         x, y = self.x(), self.y()
         if self._edge_direction == "left":
-            x = work.left - size + visible_extent
+            x = work.left - width + visible_extent
         elif self._edge_direction == "right":
             x = work.right - visible_extent
         self._edge_hidden = True
@@ -1477,7 +1504,7 @@ class FloatingWidget(QWidget):
         self._edge_hover_check.start(100)
 
     def _edge_visible_extent(self) -> int:
-        return max(12, min(16, round(self._compact_size() * 0.16)))
+        return max(12, min(16, round(min(self._compact_dims()) * 0.16)))
 
     def _edge_reveal_extent(self) -> int:
         return max(40, self._edge_visible_extent() + 16)
@@ -1493,7 +1520,7 @@ class FloatingWidget(QWidget):
         cursor = QCursor.pos()
         work = self._work_area()
         reveal_zone = self._edge_reveal_extent()
-        vertical_hit = self.y() - 24 <= cursor.y() <= self.y() + self._compact_size() + 24
+        vertical_hit = self.y() - 24 <= cursor.y() <= self.y() + self._compact_dims()[1] + 24
         hit = False
         if self._edge_direction == "left":
             hit = work.left <= cursor.x() <= work.left + reveal_zone and vertical_hit
@@ -1532,11 +1559,11 @@ class FloatingWidget(QWidget):
 
     def _edge_visible_position(self) -> QPoint:
         work = self._work_area()
-        size = self._compact_size()
+        width = self._compact_dims()[0]
         if self._edge_direction == "left":
             return QPoint(work.left, self.y())
         if self._edge_direction == "right":
-            return QPoint(work.right - size, self.y())
+            return QPoint(work.right - width, self.y())
         return self.pos()
 
     def _edge_restore(self) -> None:
@@ -1622,6 +1649,7 @@ class FloatingWidget(QWidget):
         self._sync_openai_balance()
         self._ring_hidden_by_tray = False
         self._sync_codex_reset_news()
+        self._sync_compact_style()
         self.ball.set_secondary_quota_counterclockwise(
             bool(config_manager.get("QUOTA_WEEKLY_RING_COUNTERCLOCKWISE", False))
         )
@@ -2817,11 +2845,11 @@ class FloatingWidget(QWidget):
         if self._panel_width_save_timer.isActive():
             self._panel_width_save_timer.stop()
             self._save_panel_width()
-        size = self._compact_size()
+        width, height = self._compact_dims()
         if self._expanded:
             x, y = compact_geometry(
                 (self.x(), self.y(), self.width(), self.height()),
-                size,
+                (width, height),
                 self._expand_horizontal,
                 self._expand_vertical,
                 self._work_area(),
@@ -2832,12 +2860,12 @@ class FloatingWidget(QWidget):
             x, y = self.x(), self.y()
             if x < work.left:
                 x = work.left
-            elif x + size > work.right:
-                x = work.right - size
+            elif x + width > work.right:
+                x = work.right - width
             if y < work.top:
                 y = work.top
-            elif y + size > work.bottom:
-                y = work.bottom - size
+            elif y + height > work.bottom:
+                y = work.bottom - height
         else:
             x, y = self.x(), self.y()
         config_manager.save_widget_position(x, y)

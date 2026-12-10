@@ -32,7 +32,7 @@ class GeometryTests(unittest.TestCase):
         work = WorkArea(-1920, 0, 0, 1080)
         expanded = expanded_geometry((-80, 1000, 72, 72), (390, 710), work)
         x, y, width, height, horizontal, vertical = expanded
-        compact = compact_geometry((x, y, width, height), 72, horizontal, vertical, work)
+        compact = compact_geometry((x, y, width, height), (72, 72), horizontal, vertical, work)
         self.assertEqual(horizontal, "left")
         self.assertEqual(vertical, "up")
         self.assertGreaterEqual(compact[0], work.left)
@@ -52,17 +52,17 @@ class GeometryTests(unittest.TestCase):
             expanded = expanded_panel_geometry(compact, (820, 650), work)
             self.assertEqual(expanded[2:4], (820, 650))
             self.assertEqual(expanded[4:], expected_direction)
-            restored = compact_geometry(expanded[:4], 96, *expanded[4:], work)
+            restored = compact_geometry(expanded[:4], (96, 96), *expanded[4:], work)
             self.assertEqual(restored, (compact[0], compact[1]))
 
     def test_compact_restore_only_clamps_out_of_bounds_position(self):
         work = WorkArea(0, 0, 1920, 1080)
         self.assertEqual(
-            compact_geometry((420, 200, 820, 564), 96, "right", "down", work),
+            compact_geometry((420, 200, 820, 564), (96, 96), "right", "down", work),
             (420, 200),
         )
         self.assertEqual(
-            compact_geometry((-50, 200, 820, 564), 96, "right", "down", work),
+            compact_geometry((-50, 200, 820, 564), (96, 96), "right", "down", work),
             (8, 200),
         )
 
