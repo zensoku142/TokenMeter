@@ -176,7 +176,7 @@ FIELD_META: dict[str, dict[str, Any]] = {
     "ACCENT_COLOR": {"kind": "color"},
     "TEXT_COLOR": {"kind": "color"},
     "EDGE_HIDE_ENABLED": {"kind": "bool"},
-    "FLOATING_STYLE": {"kind": "choice", "choices": ("ball", "light_ring")},
+    "FLOATING_STYLE": {"kind": "choice", "choices": ("ball", "light_ring", "pill")},
     "BACKGROUND_PROFILE_IDS": {"kind": "profile_list"},
     "ACCOUNT_PROFILES_ENABLED": {"kind": "bool"},
     "CC_SWITCH_ENABLED": {"kind": "bool"},

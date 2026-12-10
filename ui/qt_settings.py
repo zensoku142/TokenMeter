@@ -812,6 +812,7 @@ class SettingsWindow(QDialog):
         self.floating_style_combo = _SettingsComboBox()
         add_item(self.floating_style_combo, "悬浮球", "ball")
         add_item(self.floating_style_combo, "轻底细环", "light_ring")
+        add_item(self.floating_style_combo, "胶囊", "pill")
         floating_form.addRow(bind_text(QLabel(), "悬浮样式"), self.floating_style_combo)
         behavior_layout.addLayout(floating_form)
         self.ring_sources_widget = QWidget()
