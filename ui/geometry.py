@@ -7,7 +7,8 @@ import os
 from dataclasses import dataclass
 from ctypes import wintypes
 
-PANEL_MIN_WIDTH = 460
+PANEL_MIN_WIDTH = 440
+PANEL_DEFAULT_WIDTH = 460
 PANEL_MAX_WIDTH = 560
 
 

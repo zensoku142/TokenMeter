@@ -332,7 +332,7 @@ def test_persistent_sync_resumes_and_catches_new_head_without_double_counting(tm
 
 @pytest.mark.parametrize(
     ("status_code", "expected_code"),
-    [(401, "AUTH_EXPIRED"), (403, "AUTH_EXPIRED"), (429, "RATE_LIMITED"), (503, "SERVER_ERROR")],
+    [(401, "AUTH_EXPIRED"), (403, "PERMISSION_DENIED"), (429, "RATE_LIMITED"), (503, "SERVER_ERROR")],
 )
 def test_http_failures_have_stable_non_secret_error_codes(status_code, expected_code):
     provider = NayutoProvider({"NAYUTO_AUTH": "synthetic", "NAYUTO_BASE": "https://nayutoai.xyz"})

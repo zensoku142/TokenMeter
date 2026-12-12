@@ -106,6 +106,7 @@ class CursorProvider(Provider):
     def _error(code: str, source: str, status_code: int | None = None) -> FetchError:
         messages = {
             "AUTH_EXPIRED": "Cursor 登录已失效，请在 Cursor 客户端重新登录",
+            "PERMISSION_DENIED": "Cursor 拒绝访问，请检查账户权限",
             "RATE_LIMITED": "Cursor 用量查询过于频繁，请稍后重试",
             "NETWORK_TIMEOUT": "连接 Cursor 用量服务超时",
             "NETWORK_ERROR": "无法连接 Cursor 用量服务",
@@ -143,7 +144,9 @@ class CursorProvider(Provider):
             return None, self._error("NETWORK_TIMEOUT", source)
         except requests.RequestException:
             return None, self._error("NETWORK_ERROR", source)
-        if response.status_code in (401, 403):
+        if response.status_code == 403:
+            return None, self._error("PERMISSION_DENIED", source)
+        if response.status_code == 401:
             return None, self._error("AUTH_EXPIRED", source)
         if response.status_code == 429:
             return None, self._error("RATE_LIMITED", source)

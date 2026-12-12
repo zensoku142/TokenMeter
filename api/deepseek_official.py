@@ -56,8 +56,10 @@ def _get(
         raise APIError("NETWORK_TIMEOUT", path, "官方 API 连接超时") from exc
     except requests.RequestException as exc:
         raise APIError("NETWORK_ERROR", path, "无法连接官方 API") from exc
-    if response.status_code in (401, 403):
+    if response.status_code == 401:
         raise APIError("AUTH_EXPIRED", path, "官方 API Key 已失效", response.status_code)
+    if response.status_code == 403:
+        raise APIError("PERMISSION_DENIED", path, "官方 API Key 无权查询余额", 403)
     if response.status_code == 429:
         raise APIError("RATE_LIMITED", path, "官方 API 请求过于频繁", 429)
     if not response.ok:

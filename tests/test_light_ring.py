@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from html.parser import HTMLParser
 from unittest.mock import Mock
@@ -7,7 +7,7 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QFont, QFontInfo, QFontMetrics, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QToolButton
 from test_refresh import widget_stub
 
 from api.providers.base import FetchError, QuotaMetric, QuotaWindow
@@ -15,6 +15,7 @@ from config import runtime as config_manager
 from config.defaults import DEFAULT_CONFIG
 from config.store import validate_config
 from data.store import TokenData
+from ui.i18n import tr
 from ui.light_ring import LightRingWidget, ring_value
 from ui.qt_settings import SettingsWindow
 from ui.qt_theme import configure_theme, current_theme
@@ -54,12 +55,87 @@ def test_primary_quota_matches_original_ball_and_rejects_unknown_values(used, ex
     assert ring_value("claude", data)[0] == expected
 
 
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+def test_weekly_alert_preserves_short_window_and_clears_on_cache_or_recovery(provider, preferences):
+    preferences["QUOTA_ALERT_THRESHOLD"] = 20
+    rail = LightRingWidget()
+    rail._rail_width = 40
+    rail.set_sources([provider])
+    rail.show()
+    APP.processEvents()
+    data = quota(windows=[QuotaWindow("week", "每周额度", 80, window_minutes=10080),
+                          QuotaWindow("session", "5 小时额度", 27, window_minutes=300)])
+    rail.set_data({provider: data})
+    item = rail.items[provider]
+    assert item.value == "73%"
+    assert item.weekly_warning
+    assert tr("周额度偏低") in item.accessibleDescription()
+    assert "20%" in item.accessibleDescription()
+    assert "20%" in item.toolTip()
+    assert rail.width() == 40
+    marked = item.grab().toImage()
+    data.quota_source = "cache"
+    rail.set_data({provider: data})
+    assert item.stale and not item.weekly_warning
+    assert tr("周额度偏低") not in item.accessibleDescription()
+    data.quota_source = "interface"
+    preferences["QUOTA_ALERT_THRESHOLD"] = 19
+    rail.set_data({provider: data})
+    assert not item.stale and not item.weekly_warning
+    assert "20%" not in item.toolTip()
+    # 缩到最窄时警示只改动右上角，不覆盖环内图标或下方读数。
+    plain = item.grab().toImage()
+    assert plain != marked
+    y = round(11 * marked.devicePixelRatio())
+    assert plain.copy(0, y, plain.width(), plain.height() - y) == marked.copy(0, y, marked.width(), marked.height() - y)
+    rail.close()
+
+
+@pytest.mark.parametrize("window", [
+    QuotaWindow("week", "每周额度", 98, resets_at=datetime.now() - timedelta(minutes=1), window_minutes=10080),
+    QuotaWindow("week", "每周额度", float("nan"), window_minutes=10080),
+    QuotaWindow("seven_day_sonnet", "Sonnet 每周额度", 100, window_minutes=10080),
+    QuotaWindow("codex-extra-0-secondary", "Codex-Spark · 每周额度", 100, window_minutes=10080),
+])
+def test_old_unknown_or_model_specific_week_cannot_raise_an_account_alert(window):
+    rail = LightRingWidget()
+    rail.set_sources(["codex", "claude"])
+    data = quota(windows=[QuotaWindow("session", "5 小时额度", 25, window_minutes=300), window])
+    rail.set_data({"codex": data, "claude": data})
+    assert all(not item.weekly_warning for item in rail.items.values())
+    rail.close()
+
+
 def test_missing_values_and_balances_do_not_invent_quota_percentages():
     assert ring_value("codex", None) == ("--", None)
     assert ring_value("codex", TokenData()) == ("--", None)
     data = TokenData(last_success_at=datetime.now(), balance_cny=Decimal("128.50"))
     assert ring_value("deepseek", data) == ("¥128.50", None)
     assert ring_value("codex", data) == ("--", None)
+
+
+def test_antigravity_background_result_reaches_ring_without_becoming_switch_cache(preferences):
+    widget = widget_stub()
+    widget._light_ring = Mock()
+    widget._light_ring.selected_providers.return_value = ["antigravity"]
+    widget._light_ring.selected_sources.return_value = ["antigravity"]
+    widget._sync_openai_balance = Mock()
+    widget._in_flight_requests["antigravity"] = 1
+    live = quota(used=25)
+    live.quota_source = "interface"
+    live.status = "ok"
+    widget._finish_refresh(1, "antigravity", live)
+    assert widget._light_ring.set_data.call_args.args[0]["antigravity"] is live
+    widget._prepare_scope_switch = Mock()
+    widget._switch_provider("antigravity")
+    assert not widget._prepare_scope_switch.call_args.args[0].quota_windows
+
+
+def test_antigravity_count_has_no_invented_progress():
+    data = TokenData(last_success_at=datetime.now(), quota_metrics=[
+        QuotaMetric("Gemini · 周额度", "17", value_kind="remaining_amount"),
+    ])
+    assert ring_value("antigravity", data) == ("17", None)
 
 
 def test_single_multi_sizes_theme_accent_and_brand_color():
@@ -226,7 +302,8 @@ def test_style_switch_and_tray_restore_without_recreating_ball(monkeypatch, pref
     widget = FloatingWidget()
     ball = widget.ball
     assert widget.isVisible()
-    preferences.update(FLOATING_STYLE="light_ring", BACKGROUND_PROVIDER_IDS=["codex", "claude"])
+    config_manager.save_panel_layout_state({"pinned_providers": ["codex", "claude"]})
+    preferences.update(FLOATING_STYLE="light_ring", BACKGROUND_PROVIDER_IDS=["deepseek"])
     widget._sync_ball_visibility()
     APP.processEvents()
     rail = widget._light_ring
@@ -250,13 +327,44 @@ def test_style_switch_and_tray_restore_without_recreating_ball(monkeypatch, pref
     widget._open_light_ring_provider("codex")
     assert widget._expanded
     assert widget.isVisible()
-    assert rail.isVisible()
+    assert not rail.isVisible()
+    widget._sync_light_ring()
+    assert not rail.isVisible() and not rail.popup.isVisible()
+    widget.set_visible_from_tray()
+    assert not widget.isVisible() and not rail.isVisible()
+    widget.set_visible_from_tray()
+    assert widget.isVisible() and not rail.isVisible()
+    config_manager.save_panel_layout_state({"pinned_providers": ["claude", "deepseek"]})
     widget.collapse_panel()
     assert not widget.isVisible()
     assert rail.isVisible()
-    preferences.update(FLOATING_STYLE="light_ring", BACKGROUND_PROVIDER_IDS=[])
+    assert rail.selected_providers() == ["claude", "deepseek"]
+    assert preferences["BACKGROUND_PROVIDER_IDS"] == ["deepseek"]
+    config_manager.save_panel_layout_state({"pinned_providers": []})
     widget._sync_ball_visibility()
     assert rail.selected_providers() == ["codex"]
+
+
+def test_ring_uses_all_favorites_and_only_their_selected_profiles(preferences):
+    widget = widget_stub()
+    widget._light_ring = Mock()
+    widget._update_vpet_source_options = Mock()
+    widget._pet_hosts = Mock(return_value=[])
+    widget._sync_codex_reset_news = Mock()
+    widget._update_provider_overview = Mock()
+    widget._vpet_profiles = {
+        "a": {"provider": "claude", "name": "A"},
+        "b": {"provider": "cursor", "name": "B"},
+    }
+    preferences.update(FLOATING_STYLE="light_ring", BACKGROUND_PROFILE_IDS=["a", "b"],
+                       DISABLED_PROVIDER_IDS=["mimo"])
+    pins = ["openai", "claude", "deepseek", "workbuddy", "nayuto", "codex"]
+    config_manager.save_panel_layout_state({"pinned_providers": [*pins, "mimo", "claude"]})
+    widget._sync_light_ring()
+    widget._light_ring.set_sources.assert_called_once_with(
+        [*pins, "profile:a"], providers={"profile:a": "claude"}, labels={"profile:a": "A"},
+    )
+    assert preferences["BACKGROUND_PROFILE_IDS"] == ["a", "b"]
 
 
 @pytest.mark.parametrize("codex_state", ["configured", "missing", "disabled"])
@@ -269,9 +377,10 @@ def test_api_ring_click_opens_only_configured_codex_panel(monkeypatch, preferenc
     codex_home.mkdir()
     if codex_state != "missing":
         (codex_home / "auth.json").write_text('{"tokens":{"access_token":"synthetic"}}', encoding="utf-8")
+    config_manager.save_panel_layout_state({"pinned_providers": ["openai"]})
     preferences.update(
         ACTIVE_PROVIDER="deepseek", FLOATING_STYLE="light_ring",
-        BACKGROUND_PROVIDER_IDS=["openai"], CODEX_HOME=str(codex_home),
+        CODEX_HOME=str(codex_home),
         DISABLED_PROVIDER_IDS=["codex"] if codex_state == "disabled" else [],
     )
     widget = FloatingWidget()
@@ -281,12 +390,13 @@ def test_api_ring_click_opens_only_configured_codex_panel(monkeypatch, preferenc
     QTest.mouseClick(rail.items["openai"], Qt.MouseButton.LeftButton)
     APP.processEvents()
 
-    assert rail.isVisible()
     if codex_state == "configured":
+        assert not rail.isVisible()
         assert preferences["ACTIVE_PROVIDER"] == "codex"
         assert widget._expanded and widget.panel.isVisible()
         assert widget.panel._display_provider_id == "codex"
     else:
+        assert rail.isVisible()
         assert preferences["ACTIVE_PROVIDER"] == "deepseek"
         assert not widget.isVisible() and widget.panel is None
 
@@ -604,6 +714,13 @@ def test_codex_popup_always_has_public_reset_section_when_enabled():
     APP.processEvents()
     card = rail.details.cards["codex"]
     footer = card.findChild(QLabel, "publicResetNews")
+    assert footer.isHidden()
+    assert card.findChild(QLabel, "publicResetTime").isHidden()
+    assert card.findChild(QLabel, "overviewTimestamp").isHidden()
+    before = rail.popup.height()
+    card.findChild(QToolButton, "resetNewsButton").click()
+    APP.processEvents()
+    assert footer.isVisible() and rail.popup.height() > before
     assert "上次公开重置" in footer.text()
     assert "已过去" in footer.text()
     class Links(HTMLParser):
@@ -619,6 +736,154 @@ def test_codex_popup_always_has_public_reset_section_when_enabled():
     assert card.height() == rail.popup.height()
     rail.set_reset_news(None, enabled=False)
     assert footer.isHidden()
+
+
+def test_ring_highlights_personal_reset_and_only_active_public_forecasts():
+    from test_codex_reset_news import payload
+
+    start = (datetime.now().astimezone() + timedelta(days=1)).replace(hour=20, minute=0)
+    end = start + timedelta(hours=6)
+    personal = start + timedelta(days=4)
+    data = quota(windows=[QuotaWindow("week", "每周额度", 14, personal, window_minutes=10080)])
+    news = payload(notice={"id": "next", "scheduled_for": None})
+    news["time_assessment"] = {"mode": "estimated", "window_start": start.isoformat(), "window_end": end.isoformat()}
+    rail = LightRingWidget()
+    rail.set_sources(["codex", "deepseek"])
+    rail.set_data({"codex": data, "deepseek": TokenData(last_success_at=datetime.now(), balance_cny=20)})
+    rail.set_reset_news(news, enabled=True)
+    rail.show()
+    rail.show_details("codex")
+    APP.processEvents()
+    card = rail.details.cards["codex"]
+    reset = card._gauges[0][-1]
+    assert personal.strftime("%m/%d %H:%M") in reset.text()
+    assert "已用" not in reset.text()
+    assert card._gauges[0][2].text() == "剩余 86%"
+    forecast = card.findChild(QLabel, "publicResetTime")
+    assert forecast.isVisible() and "社区预测" in forecast.text()
+    assert all(t.strftime("%m/%d %H:%M") in forecast.text() for t in (start, end))
+    assert card.findChild(QLabel, "publicResetNews").isHidden()
+    news["data"]["scheduled_reset"]["scheduled_for"] = start.isoformat()
+    rail.set_reset_news(news, enabled=True)
+    assert "重置预告" in forecast.text() and "社区预测" in forecast.text()
+    rail.set_reset_news(dict(news, stale=True), enabled=True)
+    assert forecast.isHidden() and reset.isVisible()
+    rail.show_details("deepseek")
+    assert rail.details.cards["deepseek"].findChild(QLabel, "publicResetTime") is None
+    rail.close()
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_popup_follows_background_opacity_without_fading_text(monkeypatch, native):
+    monkeypatch.setattr("ui.light_ring.acrylic_supported", lambda: native)
+    monkeypatch.setattr("ui.light_ring.transparency_allowed", lambda: True)
+    monkeypatch.setattr("ui.light_ring.set_window_acrylic", lambda _hwnd, enabled: enabled)
+    controller = configure_theme(APP, "dark", dark_panel_opacity=70)
+    rail = LightRingWidget()
+    rail.set_sources(["codex"])
+    rail.set_data({"codex": quota()})
+    rail.show()
+    rail.show_details("codex")
+    APP.processEvents()
+    before = rail.popup.grab().toImage().pixelColor(12, 9).alpha()
+    if native:
+        controller.preview_appearance("dark", current_theme().accent, 100)
+    else:
+        controller.set_basic_transparency("dark", 0)
+    APP.processEvents()
+    assert before < rail.popup.grab().toImage().pixelColor(12, 9).alpha()
+    assert rail.popup.windowOpacity() == 1
+    rail.close()
+
+
+@pytest.mark.parametrize("edge", ["left", "right", "free"])
+def test_ring_blur_follows_shape_without_receiving_input(monkeypatch, qtbot, edge):
+    monkeypatch.setattr("ui.light_ring.acrylic_supported", lambda: True)
+    monkeypatch.setattr("ui.light_ring.transparency_allowed", lambda: True)
+    acrylic = Mock(return_value=True)
+    monkeypatch.setattr("ui.panel_card.set_window_acrylic", acrylic)
+    rail = LightRingWidget()
+    qtbot.addWidget(rail)
+    rail.set_sources(["codex", "deepseek"])
+    rail.show()
+    area = rail.screen().availableGeometry()
+    x = {"left": area.left(), "right": area.right() + 1 - rail.width(), "free": area.center().x()}[edge]
+    rail.move(x, area.top() + 40)
+    rail._resize_to_content()
+    APP.processEvents()
+    layer = rail._backdrop
+    assert layer.isVisible() and rail.property("nativePanelGlass")
+    assert layer.windowFlags() & Qt.WindowType.WindowTransparentForInput
+    assert layer.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
+    assert layer.geometry() == rail._backdrop_rect().translated(rail.pos())
+    assert layer.y() - rail.y() >= (14 if edge != "free" else 2)
+    rail.move(rail.pos() + QPoint(0, 25))
+    rail.set_sources(["codex"])
+    APP.processEvents()
+    assert layer.geometry() == rail._backdrop_rect().translated(rail.pos())
+    acrylic.assert_called_once_with(int(layer.winId()), True)
+    rail.hide()
+    assert not layer.isVisible()
+
+
+def test_ring_hover_slide_retargets_and_drag_feedback_settles(qtbot):
+    rail = LightRingWidget()
+    qtbot.addWidget(rail)
+    rail.set_sources(["codex", "claude", "deepseek"])
+    rail.show()
+    rail.show_details("codex")
+    first = rail.popup.pos()
+    rail.show_details("claude")
+    slide = rail.popup._slide
+    slide.setCurrentTime(slide.duration() // 2)
+    assert first.y() < rail.popup.y() < slide.endValue().y()
+    halfway = rail.popup.pos()
+    rail.show_details("deepseek")
+    assert slide.startValue() == halfway
+    rail.start_drag(QPoint(100, 100))
+    before = rail.pos()
+    rail.move_drag(QPoint(50, 115))
+    assert not rail.popup.isVisible() and rail.pos() == before + QPoint(-50, 15)
+    assert slide.state() == slide.State.Stopped
+    rail._drag_glow.setCurrentTime(60)
+    assert 0 < rail._drag_glow.currentValue() < 1
+    assert rail.finish_drag()
+    qtbot.waitUntil(lambda: rail._drag_glow.currentValue() == 0, timeout=1000)
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_popup_and_main_panel_use_matching_glass_layers(monkeypatch, native, qtbot):
+    from ui.qt_panel import MainPanel
+
+    monkeypatch.setattr("ui.light_ring.acrylic_supported", lambda: native)
+    monkeypatch.setattr("ui.light_ring.transparency_allowed", lambda: True)
+    monkeypatch.setattr("ui.light_ring.set_window_acrylic", lambda _hwnd, enabled: enabled)
+    controller = configure_theme(APP, "dark", light_panel_opacity=70, dark_panel_opacity=70)
+    panel = MainPanel()
+    panel.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    panel.set_glass_blur(native, available=native)
+    panel.show()
+    rail = LightRingWidget()
+    qtbot.addWidget(panel)
+    qtbot.addWidget(rail)
+    rail.set_sources(["codex"])
+    rail.set_data({"codex": quota()})
+    rail.show()
+    rail.show_details("codex")
+
+    def sample(widget, x, y):
+        image = widget.grab().toImage()
+        ratio = image.devicePixelRatio()
+        return image.pixelColor(round(x * ratio), round(y * ratio)).getRgb()
+
+    for mode in ("dark", "light"):
+        controller.set_mode(mode)
+        APP.processEvents()
+        # 以相同的纵坐标分别比对外框内侧和额度卡留白，能同时发现高光被压短或少画一层卡面。
+        for y in (70, 82):
+            for x in (5, 18):
+                assert sample(rail.popup, x, y) == pytest.approx(sample(panel, x, y), abs=1)
+            assert sample(rail.popup, 18, y)[3] > sample(rail.popup, 5, y)[3]
 
 
 def wheel(widget, delta, modifiers=Qt.KeyboardModifier.ControlModifier):

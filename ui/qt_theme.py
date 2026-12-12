@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
+from random import Random
 from typing import Literal, SupportsFloat, TypeAlias
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
@@ -16,6 +17,7 @@ from PySide6.QtGui import (
     QFontDatabase,
     QGuiApplication,
     QIcon,
+    QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -23,7 +25,6 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
 )
-
 
 ThemeMode: TypeAlias = Literal["system", "light", "dark"]
 
@@ -54,6 +55,7 @@ class ThemeTokens:
     heat: tuple[str, ...]
     panel_opacity: int
     glass_tint: str
+    acrylic_tint: str
     glass_border: str
     glass_highlight: str
     rail_fill: str
@@ -85,7 +87,7 @@ LIGHT_THEME = ThemeTokens(
     accent="#2F72E8",
     accent_hover="#1E61D2",
     accent_soft="#E9F1FF",
-    accent_text="#2F72E8",
+    accent_text="#1755B8",
     on_accent="#FFFFFF",
     selection="#2076FA",
     success="#087A4A",
@@ -95,7 +97,8 @@ LIGHT_THEME = ThemeTokens(
     heat=("#F0F3F8", "#DCE8FB", "#B7D0F8", "#84AEF3", "#4E88ED", "#2F72E8"),
     panel_opacity=100,
     glass_tint="#F8F9FC",
-    glass_border="#1A111318",
+    acrylic_tint="#C3FCFDFF",
+    glass_border="#B3FFFFFF",
     glass_highlight="#E6FFFFFF",
     rail_fill="#E6FAFAFC",
     chart="#111114",
@@ -126,7 +129,7 @@ DARK_THEME = ThemeTokens(
     accent="#3478F6",
     accent_hover="#5A93FA",
     accent_soft="#20304A",
-    accent_text="#3478F6",
+    accent_text="#8AB8FF",
     on_accent="#FFFFFF",
     selection="#2076FA",
     success="#18C77A",
@@ -136,9 +139,10 @@ DARK_THEME = ThemeTokens(
     heat=("#242424", "#28364E", "#294C7A", "#2B62A7", "#2F76D7", "#3B82F6"),
     panel_opacity=100,
     glass_tint="#16161C",
+    acrylic_tint="#B005050B",
     glass_border="#29FFFFFF",
     glass_highlight="#33FFFFFF",
-    rail_fill="#E61C1C1F",
+    rail_fill="#E6222228",
     chart="#FFFFFF",
     glass_fill="#12FFFFFF",
     glass_fill_hover="#1FFFFFFF",
@@ -276,12 +280,14 @@ def derive_theme_tokens(
     )
     black_contrast = _contrast("#000000", normalized)
     white_contrast = _contrast("#FFFFFF", normalized)
+    soft = _mix_color(base.surface, normalized, 0.16)
     return replace(
         base,
         accent=normalized,
         accent_hover=_mix_color(normalized, hover_target, 0.16),
-        accent_soft=_mix_color(base.surface, normalized, 0.16),
-        accent_text=_readable_accent(normalized, base.surface, base.name),
+        accent_soft=soft,
+        # 小号强调文字常落在选中态底色上，按实际背景校准可读性。
+        accent_text=_readable_accent(normalized, soft, base.name),
         on_accent="#000000" if black_contrast > white_contrast else "#FFFFFF",
         selection=normalized,
         heat=heat,
@@ -298,16 +304,30 @@ def panel_background(
 ) -> QColor:
     """Return a translucent panel background without fading foreground content."""
     tokens = theme or current_theme()
-    result = QColor(color)
     if blur:
-        # 深色玻璃多盖一层底色，背后是白色窗口时不会透成一片灰雾；浅色玻璃本身已经够亮，
-        # 只薄薄盖一层，让背后的颜色透出来，接近设计稿的通透感。
-        base = 0.40 if tokens.name == "dark" else 0.0
-        alpha = round(255 * (base + (tokens.panel_opacity - 70) / 30 * 0.15))
+        # DWM 只模糊后景。底色留出足够透色空间，让墙纸的冷暖穿过卡片，同时维持主题的明暗层次。
+        result = QColor(tokens.acrylic_tint)
+        minimum = result.alpha()
+        alpha = round(minimum + (235 - minimum) * (tokens.panel_opacity - 70) / 30)
     else:
+        result = QColor(color)
         alpha = round(255 * tokens.panel_opacity / 100)
     result.setAlpha(alpha)
     return result
+
+
+def fallback_panel_background(theme: ThemeTokens, transparency: int) -> QColor:
+    color = QColor("#F1F3F6" if theme.name == "light" else "#22252D")
+    color.setAlpha(round(255 * (100 - transparency) / 100))
+    return color
+
+
+def fallback_card_background(theme: ThemeTokens, transparency: int) -> QColor:
+    light = theme.name == "light"
+    if transparency == 0:
+        return QColor("#FFFFFF" if light else "#2D313A")
+    # 半透明底板上再盖一层卡面，图表与小字下方比卡片间隙更稳；前景控件本身保持不透明。
+    return QColor(255, 255, 255, 148) if light else QColor(66, 72, 83, 87)
 
 
 def _rgba_css(color: str) -> str:
@@ -342,30 +362,107 @@ def chart_bar_colors(
     return colors
 
 
+@lru_cache(maxsize=1)
+def _glass_grain() -> QPixmap:
+    # 缓存一张可平铺的灰度图；滚动、拖动和透明度预览时无需按窗口面积重新生成噪点。
+    pixels = Random(26).randbytes(128 * 128)
+    tile = QImage(pixels, 128, 128, 128, QImage.Format.Format_Grayscale8)
+    return QPixmap.fromImage(tile)
+
+
 def paint_glass_panel(
     painter: QPainter,
-    rect: QRectF,
+    rect: QRectF | QPainterPath,
     radius: float,
     fill: QColor,
     tokens: ThemeTokens,
     *,
     highlight: QColor | None = None,
     border: QColor | None = None,
+    grain: bool = False,
+    acrylic: bool = False,
+    sheen: bool = False,
 ) -> None:
-    """Paint a clean glass rounded panel: a flat tint plus a 1px gradient rim."""
+    """Paint a rounded glass surface with a thin gradient rim."""
+    if isinstance(rect, QPainterPath):
+        # 细环贴边时保留两端凹弧，只复用面板的材质。
+        path = rect
+    else:
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+    # 小字号与图表覆盖在同一层玻璃上，降低纹理强度，保留系统背景模糊。
+    grain_opacity = (0.032 if tokens.name == "light" else 0.025) if grain else 0.0
+    _paint_glass_path(painter, path, fill, tokens, highlight, border, grain_opacity, acrylic=acrylic, sheen=sheen)
+
+
+def paint_panel_surface(
+    painter: QPainter, rect: QRectF | QPainterPath, *, blur: bool, basic_transparency: int | None,
+) -> None:
+    # 主面板与细环弹卡共用同一层底色，透明度只影响背景，不降低文字和进度条的对比度。
+    tokens = current_theme()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if basic_transparency is not None:
+        light = tokens.name == "light"
+        paint_glass_panel(
+            painter, rect, 8, fallback_panel_background(tokens, basic_transparency), tokens,
+            border=QColor("#CBD1D9" if light else "#424852"),
+            highlight=QColor("#FFFFFF" if light else "#515864"),
+        )
+        return
+    # Windows 亚克力自带颗粒，关闭原生模糊时由 Qt 补上同一层材质。
+    paint_glass_panel(
+        painter, rect, 8, panel_background(tokens.glass_tint, tokens, blur=blur), tokens,
+        grain=not blur, acrylic=blur, sheen=True,
+    )
+
+
+def paint_compact_glass(
+    painter: QPainter, path: QPainterPath, tokens: ThemeTokens, *,
+    blur: bool = False, basic_transparency: int | None = None,
+) -> None:
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    shadow = QColor(tokens.shadow)
+    for width, alpha in ((5, 16), (3, 28)):
+        shadow.setAlpha(alpha)
+        painter.strokePath(path, QPen(shadow, width))
+    paint_panel_surface(painter, path, blur=blur, basic_transparency=basic_transparency)
+
+
+def _paint_glass_path(
+    painter: QPainter, path: QPainterPath, fill: QColor, tokens: ThemeTokens,
+    highlight: QColor | None, border: QColor | None, grain_opacity: float,
+    *, acrylic: bool = False, sheen: bool = False,
+) -> None:
     painter.save()
-    bounds = QRectF(rect)
-    path = QPainterPath()
-    path.addRoundedRect(bounds.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+    bounds = path.boundingRect()
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(fill)
     painter.drawPath(path)
-    # 边缘顶部亮、往下 40% 处过渡到普通描边，替代原来的颗粒、光泽和双层描边。
-    rim_highlight = highlight if highlight is not None else QColor(tokens.glass_highlight)
+    if grain_opacity:
+        painter.save()
+        painter.setClipPath(path)
+        painter.setOpacity(grain_opacity)
+        # SourceAtop 只改变颜色；颗粒不能把用户选择的透明度重新填实。
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+        painter.drawTiledPixmap(bounds.toRect(), _glass_grain())
+        painter.restore()
+    if sheen:
+        # 沿用主面板顶部 219 个逻辑像素的高光，短弹窗只截取同一段渐变，不按高度压缩。
+        gloss = QLinearGradient(bounds.topLeft(), bounds.topLeft() + QPointF(0, 219))
+        gloss.setColorAt(0, QColor(255, 255, 255, 26))
+        gloss.setColorAt(1, QColor(255, 255, 255, 0))
+        painter.fillPath(path, gloss)
+    # 边缘顶部亮，向下逐渐过渡为普通描边。
+    rim_highlight = QColor(highlight) if highlight is not None else QColor(tokens.glass_highlight)
     rim_border = border if border is not None else QColor(tokens.glass_border)
-    rim = QLinearGradient(bounds.topLeft(), bounds.bottomLeft())
+    if acrylic:
+        # 样窗的高光只落在顶部 8px。高光与原描边叠加后一次画出，圆角处不会叠出灰边。
+        rim = QLinearGradient(bounds.topLeft(), bounds.topLeft() + QPointF(0, 8))
+        rim_highlight.setAlpha(round(rim_highlight.alpha() + rim_border.alpha() * (1 - rim_highlight.alphaF())))
+    else:
+        rim = QLinearGradient(bounds.topLeft(), bounds.bottomLeft())
+        rim.setColorAt(0.4, rim_border)
     rim.setColorAt(0.0, rim_highlight)
-    rim.setColorAt(0.4, rim_border)
     rim.setColorAt(1.0, rim_border)
     painter.strokePath(path, QPen(QBrush(rim), 1))
     painter.restore()
@@ -389,6 +486,9 @@ def _theme_tokens(theme: ThemeTokens | str | None) -> ThemeTokens:
 def build_app_style(theme: ThemeTokens | str | None = None) -> str:
     """Build the complete application QSS for one resolved theme."""
     tokens = _theme_tokens(theme)
+    panel_note = "#DCDEE4" if tokens.name == "dark" else tokens.subtext
+    panel_link = tokens.accent_text
+    offpeak = QColor(tokens.success)
     # 保持默认蓝色选中态的白字，同时避免极浅自定义主色导致白字不可见。
     activity_text = "#FFFFFF" if _contrast("#FFFFFF", tokens.selection) >= 4.0 else "#000000"
     panel_surface = _panel_css(tokens.surface, tokens)
@@ -410,12 +510,11 @@ def build_app_style(theme: ThemeTokens | str | None = None) -> str:
         f"{glass_fill_active.blue()}, {glass_fill_active.alpha()})"
     )
     # 平台胶囊、分段控件和圆形按钮：浅色是白色玻璃，深色是白色薄染；选中项更实并带细描边。
-    chip_css, chip_on_css, chip_on_border_css, round_button_css = (
+    chip_css, chip_on_css, round_button_css = (
         _rgba_css(color)
         for color in (
             tokens.chip_fill,
             tokens.chip_active_fill,
-            tokens.chip_active_border,
             tokens.button_fill,
         )
     )
@@ -452,11 +551,6 @@ QFrame#card {{
 QFrame#card:hover {{
     background: {panel_elevated};
     border-color: {tokens.border_hover};
-}}
-QFrame#settingsCard {{
-    background: {tokens.surface};
-    border: 1px solid {tokens.border};
-    border-radius: 8px;
 }}
 QFrame#activityTooltip {{
     background: {tokens.elevated};
@@ -495,20 +589,94 @@ QTabWidget#settingsTabs QTabBar QToolButton {{
 }}
 QTabWidget#settingsTabs QTabBar QToolButton:hover {{ background: {glass_fill_hover_css}; }}
 QTabWidget#settingsTabs QTabBar QToolButton:disabled {{ background: transparent; }}
-QFrame#settingsSection {{ background: transparent; border: 0; }}
-QDialog#settingsPage QFrame#settingsCard {{ border-color: {divider_color}; }}
+QTabBar#settingsSectionTabs {{ font-size: 13px; }}
+QDialog#settingsPage QScrollBar::add-page:vertical,
+QDialog#settingsPage QScrollBar::sub-page:vertical {{ background: transparent; }}
+QDialog#settingsPage QFrame#panelCard {{
+    border: 2px solid {"rgba(39, 56, 84, 45)" if tokens.name == "light" else "transparent"};
+    border-radius: 10px;
+}}
+QDialog#settingsPage QLabel[tone="muted"] {{ color: {"#CCD0D8" if tokens.name == "dark" else tokens.subtext}; }}
+QDialog#settingsPage QLabel#settingsRowTitle, QDialog#settingsPage QLabel#cardTitle {{
+    color: {tokens.value};
+}}
+QDialog#settingsPage QLabel#cardTitle {{ font-size: 14px; }}
+QDialog#settingsPage QLabel#settingsField {{ font-size: 13px; }}
+QPushButton#settingsAction {{
+    color: {tokens.accent_text};
+    background: {tokens.accent_soft};
+    border: 1px solid transparent;
+    border-radius: 8px;
+    min-height: 32px;
+    font-weight: 600;
+}}
+QPushButton#settingsAction:hover, QPushButton#settingsAction:focus {{
+    border-color: {tokens.accent_text};
+}}
+QPushButton#settingsAction:pressed {{ background: {tokens.selection}; color: {activity_text}; }}
+QPushButton#settingsAction:disabled {{ background: {glass_fill_css}; color: {tokens.disabled}; }}
+QPushButton#settingsHomeRoute {{
+    background: transparent;
+    border: 1px solid transparent;
+    padding: 0;
+    min-height: 66px;
+    border-radius: 6px;
+}}
+QPushButton#settingsHomeRoute:hover {{ background: {glass_fill_css}; }}
+QPushButton#settingsHomeRoute:pressed {{ background: {glass_fill_active_css}; }}
+QPushButton#settingsHomeRoute:focus {{ border-color: {tokens.accent_text}; }}
+QWidget#settingsHome QToolButton#providerChip {{
+    min-height: 28px;
+    max-height: 28px;
+    padding: 0 5px;
+    background: {glass_fill_css};
+    font-size: 11px;
+}}
+QWidget#settingsHome QToolButton#providerChip:hover {{ background: {glass_fill_active_css}; }}
+QToolButton#settingsThemeChoice {{
+    min-height: 54px;
+    padding: 6px 4px;
+    background: {glass_fill_css};
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: {tokens.text};
+}}
+QToolButton#settingsThemeChoice:hover {{ background: {glass_fill_hover_css}; }}
+QToolButton#settingsThemeChoice:checked {{
+    border: 2px solid {tokens.accent};
+    color: {tokens.accent_text};
+    background: {tokens.accent_soft};
+}}
+QToolButton#settingsThemeChoice:focus {{ border-color: {tokens.accent_text}; }}
+QDialog#settingsPage QSlider::groove:horizontal {{
+    height: 5px; background: {divider_color}; border-radius: 2px;
+}}
+QDialog#settingsPage QSlider::sub-page:horizontal {{
+    background: {tokens.accent}; border-radius: 2px;
+}}
+QDialog#settingsPage QSlider::handle:horizontal {{
+    background: {tokens.accent}; border: 3px solid {tokens.surface};
+    width: 10px; margin: -6px 0; border-radius: 8px;
+}}
+QDialog#settingsPage QSlider::handle:horizontal:focus {{ border-color: {tokens.accent_text}; }}
 QDialog#settingsPage QLineEdit, QDialog#settingsPage QPlainTextEdit,
-QDialog#settingsPage QComboBox, QDialog#settingsPage QSpinBox, QDialog#settingsPage QTimeEdit {{
-    border: 1px solid {divider_color};
+QDialog#settingsPage QComboBox, QDialog#settingsPage QSpinBox,
+QDialog#settingsPage QTimeEdit, QDialog#settingsPage QDateEdit {{
+    background: {"rgba(26, 28, 35, 154)" if tokens.name == "dark" else tokens.surface};
+    border: 1px solid {"rgba(255, 255, 255, 40)" if tokens.name == "dark" else divider_color};
     border-radius: 9px;
 }}
 QDialog#settingsPage QLineEdit:focus, QDialog#settingsPage QPlainTextEdit:focus,
 QDialog#settingsPage QComboBox:focus, QDialog#settingsPage QSpinBox:focus,
-QDialog#settingsPage QTimeEdit:focus {{ border-color: {tokens.accent}; }}
+QDialog#settingsPage QTimeEdit:focus, QDialog#settingsPage QDateEdit:focus {{ border-color: {tokens.accent}; }}
+QDialog#settingsPage QTimeEdit, QDialog#settingsPage QDateEdit {{
+    min-height: 30px;
+    padding-left: 8px;
+}}
 QDialog#settingsPage QComboBox {{ padding-right: 28px; }}
 QDialog#settingsPage QComboBox::drop-down {{ border: 0; width: 24px; }}
 /* Qt 会自动扣除箭头按钮宽度，这里只留文字间距，避免重复预留导致百分比被裁切。 */
-QDialog#settingsPage QSpinBox {{ padding-right: 4px; }}
+QDialog#settingsPage QSpinBox {{ padding: 5px 4px 5px 10px; }}
 QDialog#settingsPage QSpinBox::up-button,
 QDialog#settingsPage QSpinBox::down-button {{
     subcontrol-origin: border;
@@ -538,11 +706,6 @@ QDialog#settingsPage QSpinBox::down-button:off {{ background: transparent; }}
 /* 箭头由设置数字框按主题绘制，避免原生立体按钮和字体差异。 */
 QDialog#settingsPage QSpinBox::up-arrow,
 QDialog#settingsPage QSpinBox::down-arrow {{ width: 0; height: 0; }}
-QFrame#settingsSwitchRow {{
-    background: transparent;
-    border: 0;
-    border-bottom: 1px solid {divider_color};
-}}
 QLabel#settingsRowTitle {{ font-size: 14px; font-weight: 600; }}
 QLabel#settingsSaveStatus {{ font-size: 11px; }}
 QLabel#panelTitle {{ color: {tokens.subtext}; font-size: 13px; font-weight: 400; }}
@@ -580,9 +743,9 @@ QAbstractItemView#headerProviderView {{
 }}
 QLabel#panelSubtitle {{ color: {tokens.text}; font-size: 16px; font-weight: 400; }}
 QLabel#pricingBadge {{
-    color: {tokens.accent_text};
-    background: {tokens.accent_soft};
-    border: 1px solid {tokens.accent};
+    color: {tokens.success};
+    background: rgba({offpeak.red()}, {offpeak.green()}, {offpeak.blue()}, {31 if tokens.name == "light" else 46});
+    border: 1px solid transparent;
     border-radius: 9px;
     padding: 2px 7px;
     font-size: 11px;
@@ -595,15 +758,15 @@ QLabel#pricingBadge[pricingState="peak"] {{
 }}
 QLabel#cardTitle {{
     color: {tokens.text};
-    font-size: 11px;
-    font-weight: 500;
+    font-size: 12px;
+    font-weight: 600;
 }}
 QLabel#metricLabel, QLabel#statLabel {{
     color: {tokens.subtext};
     font-size: 11px;
     font-weight: 400;
 }}
-QToolButton#quotaDetailsButton {{
+QToolButton#workbuddyConnectionButton {{
     color: {tokens.accent_text};
     background: transparent;
     border: 0;
@@ -613,15 +776,16 @@ QToolButton#quotaDetailsButton {{
     font-size: 12px;
     font-weight: 500;
 }}
-QToolButton#quotaDetailsButton:hover {{ background: {tokens.accent_soft}; }}
-QToolButton#quotaDetailsButton:focus {{ border: 1px solid {tokens.accent}; }}
+QToolButton#workbuddyConnectionButton:hover {{ background: {tokens.accent_soft}; }}
+QToolButton#workbuddyConnectionButton:focus {{ border: 1px solid {tokens.accent}; }}
 QLabel#metricIcon {{
     background: {tokens.accent_soft};
     border: 1px solid {tokens.border};
     border-radius: 9px;
 }}
-QLabel#heroValue {{ color: {tokens.value}; font-size: 24px; font-weight: 700; }}
-QLabel#metricValue {{ color: {tokens.value}; font-size: 18px; font-weight: 700; }}
+QLabel#heroValue {{ color: {tokens.value}; font-size: 30px; font-weight: 700; }}
+QLabel#metricValue {{ color: {tokens.value}; font-size: 20px; font-weight: 700; }}
+QLabel#accountRowValue {{ color: {tokens.text}; font-size: 12px; font-weight: 600; }}
 QLabel#statValue {{ color: {tokens.value}; font-size: 16px; font-weight: 700; }}
 QLabel#metricDetail {{
     color: {tokens.subtext};
@@ -634,8 +798,23 @@ QProgressBar#quotaBar, QProgressBar#quotaMiniBar {{
 }}
 QProgressBar#quotaBar, QProgressBar#quotaBar::chunk {{ border-radius: 3px; }}
 QProgressBar#quotaMiniBar, QProgressBar#quotaMiniBar::chunk {{ border-radius: 2px; }}
-QProgressBar#quotaBar::chunk, QProgressBar#quotaMiniBar::chunk {{ background: {tokens.accent}; }}
+QProgressBar#quotaBar::chunk, QProgressBar#quotaMiniBar::chunk {{ background: {tokens.success}; }}
+QProgressBar#quotaBar[tone="stale"]::chunk, QProgressBar#quotaMiniBar[tone="stale"]::chunk {{
+    background: {tokens.muted};
+}}
+QLabel#quotaRowValue[tone="low"], QLabel#quotaHint {{
+    color: {tokens.warning};
+    font-weight: 600;
+    font-size: 12px;
+}}
+QLabel#quotaRowValue[tone="empty"] {{ color: {tokens.danger}; font-weight: 700; }}
+QLabel#heroValue[tone="low"] {{ color: {tokens.warning}; }}
+QLabel#heroValue[tone="empty"] {{ color: {tokens.danger}; }}
+QLabel#heroValue[tone="stale"], QLabel#quotaRowValue[tone="stale"] {{ color: {tokens.muted}; }}
 QProgressBar#quotaBar[tone="low"]::chunk, QProgressBar#quotaMiniBar[tone="low"]::chunk {{
+    background: {tokens.warning};
+}}
+QProgressBar#quotaBar[tone="empty"]::chunk, QProgressBar#quotaMiniBar[tone="empty"]::chunk {{
     background: {tokens.danger};
 }}
 QLabel#muted, QLabel[tone="muted"] {{
@@ -651,6 +830,17 @@ QLabel[tone="warning"] {{ color: {tokens.warning}; }}
 QLabel[tone="danger"] {{ color: {tokens.danger}; }}
 QLabel#sectionTitle {{ color: {tokens.value}; font-size: 14px; font-weight: 700; }}
 QLabel#statusText {{ color: {tokens.muted}; font-size: 11px; }}
+QWidget#panelRoot QLabel, QWidget#panelHeader QPushButton, QWidget#panelHeader QToolButton,
+QWidget#statusBar QLabel {{ font-family: "Microsoft YaHei UI", "Segoe UI"; }}
+QWidget#panelRoot QLabel#metricLabel {{ font-size: 12px; }}
+QWidget#panelRoot QLabel#activitySummary {{ font-size: 11px; }}
+QWidget#panelRoot QLabel#metricLabel, QWidget#panelRoot QLabel#statLabel,
+QWidget#panelRoot QLabel#metricDetail, QWidget#panelRoot QLabel#activitySummary,
+QWidget#panelRoot QLabel#muted, QWidget#panelRoot QLabel[tone="muted"],
+QWidget#statusBar QLabel#statusText {{ color: {panel_note}; font-size: 12px; }}
+/* 三列统计与较大的指标值保持层级，最窄窗口也能完整容纳常用名称。 */
+QWidget#panelRoot QLabel#statLabel {{ font-size: 11px; }}
+QWidget#panelRoot QToolButton#workbuddyConnectionButton {{ color: {panel_link}; }}
 QLabel#minuteUsageState {{ color: {tokens.subtext}; font-size: 12px; }}
 QLabel#minuteDateLabel {{ color: {tokens.subtext}; font-size: 11px; }}
 QFrame#divider {{ background: {divider_color}; border: 0; }}
@@ -709,6 +899,9 @@ QToolButton#panelToolButton[variant="round"]:hover {{
     background: {glass_fill_hover_css};
     border-color: transparent;
 }}
+QFrame#panelHeader QToolButton#panelToolButton[variant="round"] {{
+    min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px; border-radius: 15px;
+}}
 QToolButton#panelToolButton[variant="round"]:pressed {{
     color: {tokens.value};
     background: {glass_fill_active_css};
@@ -721,7 +914,7 @@ QToolButton#panelToolButton[variant="round"]:checked {{
 QToolButton#panelToolButton[variant="round"]:focus {{
     border-color: {tokens.accent};
 }}
-QToolButton#providerChip {{
+QToolButton#providerChip, QPushButton#providerChip {{
     min-height: 28px;
     max-height: 28px;
     padding: 0 12px 0 8px;
@@ -731,15 +924,28 @@ QToolButton#providerChip {{
     border-radius: 15px;
     font-size: 12px;
 }}
-QToolButton#providerChip:hover {{
+QPushButton#providerChip {{ padding: 0 8px; font-weight: 400; }}
+QToolButton#providerChip:hover, QPushButton#providerChip:hover {{
     background: {glass_fill_hover_css};
 }}
-QToolButton#providerChip:checked {{
+QToolButton#providerChip:checked, QPushButton#providerChip:checked {{
     color: {tokens.value};
     background: {chip_on_css};
-    border-color: {chip_on_border_css};
+    border-color: {panel_link};
 }}
-QToolButton#providerChip:focus {{
+QToolButton#analyticsLink {{
+    color: {panel_link};
+    background: transparent;
+    font-weight: 500;
+    font-size: 12px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0 6px;
+    min-height: 20px;
+}}
+QToolButton#analyticsLink:hover {{ background: {glass_fill_hover_css}; }}
+QToolButton#analyticsLink:focus {{ border-color: {tokens.accent}; }}
+QToolButton#providerChip:focus, QPushButton#providerChip:focus {{
     border-color: {tokens.accent};
 }}
 QFrame#activityModeSegment {{
@@ -750,11 +956,11 @@ QFrame#activityModeSegment {{
 QWidget#minuteDateEdit {{
     background: {glass_fill_css};
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: 12px;
 }}
 QToolButton#activityModeButton {{
-    min-height: 22px;
-    max-height: 22px;
+    min-height: 20px;
+    max-height: 20px;
     padding: 0;
     color: {tokens.subtext};
     background: transparent;
@@ -766,29 +972,21 @@ QToolButton#activityModeButton:checked {{
     color: {tokens.value};
     background: {chip_on_css};
 }}
-QFrame#modelRangeSegment {{
-    background: {glass_fill_css};
-    border: 1px solid transparent;
-    border-radius: 6px;
-}}
-QToolButton#modelRangeButton {{
-    min-height: 20px;
-    max-height: 20px;
+QPushButton#activityModeButton {{
+    min-height: 18px;
+    max-height: 18px;
     padding: 0;
-    color: {tokens.subtext};
+    color: {panel_note};
     background: transparent;
-    border: 0;
-    border-radius: 4px;
-    font-size: 10px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    font-size: 11px;
 }}
-QToolButton#modelRangeButton:checked {{
-    color: {activity_text};
-    background: {tokens.selection};
-}}
-QLabel#modelCreditName {{ color: {tokens.text}; font-size: 11px; }}
-QLabel#modelCreditValue {{ color: {tokens.value}; font-size: 11px; font-weight: 600; }}
-QLabel#modelCreditShare {{ color: {tokens.subtext}; font-size: 9px; }}
-QLabel#modelCreditCount {{ color: {tokens.subtext}; font-size: 10px; }}
+QPushButton#activityModeButton:checked {{ background: {chip_on_css}; color: {tokens.value}; }}
+QPushButton#activityModeButton:focus {{ border-color: {tokens.accent}; }}
+QLabel#modelCreditName {{ color: {tokens.text}; font-size: 12px; }}
+QLabel#modelCreditValue {{ color: {tokens.value}; font-size: 12px; font-weight: 600; }}
+QLabel#modelCreditShare {{ color: {panel_note}; font-size: 10px; }}
 QProgressBar#modelCreditBar {{
     background: {glass_fill_css};
     border: 0;
@@ -801,8 +999,8 @@ QProgressBar#modelCreditBar::chunk {{
 QToolButton#minuteDatePreviousButton,
 QToolButton#minuteDateTextButton,
 QToolButton#minuteDateNextButton {{
-    min-height: 24px;
-    max-height: 24px;
+    min-height: 22px;
+    max-height: 22px;
     padding: 0;
     color: {tokens.text};
     background: transparent;
@@ -810,17 +1008,13 @@ QToolButton#minuteDateNextButton {{
     border-radius: 0;
     font-size: 11px;
 }}
-QToolButton#minuteDatePreviousButton,
-QToolButton#minuteDateTextButton {{
-    border-right: 1px solid {tokens.border};
-}}
 QToolButton#minuteDatePreviousButton {{
-    border-top-left-radius: 5px;
-    border-bottom-left-radius: 5px;
+    border-top-left-radius: 11px;
+    border-bottom-left-radius: 11px;
 }}
 QToolButton#minuteDateNextButton {{
-    border-top-right-radius: 5px;
-    border-bottom-right-radius: 5px;
+    border-top-right-radius: 11px;
+    border-bottom-right-radius: 11px;
 }}
 QToolButton#minuteDatePreviousButton:hover,
 QToolButton#minuteDateTextButton:hover,
@@ -893,13 +1087,15 @@ QToolButton#speedLegendButton {{
     color: {tokens.subtext};
     background: transparent;
     border: 0;
-    font-size: 10px;
+    font-size: 11px;
 }}
 QToolButton#minuteLegendButton:!checked {{
     color: {tokens.disabled};
 }}
+QScrollArea#speedLegendScroll {{ background: transparent; border: 0; }}
+QToolButton#speedLegendButton {{ min-height: 19px; padding: 0 4px; border-radius: 8px; }}
 QToolButton#speedLegendButton[speedSelected="true"] {{ color: {tokens.subtext}; font-weight: bold; }}
-QToolButton#speedLegendButton[speedSelected="false"] {{ color: {tokens.disabled}; font-weight: normal; }}
+QToolButton#speedLegendButton[speedSelected="false"] {{ color: {tokens.muted}; font-weight: normal; }}
 QFrame#minuteTooltip {{
     color: {tokens.text};
     background: {tokens.elevated};
@@ -911,7 +1107,7 @@ QLabel#minuteTooltipValue {{
     color: {tokens.text};
     background: transparent;
     border: 0;
-    font-size: 11px;
+    font-size: 12px;
 }}
 QLabel#minuteTooltipTitle {{ font-weight: 600; }}
 QLabel#minuteTooltipMuted {{
@@ -921,7 +1117,7 @@ QLabel#minuteTooltipMuted {{
     font-size: 11px;
 }}
 QLabel#minuteTooltipCost {{
-    color: {tokens.accent_text};
+    color: {tokens.accent};
     background: transparent;
     border: 0;
     font-size: 11px;
@@ -971,20 +1167,6 @@ QScrollBar::handle:horizontal {{ background: {tokens.border_hover}; min-width: 3
 QScrollBar::handle:vertical {{ background: {tokens.border_hover}; min-height: 36px; border-radius: 4px; }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-/* 热力图下方只留一条 4px 细滚动条。 */
-QScrollArea#activityScroll QScrollBar:horizontal {{
-    background: {glass_fill_active_css};
-    height: 4px;
-    border-radius: 2px;
-}}
-QScrollArea#activityScroll QScrollBar::handle:horizontal {{
-    background: {tokens.border};
-    border-radius: 2px;
-}}
-QScrollArea#activityScroll QScrollBar::add-page:horizontal,
-QScrollArea#activityScroll QScrollBar::sub-page:horizontal {{
-    background: none;
-}}
 QMenu {{
     color: {tokens.text};
     background: {tokens.surface};
@@ -1068,6 +1250,8 @@ class ThemeController(QObject):
         dark_accent: str = DARK_THEME.accent,
         light_panel_opacity: int = 100,
         dark_panel_opacity: int = 100,
+        light_basic_transparency: int = 12,
+        dark_basic_transparency: int = 16,
         sync_accent: bool = False,
         parent: QObject | None = None,
     ) -> None:
@@ -1081,6 +1265,9 @@ class ThemeController(QObject):
             "dark": (str(light_accent if sync_accent else dark_accent), int(dark_panel_opacity)),
         }
         self._sync_accent = bool(sync_accent)
+        self._basic_transparencies = {"light": 12, "dark": 16}
+        self.set_basic_transparency("light", light_basic_transparency)
+        self.set_basic_transparency("dark", dark_basic_transparency)
         self._tokens = DARK_THEME
         self._applied = False
         self._setting_mode = False
@@ -1108,6 +1295,21 @@ class ThemeController(QObject):
     @property
     def sync_accent(self) -> bool:
         return self._sync_accent
+
+    def basic_transparency(self, theme_name: str) -> int:
+        if theme_name not in self._basic_transparencies:
+            raise ValueError("Resolved theme must be light or dark")
+        return self._basic_transparencies[theme_name]
+
+    def set_basic_transparency(self, theme_name: str, value: int) -> None:
+        previous = self.basic_transparency(theme_name)
+        value = int(value)
+        if not 0 <= value <= 25:
+            raise ValueError("Basic transparency must be between 0 and 25")
+        if previous != value:
+            self._basic_transparencies[theme_name] = value
+            if theme_name == self._resolved:
+                self.opacity_preview_changed.emit()
 
     def set_accent_sync(self, enabled: bool) -> None:
         if self._sync_accent == enabled:
@@ -1233,6 +1435,8 @@ def configure_theme(
     dark_accent: str = DARK_THEME.accent,
     light_panel_opacity: int = 100,
     dark_panel_opacity: int = 100,
+    light_basic_transparency: int = 12,
+    dark_basic_transparency: int = 16,
     sync_accent: bool = False,
 ) -> ThemeController:
     """Configure and apply the application-wide theme before widgets are built."""
@@ -1245,6 +1449,8 @@ def configure_theme(
             dark_accent=dark_accent,
             light_panel_opacity=light_panel_opacity,
             dark_panel_opacity=dark_panel_opacity,
+            light_basic_transparency=light_basic_transparency,
+            dark_basic_transparency=dark_basic_transparency,
             sync_accent=sync_accent,
         )
     else:
@@ -1255,6 +1461,8 @@ def configure_theme(
             "dark", light_accent if sync_accent else dark_accent, dark_panel_opacity
         )
         _THEME_CONTROLLER.set_mode(mode)
+        _THEME_CONTROLLER.set_basic_transparency("light", light_basic_transparency)
+        _THEME_CONTROLLER.set_basic_transparency("dark", dark_basic_transparency)
         _THEME_CONTROLLER.set_accent_sync(sync_accent)
     return _THEME_CONTROLLER
 
@@ -1294,6 +1502,11 @@ def model_usage_color(model: str, *, single: bool = False) -> QColor:
 
 _FLUENT_GLYPHS = {
     "settings": "\ue713",
+    "palette": "\ue790",
+    "desktop": "\ue7f4",
+    "bell": "\uea8f",
+    "folder": "\ue8b7",
+    "chevron-right": "\ue76c",
     "refresh": "\ue72c",
     "close": "\ue711",
     "sun": "\ue706",

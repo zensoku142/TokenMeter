@@ -24,7 +24,7 @@ from config import runtime as config_manager
 from config.defaults import DEFAULT_CONFIG
 from data.store import PerProviderData, TokenData
 from ui.i18n import configure_language
-from ui.qt_panel import ANNUAL_PANEL_HEIGHT, PANEL_HEIGHT, PANEL_MAX_WIDTH, MainPanel
+from ui.qt_panel import PANEL_DEFAULT_WIDTH, MainPanel
 from ui.qt_theme import DARK_THEME, LIGHT_THEME, configure_theme
 
 
@@ -171,8 +171,9 @@ def render_panel(app: QApplication, locale: str, theme: str, kind: str) -> Path:
     panel.update_data(data)
     if kind == "deepseek":
         panel._set_activity_view("minute")
-    height = ANNUAL_PANEL_HEIGHT if kind == "codex" else PANEL_HEIGHT
-    panel.setFixedSize(PANEL_MAX_WIDTH, height)
+    # 官网使用实际展开尺寸，避免宽版预览掩盖默认宽度下的截断。
+    height = panel.preferred_height()
+    panel.setFixedSize(PANEL_DEFAULT_WIDTH, height)
     panel.show()
     for _ in range(4):
         app.processEvents()
@@ -183,7 +184,7 @@ def render_panel(app: QApplication, locale: str, theme: str, kind: str) -> Path:
     pixmap = panel.grab()
     if not pixmap.save(str(output), "PNG"):
         raise RuntimeError(f"Unable to save {output}")
-    expected = (PANEL_MAX_WIDTH * 2, height * 2)
+    expected = (PANEL_DEFAULT_WIDTH * 2, height * 2)
     if (pixmap.width(), pixmap.height()) != expected:
         raise RuntimeError(f"Unexpected render size for {output}: {pixmap.width()}x{pixmap.height()}, expected {expected[0]}x{expected[1]}")
     panel.close()

@@ -12,6 +12,7 @@ from PySide6.QtCore import (
     QRectF,
     Qt,
     QTimer,
+    QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
@@ -23,6 +24,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QTransform,
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -32,6 +34,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -42,16 +45,21 @@ from config import runtime as config_manager
 from config import state
 from data.store import TokenData
 from ui.formatting import (
+    WEEKLY_QUOTA_ALERTS,
     _currency_prefix,
+    compact_quota_windows,
     format_money,
     format_openai_balance,
     format_quota_metric,
+    quota_tone,
     quota_used_percent,
 )
 from ui.i18n import bind_text, language_controller, tr
+from ui.panel_card import CompactBackdrop, sync_panel_material
 from ui.provider_branding import provider_icon
 from ui.provider_overview import ProviderOverview, openai_balance_details, provider_status_message
-from ui.qt_theme import current_theme, theme_controller
+from ui.qt_backdrop import acrylic_supported, set_window_acrylic, transparency_allowed
+from ui.qt_theme import current_theme, paint_compact_glass, paint_panel_surface, theme_controller
 
 _MIN_RAIL_WIDTH = 40
 _MAX_RAIL_WIDTH = 120
@@ -64,16 +72,13 @@ def ring_value(provider_id: str, data: TokenData | None) -> tuple[str, float | N
     if provider_id == "openai":
         return format_openai_balance(data.balance_cny), None
     if data.quota_windows:
-        primary = data.quota_windows[0]
-        if provider_id in {"codex", "claude"}:
-            # 与原悬浮球保持同一口径，短期窗口决定当前能否继续使用。
-            primary = next((w for w in data.quota_windows if w.window_minutes == 300), primary)
+        primary, _ = compact_quota_windows(provider_id, data.quota_windows)
         used = quota_used_percent(primary.used_percent)
         remaining = max(0.0, 100 - used) if used is not None else None
         return (f"{remaining:g}%", remaining) if remaining is not None else ("--", None)
     if PROVIDERS[provider_id].supports_subscription_quota:
         metric = next((item for item in data.quota_metrics
-                       if item.value_kind in {"unlimited", "credits"} or item.value in {"不限量", "不限额"}), None)
+                       if item.value_kind in {"unlimited", "credits", "remaining_amount"} or item.value in {"不限量", "不限额"}), None)
         return (format_quota_metric(metric), None) if metric else ("--", None)
     # 金额没有可用总额，不能伪造为百分比进度。
     return format_money(data.balance_cny, data.currency), None
@@ -123,12 +128,24 @@ class _RingItem(QAbstractButton):
         self.coarse_value = ""
         self.remaining = None
         self.stale = False
+        self._tone = "normal"
+        self._weekly_tone = "normal"
         self._keyboard_focus = False
+        self._lift = QVariantAnimation(self)
+        self._lift.setStartValue(0.0)
+        self._lift.setEndValue(1.0)
+        self._lift.setDuration(130)
+        self._lift.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._lift.valueChanged.connect(lambda _: self.update())
         self.setFixedHeight(62)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         bind_text(self, "拖动可移动窗口；长按后上下拖动可排序。", method="setToolTip")
         self.clicked.connect(lambda: rail.provider_selected.emit(entry_id))
         self.refresh_theme()
+
+    @property
+    def weekly_warning(self) -> bool:
+        return self._weekly_tone in WEEKLY_QUOTA_ALERTS
 
     def refresh_theme(self):
         # 直接使用项目品牌资源；彩色图标保留原色，单色图标跟随主题文字颜色。
@@ -143,8 +160,8 @@ class _RingItem(QAbstractButton):
         if data is not None and data.last_success_at is not None and not data.quota_windows:
             if PROVIDERS[self.provider_id].supports_subscription_quota:
                 metric = next((m for m in data.quota_metrics
-                               if m.value_kind in {"unlimited", "credits"} or m.value in {"不限量", "不限额"}), None)
-                if (metric is not None and metric.value_kind == "credits"
+                               if m.value_kind in {"unlimited", "credits", "remaining_amount"} or m.value in {"不限量", "不限额"}), None)
+                if (metric is not None and metric.value_kind in {"credits", "remaining_amount"}
                         and self.value == format_quota_metric(metric)):
                     # 常驻栏只留紧凑数值，完整积分和单位仍保留在详情及无障碍名称中。
                     self.display_value = _compact_amount(metric.value)
@@ -155,15 +172,36 @@ class _RingItem(QAbstractButton):
                 self.display_value = prefix + _compact_amount(data.balance_cny)
                 self.rounded_value = prefix + _round_amount(data.balance_cny)
                 self.coarse_value = prefix + _compact_amount(data.balance_cny, digits=0)
-        self.stale = bool(provider_status_message(data, provider_id=self.provider_id))
-        label = tr(PROVIDERS[self.provider_id].name) + (" · " + self.label if self.label else "") + " · " + self.value
-        self.setAccessibleName(label)
+        status = provider_status_message(data, provider_id=self.provider_id)
+        primary, week = (compact_quota_windows(self.provider_id, data.quota_windows)
+                         if data and data.last_success_at and data.quota_windows else (None, None))
+        self._tone = quota_tone(self.remaining, stale=bool(status),
+                                resets_at=primary.resets_at if primary else None)
+        self.stale = self._tone == "stale"
+        if self.stale and not status:
+            status = "当前显示上次记录，请留意成功更新时间"
+        self._weekly_tone = "normal"
+        warning = ""
+        used = quota_used_percent(week.used_percent) if week else None
+        if week and used is not None:
+            remaining = max(0.0, 100 - used)
+            self._weekly_tone = quota_tone(remaining, stale=self.stale, resets_at=week.resets_at)
+            if self.weekly_warning:
+                warning = tr("{window}：剩余 {remaining}%", window=WEEKLY_QUOTA_ALERTS[self._weekly_tone],
+                             remaining=f"{remaining:g}")
+        label = tr(PROVIDERS[self.provider_id].name) + (" · " + self.label if self.label else "")
+        reading = (tr("{window}：剩余 {remaining}%", window=primary.title, remaining=f"{self.remaining:g}")
+                   if primary and self.remaining is not None else self.value)
+        self.setAccessibleName(label + " · " + reading)
         if self.provider_id == "openai":
             bind_text(self, lambda: openai_balance_details(data), method="setAccessibleDescription")
             bind_text(self, lambda: "<qt>" + escape(openai_balance_details(data)).replace("\n", "<br>")
                       + "<br>" + escape(tr("拖动可移动窗口；长按后上下拖动可排序。")) + "</qt>", method="setToolTip")
         else:
-            self.setAccessibleDescription(tr(provider_status_message(data)))
+            description = " · ".join(filter(None, (warning, tr(status))))
+            self.setAccessibleDescription(description)
+            # 复用同一按钮时要清掉上一轮告警，尤其是断网退回缓存后。
+            self.setToolTip("\n".join(filter(None, (description, tr("拖动可移动窗口；长按后上下拖动可排序。")))))
         self.update()
 
     def value_candidates(self) -> tuple[str, ...]:
@@ -207,6 +245,16 @@ class _RingItem(QAbstractButton):
         # 缩窄时缩小圆环而不是裁掉边缘；扩宽只增加文字空间，保持原有行高。
         diameter = min(38, self.width() - 4)
         ring = QRectF((self.width() - diameter) / 2, 4, diameter, diameter)
+        # 只让图标和圆环轻微上浮，数字始终对齐；长按排序时继续跟手。
+        lift = self._lift.currentValue()
+        if lift:
+            ring.translate(0, -1.5 * lift)
+            tint = QColor(theme.accent)
+            tint.setAlpha(round(42 * lift))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(tint)
+            painter.drawEllipse(ring)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
         track = QColor(theme.border)
         track.setAlpha(95)
         openai = self.provider_id == "openai"
@@ -221,7 +269,9 @@ class _RingItem(QAbstractButton):
             accent = QColor(theme.accent if config_manager.get("FLOATING_RING_FOLLOW_THEME", True)
                             else config_manager.get("FLOATING_RING_COLOR", theme.accent))
             if self.stale:
-                accent.setAlpha(145)
+                accent = QColor(theme.muted)
+            elif self._tone == "low":
+                accent = QColor(theme.warning)
             pen = QPen(accent, 3.2)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
@@ -241,7 +291,8 @@ class _RingItem(QAbstractButton):
         font.setPixelSize(14)
         font.setWeight(QFont.Weight.Medium)
         painter.setFont(font)
-        painter.setPen(QColor(theme.value))
+        value_color = {"low": theme.warning, "empty": theme.danger, "stale": theme.muted}
+        painter.setPen(QColor(value_color.get(self._tone, theme.value)))
         available = self.width() - 4
         text, pixel_size = self.fitted_value(font, available)
         if pixel_size != 14:
@@ -254,6 +305,14 @@ class _RingItem(QAbstractButton):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(theme.warning))
             painter.drawEllipse(QRectF(ring.right() - 3, 3, 5, 5))
+        elif self.weekly_warning:
+            # 右上角只画窄叹号，40px 贴边时也不会挡住主进度和品牌图标；圆点仍专指旧读数。
+            pen = QPen(QColor(theme.danger if self._weekly_tone == "empty" else theme.warning), 2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            x = round(ring.right())
+            painter.drawLine(x, 2, x, 5)
+            painter.drawPoint(x, 9)
         if self.hasFocus() and self._keyboard_focus and not self.rail._dragging:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(theme.accent), 1, Qt.PenStyle.DotLine))
@@ -262,6 +321,8 @@ class _RingItem(QAbstractButton):
     def enterEvent(self, event):
         super().enterEvent(event)
         if not self.rail._dragging:
+            self._lift.setDirection(QVariantAnimation.Direction.Forward)
+            self._lift.start()
             self.rail.show_details(self.entry_id)
 
     def focusInEvent(self, event):
@@ -272,8 +333,19 @@ class _RingItem(QAbstractButton):
         super().focusInEvent(event)
 
     def leaveEvent(self, event):
+        if self._lift.currentTime():
+            self._lift.setDirection(QVariantAnimation.Direction.Backward)
+            self._lift.start()
+        else:
+            # 快速掠过时可能尚未绘制第一帧，取消待启动的高亮。
+            self._lift.stop()
         self.rail.schedule_details_hide()
         super().leaveEvent(event)
+
+    def hideEvent(self, event):
+        self._lift.stop()
+        self._lift.setCurrentTime(0)
+        super().hideEvent(event)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -311,7 +383,82 @@ class _RingItem(QAbstractButton):
         super().mouseReleaseEvent(event)
 
 
-class LightRingWidget(QWidget):
+class _RingWindow(QFrame):
+    """细环和悬浮卡沿用主面板的磨砂开关与透明度回退规则。"""
+
+    def __init__(self, parent, flags):
+        super().__init__(parent, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self._blur = False
+        self._available = False
+        theme_controller().opacity_preview_changed.connect(self._refresh_surface)
+        theme_controller().changed.connect(self._refresh_surface)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        supported = acrylic_supported()
+        self._available = supported and transparency_allowed()
+        enabled = self._available and bool(config_manager.get("UI_GLASS_EFFECT", True))
+        if supported:
+            applied = self._set_acrylic(enabled)
+            if enabled:
+                self._available = applied
+        self._blur = enabled and self._available
+        self._refresh_surface()
+
+    def _set_acrylic(self, enabled):
+        return set_window_acrylic(int(self.winId()), enabled)
+
+    def _refresh_surface(self):
+        sync_panel_material(self, blur=self._blur, available=self._available)
+        self.update()
+
+
+class _RingPopup(_RingWindow):
+    def __init__(self, parent, flags):
+        super().__init__(parent, flags)
+        self.setObjectName("ringPopup")
+        self._slide = QPropertyAnimation(self, b"pos", self)
+        self._slide.setDuration(135)
+        self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def show_at(self, target, switching):
+        # 只在同侧条目之间滑动。首次显示、公告展开和刷新不能从旧位置飞过来。
+        if switching and self.isVisible() and target.x() == self.x() and target != self.pos():
+            self._slide.stop()
+            self._slide.setStartValue(self.pos())
+            self._slide.setEndValue(target)
+            self._slide.start()
+        elif self._slide.state() != QPropertyAnimation.State.Running or target != self._slide.endValue():
+            self._slide.stop()
+            self.move(target)
+        self.show()
+
+    def hideEvent(self, event):
+        self._slide.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        paint_panel_surface(
+            painter, QRectF(self.rect()), blur=self._blur,
+            basic_transparency=self.property("basicPanelTransparency"),
+        )
+        painter.end()
+
+    def style_card(self, style):
+        # 总览外框只负责布局，让面板背景和内部的额度卡分别绘制。
+        theme = current_theme()
+        self.setStyleSheet(style + f"""
+            QFrame#ringPopup QFrame#overviewCard {{ background: transparent; border: 0; }}
+            QFrame#ringPopup QLabel#overviewReset {{ color: {theme.subtext}; font-size: 12px; }}
+            QFrame#ringPopup QLabel#overviewValue {{ font-size: 18px; }}
+            QFrame#ringPopup QProgressBar, QFrame#ringPopup QProgressBar::chunk {{ border-radius: 2px; }}
+        """)
+
+
+class LightRingWidget(_RingWindow):
     provider_selected = Signal(str)
     settings_requested = Signal()
     refresh_requested = Signal()
@@ -324,8 +471,9 @@ class LightRingWidget(QWidget):
                  | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus
                  | Qt.WindowType.NoDropShadowWindowHint)
         super().__init__(parent, flags)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self._outline = QPainterPath()
+        self._outline_side = None
+        self._backdrop = None
         bind_text(self, "轻底细环", method="setWindowTitle")
         self.items = {}
         self._entry_providers = {}
@@ -363,12 +511,10 @@ class LightRingWidget(QWidget):
         self.rows.setSpacing(8)
         self.scroll.setWidget(self.content)
         root.addWidget(self.scroll)
-        self.popup = QFrame(self, flags)
-        self.popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.popup = _RingPopup(self, flags)
         popup_layout = QVBoxLayout(self.popup)
         popup_layout.setContentsMargins(0, 0, 0, 0)
-        self.details = ProviderOverview(self.popup)
+        self.details = ProviderOverview(self.popup, compact=True)
         self.details.hide()
         self._leave_timer = QTimer(self)
         self._leave_timer.setSingleShot(True)
@@ -384,6 +530,12 @@ class LightRingWidget(QWidget):
         self._snap_animation.setDuration(180)
         self._snap_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._snap_animation.finished.connect(self._finish_snap)
+        self._drag_glow = QVariantAnimation(self)
+        self._drag_glow.setStartValue(0.0)
+        self._drag_glow.setEndValue(1.0)
+        self._drag_glow.setDuration(120)
+        self._drag_glow.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._drag_glow.valueChanged.connect(lambda _: self.update())
         theme_controller().changed.connect(self.refresh_theme)
         controller = language_controller()
         if controller is not None:
@@ -498,7 +650,6 @@ class LightRingWidget(QWidget):
         return ""
 
     def showEvent(self, event):
-        super().showEvent(event)
         if not self._position_loaded:
             position = state.load_dict(config_manager.PANEL_LAYOUT_PATH).get("light_ring_position")
             if (isinstance(position, list) and len(position) == 2
@@ -510,6 +661,8 @@ class LightRingWidget(QWidget):
             self._position_loaded = True
         self._resize_to_content()
         self._clamp_position()
+        self._sync_outline()
+        super().showEvent(event)
         self._timer.start()
         # 信号接好、窗口完成显示后再启动采集，悬停只读取缓存。
         QTimer.singleShot(0, self._request_refresh)
@@ -519,6 +672,8 @@ class LightRingWidget(QWidget):
             self.auto_refresh_requested.emit()
 
     def hideEvent(self, event):
+        self._drag_glow.stop()
+        self._drag_glow.setCurrentTime(0)
         if self._width_save_timer.isActive():
             self._width_save_timer.stop()
             self._save_width()
@@ -612,6 +767,9 @@ class LightRingWidget(QWidget):
         delta = point - self._drag_origin
         if not self._dragging and delta.manhattanLength() < QApplication.startDragDistance():
             return
+        if not self._dragging:
+            self._drag_glow.setDirection(QVariantAnimation.Direction.Forward)
+            self._drag_glow.start()
         self._dragging = True
         self._gesture = "move"
         self.popup.hide()
@@ -624,6 +782,11 @@ class LightRingWidget(QWidget):
         self._dragging = False
         self._gesture = ""
         if dragged:
+            if self._drag_glow.currentTime():
+                self._drag_glow.setDirection(QVariantAnimation.Direction.Backward)
+                self._drag_glow.start()
+            else:
+                self._drag_glow.stop()
             if gesture == "reorder":
                 item = self.items.get(self._drag_entry)
                 if item is not None:
@@ -709,6 +872,7 @@ class LightRingWidget(QWidget):
     def show_details(self, provider_id):
         if self._dragging or provider_id not in self.items or not self.isVisible():
             return
+        switching = self._hovered != provider_id
         self._hovered = provider_id
         self._leave_timer.stop()
         layout = self.popup.layout()
@@ -721,34 +885,11 @@ class LightRingWidget(QWidget):
         card = self.details.cards[provider_id]
         for button in card.findChildren(QPushButton):
             button.hide()
-        footer = card.findChild(QLabel, "publicResetNews")
-        show_news = self._reset_enabled and self._entry_providers.get(provider_id, provider_id) == "codex"
-        if show_news:
-            if footer is None:
-                footer = QLabel(card)
-                footer.setObjectName("publicResetNews")
-                footer.setWordWrap(True)
-                footer.setOpenExternalLinks(True)
-                card.layout().addWidget(footer)
-            try:
-                news = reset_news(self._reset_payload) if self._reset_payload else None
-            except (TypeError, ValueError, AttributeError):
-                news = None
-            lines = news["lines"] if news else ["公开重置动态暂不可用"]
-            text = "<br>".join(escape(tr(line)) for line in lines)
-            color = current_theme().accent_hover
-            links = f'<a style="color:{color}" href="https://tibo.cc/">TIBO</a> · <a style="color:{color}" href="https://codex-resets.com/">Codex Resets</a>'
-            if news and news["source_url"]:
-                links += f' · <a style="color:{color}" href="' + escape(news["source_url"], quote=True) + '">' + escape(tr("原公告")) + '</a>'
-            footer.setText(text + "<br>" + links + "<br>" + escape(tr("社区动态，不代表个人额度到账")))
-            footer.setStyleSheet(f"font-size: 11px; color: {current_theme().subtext};")
-            footer.show()
-        elif footer is not None:
-            footer.hide()
+        if self._entry_providers.get(provider_id, provider_id) == "codex":
+            self._update_reset_news(card)
         # 只借用总览卡片的展示和格式化，不把总览滚动区及其留白带进悬停窗口。
         self.details.cards_layout.removeWidget(card)
         layout.addWidget(card)
-        self.popup.setStyleSheet(self.details.styleSheet())
         card.show()
         card.setFixedWidth(330)
         card.ensurePolished()
@@ -764,9 +905,56 @@ class LightRingWidget(QWidget):
             x = self.x() + self.width() + 12
         point = self.items[provider_id].mapToGlobal(QPoint(0, 0))
         y = max(area.top(), min(point.y(), area.bottom() + 1 - self.popup.height()))
-        self.popup.move(max(area.left(), min(x, area.right() + 1 - self.popup.width())), y)
-        self.popup.show()
+        target = QPoint(max(area.left(), min(x, area.right() + 1 - self.popup.width())), y)
+        self.popup.show_at(target, switching)
         self.schedule_details_hide()
+
+    def _update_reset_news(self, card):
+        button = card.findChild(QToolButton, "resetNewsButton")
+        footer = card.findChild(QLabel, "publicResetNews")
+        forecast = card.findChild(QLabel, "publicResetTime")
+        if button is None:
+            button = bind_text(QToolButton(card), "公告")
+            button.setObjectName("resetNewsButton")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setCheckable(True)
+            button.clicked.connect(lambda: self.show_details(self._hovered))
+            card.layout().itemAt(0).layout().addWidget(button)
+            forecast = QLabel(card)
+            forecast.setObjectName("publicResetTime")
+            forecast.setWordWrap(True)
+            forecast.setTextFormat(Qt.TextFormat.PlainText)
+            card.layout().addWidget(forecast)
+            footer = QLabel(card)
+            footer.setObjectName("publicResetNews")
+            footer.setWordWrap(True)
+            footer.setOpenExternalLinks(True)
+            card.layout().addWidget(footer)
+        # 新一轮悬停只显示额度和有效预告，历史、来源与说明按需展开。
+        if not self.popup.isVisible() or not self._reset_enabled:
+            button.setChecked(False)
+        button.setVisible(self._reset_enabled)
+        footer.setVisible(button.isChecked())
+        try:
+            news = reset_news(self._reset_payload) if self._reset_enabled and self._reset_payload else None
+        except (TypeError, ValueError, AttributeError):
+            news = None
+        lines = news["lines"] if news else ["公开重置动态暂不可用"]
+        theme = current_theme()
+        color = theme.accent_text
+        button.setStyleSheet(f"color: {color}; background: transparent; border: 0; padding: 0 3px; min-height: 20px;")
+        button.setToolTip("\n".join(tr(line) for line in lines))
+        upcoming = news["upcoming"] if news else []
+        forecast.setText("\n".join(f"{tr(label)}   {time}" for label, time in upcoming))
+        forecast.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {color};")
+        forecast.setVisible(bool(upcoming))
+        # 展开来源后保留预告行，只追加倒计时，避免把同一个窗口再列一次。
+        text = "".join(escape(tr(line)) + "<br>" for line in (lines[2:] if upcoming else lines))
+        links = f'<a style="color:{color}" href="https://tibo.cc/">TIBO</a> · <a style="color:{color}" href="https://codex-resets.com/">Codex Resets</a>'
+        if news and news["source_url"]:
+            links += f' · <a style="color:{color}" href="' + escape(news["source_url"], quote=True) + '">' + escape(tr("原公告")) + '</a>'
+        footer.setText(text + links + "<br>" + escape(tr("社区动态，不代表个人额度到账")))
+        footer.setStyleSheet(f"font-size: 11px; color: {theme.subtext};")
 
     def schedule_details_hide(self):
         self._leave_timer.start(600)
@@ -781,7 +969,7 @@ class LightRingWidget(QWidget):
     def refresh_theme(self, *_args):
         self.scroll.setStyleSheet("QScrollArea { background: transparent; border: 0; } QScrollArea > QWidget > QWidget { background: transparent; }")
         self.details.refresh_theme()
-        self.popup.setStyleSheet(self.details.styleSheet())
+        self.popup.style_card(self.details.styleSheet())
         for item in self.items.values():
             item.refresh_theme()
             item.set_data(self._snapshots.get(item.entry_id))
@@ -790,17 +978,36 @@ class LightRingWidget(QWidget):
             self.show_details(self._hovered)
         self.update()
 
-    def paintEvent(self, event):
-        theme = current_theme()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        border = QColor(theme.border)
-        border.setAlpha(130)
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_outline()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        # 拖动和吸附动画中只在切换贴边状态时重建轮廓。
+        if self._outline_side != self._edge_side():
+            self._sync_outline()
+
+    def _set_acrylic(self, enabled):
+        if not enabled:
+            return False
+        if self._backdrop is None:
+            self._backdrop = CompactBackdrop(self)
+        return self._backdrop.show_behind(self, self._backdrop_rect())
+
+    def _backdrop_rect(self):
+        if self._outline_side:
+            left, right = (1, 3) if self._outline_side == "left" else (3, 1)
+            return self.rect().adjusted(left, 15, -right, -15)
+        return self.rect().adjusted(4, 4, -4, -4)
+
+    def _sync_outline(self):
         side = self._edge_side()
+        self._outline_side = side
+        path = QPainterPath()
         if side:
             # 上下凹弧与屏幕边缘相接；离开边缘后不保留伸出的肩部。
             width, height, shoulder, radius, inset = self.width(), self.height(), 14, 20, 2
-            path = QPainterPath()
             path.moveTo(width, 0)
             path.quadTo(width, shoulder, width - shoulder, shoulder)
             path.lineTo(radius + inset, shoulder)
@@ -812,19 +1019,25 @@ class LightRingWidget(QWidget):
             path.quadTo(width, height - shoulder, width, height)
             path.closeSubpath()
             if side == "left":
-                painter.translate(width, 0)
-                painter.scale(-1, 1)
+                path = QTransform().translate(width, 0).scale(-1, 1).map(path)
         else:
-            path = QPainterPath()
             path.addRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 20, 20)
-        # 小范围软边增加明暗桌面上的辨识度，不依赖系统原生阴影或持续动画。
-        shadow = QColor(theme.shadow)
-        for width, alpha in ((5, 16), (3, 28)):
-            shadow.setAlpha(alpha)
-            painter.strokePath(path, QPen(shadow, width))
-        # 干净的半透明底色，不加颗粒。
-        painter.fillPath(path, QColor(theme.rail_fill))
-        painter.strokePath(path, QPen(border, 1))
+        self._outline = path
+        if self._backdrop is not None:
+            self._backdrop.place(self, self._backdrop_rect())
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        theme = current_theme()
+        paint_compact_glass(
+            painter, self._outline, theme, blur=self._blur,
+            basic_transparency=self.property("basicPanelTransparency"),
+        )
+        if self._drag_glow.currentValue():
+            rim = QColor(theme.accent_text)
+            rim.setAlpha(round(self._drag_glow.currentValue() * 175))
+            painter.strokePath(self._outline, QPen(rim, 1.5))
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)

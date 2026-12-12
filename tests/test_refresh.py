@@ -649,7 +649,8 @@ class RefreshTests(unittest.TestCase):
 
         load_config.assert_called_once_with()
         self.assertEqual(widget._auth_expired_providers, set())
-        self.assertEqual(widget._auth_notified_providers, set())
+        # 未确认恢复前，保存无关设置不应导致重复打扰。
+        self.assertEqual(widget._auth_notified_providers, {"deepseek", "mimo"})
         widget.refresh.assert_called_once_with()
 
     def test_mimo_auth_expired_starts_silent_renewal(self):
@@ -742,10 +743,24 @@ class RefreshTests(unittest.TestCase):
                 widget.tray.showMessage.assert_not_called()
                 self.assertIsNone(widget._mimo_renewal_task)
 
+    def test_mimo_silent_renewal_does_not_switch_accounts(self):
+        for cookie in ("userId=other", "session=unidentified"):
+            widget = widget_stub()
+            widget._refresh_mimo_after_renewal = Mock()
+            with (
+                patch("ui.qt_widget.config_manager.all_config", return_value={"MIMO_COOKIE": "userId=original"}),
+                patch("ui.qt_widget.config_manager.save_config") as save,
+            ):
+                widget._start_mimo_cookie_renewal()
+                widget._finish_mimo_cookie_renewal(cookie, "")
+                save.assert_not_called()
+                widget._refresh_mimo_after_renewal.assert_not_called()
+
     @patch("ui.qt_widget.config_manager.save_config", side_effect=OSError("failed"))
-    def test_failed_mimo_renewal_save_keeps_manual_recovery_available(self, _save_config):
+    def test_failed_mimo_renewal_save_allows_retry_without_sign_in_prompt(self, _save_config):
         widget = widget_stub()
         widget._mimo_renewal_task = Mock()
+        widget._mimo_renewal_attempted = True
 
         with patch("ui.qt_widget.MiMoProvider.is_direct_cookie_usable", return_value=True):
             widget._finish_mimo_cookie_renewal(
@@ -753,14 +768,13 @@ class RefreshTests(unittest.TestCase):
                 "",
             )
 
-        self.assertEqual(widget._auth_expired_provider_id, "mimo")
-        self.assertIn("mimo", widget._auth_expired_providers)
-        self.assertIn("mimo", widget._auth_notified_providers)
-        self.assertEqual(widget.tray.showMessage.call_count, 1)
+        self.assertFalse(widget._mimo_renewal_attempted)
+        self.assertNotIn("mimo", widget._auth_notified_providers)
+        widget.tray.showMessage.assert_not_called()
 
     @patch("ui.qt_widget.MiMoProvider.recover_verified_cookie_via_chrome")
-    def test_mimo_renewal_falls_back_to_visible_browser(self, recover_cookie):
-        recover_cookie.side_effect = [RuntimeError("MIMO_COOKIE_EMPTY"), "fresh-cookie"]
+    def test_mimo_renewal_never_opens_a_visible_browser(self, recover_cookie):
+        recover_cookie.side_effect = RuntimeError("MIMO_COOKIE_EMPTY")
         task = MiMoRenewalTask()
         finished = Mock()
         task.signals.finished.connect(finished)
@@ -771,10 +785,9 @@ class RefreshTests(unittest.TestCase):
         ):
             task.run()
 
-        self.assertEqual(recover_cookie.call_count, 2)
+        recover_cookie.assert_called_once()
         self.assertTrue(recover_cookie.call_args_list[0].kwargs["headless"])
-        self.assertFalse(recover_cookie.call_args_list[1].kwargs["headless"])
-        finished.assert_called_once_with("fresh-cookie", "")
+        finished.assert_called_once_with("", "MIMO_COOKIE_EMPTY")
 
     @patch("ui.qt_widget.MiMoProvider.recover_verified_cookie_via_chrome")
     def test_mimo_renewal_does_not_open_visible_browser_after_provider_switch(
@@ -807,7 +820,15 @@ class RefreshTests(unittest.TestCase):
         save_config.assert_not_called()
         widget._refresh_mimo_after_renewal.assert_called_once_with()
         self.assertNotIn("mimo", widget._auth_expired_providers)
-        self.assertIsNone(widget._auth_expired_provider_id)
+        self.assertEqual(widget._auth_expired_provider_id, "deepseek")
+        widget.tray.showMessage.assert_not_called()
+
+    def test_mimo_network_error_while_verifying_is_not_a_sign_in_prompt(self):
+        widget = widget_stub()
+        widget._mimo_renewal_attempted = True
+        widget._finish_mimo_cookie_renewal("", "NETWORK_TIMEOUT")
+        self.assertFalse(widget._mimo_renewal_attempted)
+        widget.tray.showMessage.assert_not_called()
 
     def test_status_summary_distinguishes_configuration_and_request_errors(self):
         cases = (
@@ -1047,6 +1068,11 @@ class RefreshBackoffTests(unittest.TestCase):
     def test_same_account_relogin_can_recover_via_infrequent_auth_recheck(self):
         self.assertTrue(self.start())
         self.complete("AUTH_EXPIRED")
+        self.widget.tray.showMessage.assert_not_called()
+        self.now += 30
+        self.assertTrue(self.start())
+        self.complete("AUTH_EXPIRED")
+        self.widget.tray.showMessage.assert_called_once()
         self.now += 899
         self.assertFalse(self.start())
         self.now += 1
@@ -1054,6 +1080,40 @@ class RefreshBackoffTests(unittest.TestCase):
         self.complete()
         self.now += 5
         self.assertTrue(self.start())
+
+    def test_short_lived_rejection_waits_for_a_second_refresh_without_opening_login(self):
+        self.assertTrue(self.start())
+        self.complete("AUTH_EXPIRED")
+        self.assertEqual(self.widget._data.refresh_error_codes, ("AUTH_PENDING",))
+        self.now += 29
+        self.assertFalse(self.start())
+        self.now += 1
+        self.assertTrue(self.start())
+        self.complete()
+        self.assertFalse(self.widget._auth_expired_providers)
+        self.widget.tray.showMessage.assert_not_called()
+        self.widget.open_settings.assert_not_called()
+
+    def test_hidden_auth_errors_confirm_only_within_the_same_account_and_notification_is_passive(self):
+        for account in ("A", "B"):
+            self.config["TEST_ACCOUNT"] = account
+            self.assertTrue(self.start())
+            self.complete("AUTH_EXPIRED", silent=True)
+            self.widget.tray.showMessage.assert_not_called()
+        self.now += 31
+        self.assertTrue(self.start())
+        self.complete("AUTH_EXPIRED", silent=True)
+        self.widget.tray.showMessage.assert_called_once()
+        self.widget.handle_auth_expired_notification_click()
+        self.widget.open_settings.assert_called_once_with(provider_id="deepseek")
+
+    def test_permissions_and_transient_failures_do_not_count_as_login_rejections(self):
+        for error in ("PERMISSION_DENIED", "FORBIDDEN", "NETWORK_TIMEOUT", "RATE_LIMITED"):
+            self.assertTrue(self.start(reason="manual"))
+            self.complete(error)
+            self.assertTrue(self.start(reason="manual"))
+            self.complete("AUTH_EXPIRED")
+        self.widget.tray.showMessage.assert_not_called()
 
     def test_failed_auth_recheck_keeps_notifications_deduplicated_and_waits_again(self):
         self.assertTrue(self.start())
@@ -1064,6 +1124,36 @@ class RefreshBackoffTests(unittest.TestCase):
         self.now += 5
         self.assertFalse(self.start())
         self.widget.tray.showMessage.assert_called_once()
+
+    def test_replaced_organization_is_not_silenced_by_old_organization_notice(self):
+        for key in ("first", "second"):
+            expired = TokenData(account_key=key, status="error",
+                                errors=[FetchError("AUTH_EXPIRED", "额度", "登录失效")])
+            self.widget._provider_results.pop("openai", None)
+            pending = self.widget._confirm_auth_failure("openai", expired)
+            self.assertIn("AUTH_PENDING", pending.refresh_error_codes)
+            self.widget._provider_results["openai"] = pending
+            confirmed = self.widget._confirm_auth_failure("openai", expired)
+            for _ in range(2):
+                self.widget._notify_auth_expired(confirmed, "openai", is_current=True)
+        self.assertEqual(self.widget.tray.showMessage.call_count, 2)
+
+    def test_invalid_login_is_not_reported_again_after_restart_until_recovery(self):
+        from config import runtime
+
+        runtime.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        result = TokenData(account_key="synthetic-account-scope", status="error",
+                           errors=[FetchError("AUTH_EXPIRED", "额度", "登录失效")])
+        self.widget._notify_auth_expired(result, "codex", is_current=True)
+        self.widget.tray.showMessage.assert_called_once()
+        record = (runtime.CONFIG_DIR / "auth-notices.json").read_text(encoding="utf-8")
+        self.assertNotIn(result.account_key, record)
+        restarted = widget_stub()
+        restarted._notify_auth_expired(result, "codex", is_current=True)
+        restarted.tray.showMessage.assert_not_called()
+        restarted._notify_auth_expired(TokenData(status="ok"), "codex", is_current=True)
+        restarted._notify_auth_expired(result, "codex", is_current=True)
+        restarted.tray.showMessage.assert_called_once()
 
     def test_removal_discards_running_result_and_pending_retry(self):
         self.assertTrue(self.start())

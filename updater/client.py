@@ -465,7 +465,7 @@ class GitHubReleaseClient:
         message = (
             f"发现同版本更新 v{release.version}" if is_hotfix else
             f"发现新版本 v{release.version}" if update_available else
-            f"当前已是最新版本 v{current_version}"
+            f"当前已是最新版本 v{normalize_version(current_version)}"
         )
         self._save_check_state(
             channel, release, now, message,
@@ -924,6 +924,8 @@ class GitHubReleaseClient:
                 "latest_checksum_asset_name": release.checksum_asset.name,
                 "latest_checksum_asset_url": release.checksum_asset.download_url,
                 "latest_checksum_asset_size": release.checksum_asset.size,
+                "latest_checksum_asset_sha256": release.checksum_asset.sha256,
+                "latest_checksum_asset_updated_at": release.checksum_asset.updated_at,
             }
         )
 
@@ -1032,6 +1034,9 @@ def _release_from_state(state: dict[str, object]) -> ReleaseInfo | None:
             name=str(state["latest_checksum_asset_name"]),
             download_url=str(state["latest_checksum_asset_url"]),
             size=int(str(state.get("latest_checksum_asset_size", 0))),
+            # 旧缓存只有校验文件名、地址和大小，缺失的元数据仍保持未知。
+            sha256=_sha256_value(state.get("latest_checksum_asset_sha256")),
+            updated_at=str(state.get("latest_checksum_asset_updated_at") or ""),
         )
     except KeyError:
         return None

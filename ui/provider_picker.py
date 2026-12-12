@@ -4,7 +4,19 @@ from __future__ import annotations
 
 from math import cos, pi, sin
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QGuiApplication,
@@ -26,6 +38,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QPushButton,
     QScrollArea,
     QStyle,
     QStyledItemDelegate,
@@ -37,7 +50,7 @@ from PySide6.QtWidgets import (
 
 from api.providers import PROVIDERS, configured_provider_ids
 from config import runtime as config_manager
-from config.defaults import DEFAULT_CONFIG, SECRET_KEYS
+from config.defaults import DEFAULT_CONFIG, SECRET_KEYS, connection_id
 from ui.i18n import bind_text, language_controller, tr
 from ui.provider_branding import (
     provider_icon,
@@ -49,12 +62,15 @@ from ui.qt_theme import current_theme, theme_controller
 _DEFAULT_PINS = ("codex", "claude", "cursor")
 
 
-def pinned_provider_ids() -> list[str]:
-    values = config_manager.load_panel_layout_state().get("pinned_providers", _DEFAULT_PINS)
+def pinned_provider_ids(layout: dict | None = None) -> list[str]:
+    if layout is None:
+        layout = config_manager.load_panel_layout_state()
+    values = layout.get("pinned_providers", _DEFAULT_PINS)
     if not isinstance(values, (list, tuple)):
         values = _DEFAULT_PINS
     disabled = config_manager.get("DISABLED_PROVIDER_IDS", [])
-    return list(dict.fromkeys(value for value in values if isinstance(value, str) and value in PROVIDERS and value not in disabled))
+    ids = (connection_id(value) for value in values if isinstance(value, str))
+    return list(dict.fromkeys(pid for pid in ids if pid in PROVIDERS and pid not in disabled))
 
 
 class _ProviderCardDelegate(QStyledItemDelegate):
@@ -317,7 +333,7 @@ class ProviderPicker(QComboBox):
         captured = config_manager.all_config()
         prefix = provider_id.upper() + "_"
         credential_keys = {
-            prefix + name.upper() for name in PROVIDERS[provider_id].credential_fields
+            PROVIDERS[provider_id].credential_key(name) for name in PROVIDERS[provider_id].credential_fields
         } | {key for key in SECRET_KEYS if key.startswith(prefix)}
         # 清除凭据及登录路径，也覆盖旧版凭据字段；计价时段等平台偏好仍可供重新配置时使用。
         values = {key: DEFAULT_CONFIG.get(key, "") for key in credential_keys}
@@ -474,11 +490,13 @@ class ProviderPicker(QComboBox):
         screen = QGuiApplication.screenAt(below) or anchor.screen()
         available = screen.availableGeometry()
         width = min(560, available.width() - 16)
-        height = min(458, available.height() - 16)
-        self.popup.setFixedSize(width, height)
         columns = 3 if width >= 480 else 2
         self.grid.setGridSize(QSize((width - 48) // columns, 98))
         self._set_filter("configured" if self._configured else "all")
+        # 打开时按可见行数定高。搜索和切换筛选时保持锚点与高度，避免键入时弹窗跳动。
+        rows = max(1, (self.grid.count() + columns - 1) // columns)
+        height = min(458, 168 + rows * self.grid.gridSize().height(), available.height() - 16)
+        self.popup.setFixedSize(width, height)
         x = max(available.left() + 8, min(below.x(), available.right() - width - 7))
         y = below.y()
         if y + height > available.bottom() - 8:
@@ -567,13 +585,25 @@ class ProviderShortcuts(QWidget):
         self.setObjectName("providerShortcuts")
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(4)
+        self._layout.setSpacing(6)
         self._provider_ids: list[str] = []
         self._current = current_provider
         self._pins: list[str] = []
+        self._temporary_positions: dict[str, int] = {}
+        self._reorder_button: QPushButton | None = None
+        self._reorder_point: QPoint | None = None
+        self._drop_slot: int | None = None
+        self._scroll_step = 0
+        self._reorder_scroll = QTimer(self)
+        self._reorder_scroll.setInterval(35)
+        self._reorder_scroll.timeout.connect(self._scroll_for_reorder)
+        self._selection = QVariantAnimation(self)
+        self._selection.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._selection.setDuration(160)
+        self._selection.valueChanged.connect(lambda _: self.update())
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
-        self.buttons: dict[str, QToolButton] = {}
+        self.buttons: dict[str, QPushButton] = {}
         theme_controller().changed.connect(self._render)
         self.refresh()
 
@@ -581,34 +611,62 @@ class ProviderShortcuts(QWidget):
         selected = self.buttons.get(provider_id)
         if provider_id == self._current and (selected is None or selected.isChecked()):
             return
+        # 切换临时平台可能重建按钮，先记录位置，不持有旧控件或延迟更新账号数据。
+        old = self.buttons.get(self._current)
+        start = QRectF(old.geometry()) if old is not None else QRectF()
+        if self._selection.state() == QVariantAnimation.State.Running:
+            start = self._selection.currentValue()
+            self._selection.stop()
         self._current = provider_id
         self._render()
+        button = self.buttons.get(provider_id)
+        if self.isVisible() and button is not None and not start.isEmpty() and start != button.geometry():
+            self._selection.setStartValue(start)
+            self._selection.setEndValue(QRectF(button.geometry()))
+            self._selection.start()
 
     def refresh(self, *_args) -> None:
-        self._pins = pinned_provider_ids()
+        layout = config_manager.load_panel_layout_state()
+        self._pins = pinned_provider_ids(layout)
+        self._temporary_positions = self._load_positions(layout)
         self._render()
+
+    @staticmethod
+    def _load_positions(layout: dict) -> dict[str, int]:
+        positions = layout.get("provider_shortcut_positions")
+        if not isinstance(positions, dict):
+            return {}
+        return {pid: slot for pid, slot in positions.items() if pid in PROVIDERS and type(slot) is int and 0 <= slot <= 4}
+
+    def _visible_ids(self, pins: list[str], positions: dict[str, int]) -> list[str]:
+        provider_ids = pins[:5]
+        if self._current in PROVIDERS and self._current not in provider_ids and self._current not in config_manager.get("DISABLED_PROVIDER_IDS", []):
+            # 临时显示的当前平台也能排序，单独记位置以免拖动时改变收藏状态。
+            provider_ids = provider_ids[:4]
+            provider_ids.insert(positions.get(self._current, 0), self._current)
+        return provider_ids
 
     def _render(self, *_args) -> None:
         # 用量刷新只更新选中态；收藏变化时才重新读文件，主题变化只重新绘制图标。
-        provider_ids = self._pins[:5]
-        # 移除常驻下拉后，当前平台即使未收藏也必须有可见且高亮的入口。
-        if self._current in PROVIDERS and self._current not in provider_ids and self._current not in config_manager.get("DISABLED_PROVIDER_IDS", []):
-            provider_ids = [self._current, *provider_ids[:4]]
+        provider_ids = self._visible_ids(self._pins, self._temporary_positions)
         if self._provider_ids != provider_ids:
+            self._selection.stop()
+            self.finish_reorder()
             while self._layout.count():
                 item = self._layout.takeAt(0)
                 if item is not None and (widget := item.widget()) is not None:
-                    if isinstance(widget, QToolButton):
+                    if isinstance(widget, QPushButton):
                         self._group.removeButton(widget)
                     widget.hide()
                     widget.deleteLater()
             self.buttons.clear()
             self._provider_ids = provider_ids
             for provider_id in provider_ids:
-                button = QToolButton()
+                # 样窗使用 QPushButton 居中布置图标和文字，左右由同一组内边距控制。
+                button = QPushButton()
                 button.setObjectName("providerChip")
                 button.setCheckable(True)
-                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+                button.setAutoDefault(False)
                 self._group.addButton(button)
                 button.setFixedHeight(30)
                 button.setIconSize(QSize(16, 16))
@@ -626,6 +684,142 @@ class ProviderShortcuts(QWidget):
         self._layout.activate()
         self.resize(self.sizeHint())
         self.adjustSize()
+
+    def _reorder_view(self):
+        viewport = self.parentWidget()
+        scroll = viewport.parentWidget() if viewport is not None else None
+        return scroll if isinstance(scroll, ProviderChipScroll) else None
+
+    def start_reorder(self, button: QPushButton, point: QPoint) -> bool:
+        scroll = self._reorder_view()
+        if len(self._provider_ids) < 2 or scroll is None:
+            return False
+        viewport = scroll.viewport()
+        if not viewport.rect().contains(viewport.mapFromGlobal(point)):
+            return False
+        self._reorder_button = button
+        self._selection.stop()
+        button.setDown(False)
+        button.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self.move_reorder(point)
+        return True
+
+    @property
+    def is_reordering(self) -> bool:
+        return self._reorder_button is not None
+
+    def move_reorder(self, point: QPoint) -> None:
+        if self._reorder_button is None:
+            return
+        self._reorder_point = point
+        self._drop_slot = None
+        self._scroll_step = 0
+        scroll = self._reorder_view()
+        if scroll is not None:
+            viewport = scroll.viewport()
+            cursor = viewport.mapFromGlobal(point)
+            if viewport.rect().contains(cursor):
+                x = self.mapFromGlobal(point).x()
+                centers = (button.geometry().center().x() for button in self.buttons.values())
+                moving_right = x > self._reorder_button.geometry().center().x()
+                slot = sum(center < x or (moving_right and center == x) for center in centers)
+                origin = self._layout.indexOf(self._reorder_button)
+                if slot not in (origin, origin + 1):
+                    self._drop_slot = slot
+                bar = scroll.horizontalScrollBar()
+                # 需要把标签拖到溢出区时，在视口边缘继续滚动而不依赖鼠标再次移动。
+                if cursor.x() < 18 and bar.value() > bar.minimum():
+                    self._scroll_step = -8
+                elif cursor.x() >= viewport.width() - 18 and bar.value() < bar.maximum():
+                    self._scroll_step = 8
+        if self._scroll_step and not self._reorder_scroll.isActive():
+            self._reorder_scroll.start()
+        elif not self._scroll_step:
+            self._reorder_scroll.stop()
+        self.update()
+
+    def _scroll_for_reorder(self) -> None:
+        scroll = self._reorder_view()
+        if scroll is None or self._reorder_point is None:
+            self._reorder_scroll.stop()
+            return
+        bar = scroll.horizontalScrollBar()
+        bar.setValue(bar.value() + self._scroll_step)
+        self.move_reorder(self._reorder_point)
+
+    def finish_reorder(self, point: QPoint | None = None) -> None:
+        button = self._reorder_button
+        if button is None:
+            return
+        if point is not None:
+            self.move_reorder(point)
+        slot = self._drop_slot if point is not None else None
+        self._reorder_button = self._reorder_point = None
+        self._drop_slot = None
+        self._reorder_scroll.stop()
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update()
+        if slot is None:
+            return
+        origin = self._layout.indexOf(button)
+        if origin < 0:
+            return
+        ordered = self._provider_ids.copy()
+        ordered.insert(slot - int(slot > origin), ordered.pop(origin))
+
+        layout = config_manager.load_panel_layout_state()
+        pins = pinned_provider_ids(layout)
+        positions = self._load_positions(layout)
+        if self._visible_ids(pins, positions) != self._provider_ids:
+            # 拖动期间收藏或启用状态发生变化，按最新状态重建，避免覆盖并行修改。
+            self.refresh()
+            return
+        visible_pins = set(pins[:5]).intersection(ordered)
+        reordered_pins = iter(pid for pid in ordered if pid in visible_pins)
+        layout["pinned_providers"] = [next(reordered_pins) if pid in visible_pins else pid for pid in pins]
+        if self._current in ordered and self._current not in visible_pins:
+            positions[self._current] = ordered.index(self._current)
+            layout["provider_shortcut_positions"] = positions
+        config_manager.save_panel_layout_state(layout)
+        positions_before = {pid: item.pos() for pid, item in self.buttons.items()}
+        self.refresh()
+        # 排序已保存后再移动新按钮，动画跟随按钮销毁，不影响下一次重新排序。
+        for pid, item in self.buttons.items():
+            origin_pos = positions_before.get(pid)
+            if origin_pos is None or origin_pos == item.pos():
+                continue
+            move = QPropertyAnimation(item, b"pos", item)
+            move.setStartValue(origin_pos)
+            move.setEndValue(item.pos())
+            move.setEasingCurve(QEasingCurve.Type.OutCubic)
+            move.setDuration(160)
+            move.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._selection.state() == QVariantAnimation.State.Running:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            fill = QColor(current_theme().accent)
+            fill.setAlpha(round(58 * (1 - self._selection.currentTime() / self._selection.duration())))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(fill)
+            painter.drawRoundedRect(self._selection.currentValue(), 15, 15)
+            painter.end()
+        slot = self._drop_slot
+        if slot is None:
+            return
+        if slot == 0:
+            x = 0
+        elif slot == len(self._provider_ids):
+            x = self.width() - 2
+        else:
+            left = self.buttons[self._provider_ids[slot - 1]].geometry()
+            right = self.buttons[self._provider_ids[slot]].geometry()
+            x = (left.right() + right.left()) // 2
+        painter = QPainter(self)
+        painter.fillRect(x, 4, 2, self.height() - 8, QColor(current_theme().accent))
+        painter.end()
 
 
 class ProviderChipScroll(QScrollArea):
@@ -663,7 +857,16 @@ class ProviderChipScroll(QScrollArea):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        # 首次展开时主面板先选平台，随后滚动区才得到真实宽度；此时才能定位末端的当前项。
+        self.ensure_current_visible()
         self._update_fade()
+
+    def ensure_current_visible(self) -> None:
+        shortcuts = self.widget()
+        if isinstance(shortcuts, ProviderShortcuts) and not shortcuts.is_reordering:
+            current = shortcuts.buttons.get(shortcuts._current)
+            if current is not None:
+                self.ensureWidgetVisible(current, 24, 0)
 
     def wheelEvent(self, event) -> None:
         delta = event.angleDelta().y() or event.angleDelta().x()

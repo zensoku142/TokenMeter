@@ -76,7 +76,9 @@ def test_numeric_and_overage_quota_stay_consistent_across_surfaces(app, used, re
     assert ball._quota_remaining == remaining
     panel = MainPanel()
     panel.update_data(data)
-    assert panel.today_card.value.text() == f"剩余 {remaining}%"
+    assert panel.today_card.value.text() == f"{remaining}%"
+    assert panel.quota_remaining_label.text() == "剩余"
+    assert panel.quota_used_label.text() == f"已用 {float(used):.0f}%"
     assert usage_message(data, False, "codex")["primary"] == f"剩余 {remaining}%"
 
 

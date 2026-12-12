@@ -76,12 +76,12 @@ def usage_message(
     elif provider_cls and provider_cls.supports_subscription_quota:
         # 不限量是明确的文本额度，不能伪造 100% 或退回余额视图。
         # 新指标通过语义识别无限额度，同时保留旧缓存中两种供应商文案的兼容。
-        unlimited = next((metric for metric in data.quota_metrics
-                          if metric.value_kind == "unlimited" or metric.value in {"不限量", "不限额"}), None)
-        if unlimited is not None:
-            label = f"{provider_name} · {unlimited.title}"
-            primary = "--" if loading else unlimited.value
-            secondary = unlimited.detail
+        metric = next((item for item in data.quota_metrics
+                       if item.value_kind in {"unlimited", "remaining_amount"} or item.value in {"不限量", "不限额"}), None)
+        if metric is not None:
+            label = f"{provider_name} · {metric.title}"
+            primary = "--" if loading else metric.value
+            secondary = metric.detail
         else:
             label, primary, secondary = provider_name, "--", "额度暂不可用"
     else:

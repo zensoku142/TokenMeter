@@ -131,9 +131,18 @@ def _headers(config: Mapping[str, Any] | None = None) -> dict[str, str]:
     }
 
 
-def _error_code(status_code: int) -> str:
-    if status_code in (401, 403):
+def _business_error_code(code: object) -> str:
+    # 外层 code 和内层 biz_code 共用同一套语义；拒绝访问不等于登录已过期。
+    if str(code) in {"401", "40003"}:
         return "AUTH_EXPIRED"
+    return "PERMISSION_DENIED" if str(code) == "403" else "UNKNOWN_ERROR"
+
+
+def _error_code(status_code: int) -> str:
+    if status_code == 401:
+        return "AUTH_EXPIRED"
+    if status_code == 403:
+        return "PERMISSION_DENIED"
     if status_code == 429:
         return "RATE_LIMITED"
     if status_code >= 500:
@@ -174,6 +183,7 @@ def _get(
         code = "PLATFORM_BLOCKED" if blocked_by_platform else _error_code(response.status_code)
         messages = {
             "AUTH_EXPIRED": "凭证已失效，请重新填写 Token/Cookie",
+            "PERMISSION_DENIED": "DeepSeek 拒绝访问，请检查账户权限",
             "RATE_LIMITED": "请求过于频繁，请稍后重试",
             "PLATFORM_BLOCKED": "平台风控拒绝请求，请稍后重试或更新兼容配置",
             "SERVER_ERROR": "DeepSeek 服务暂时异常",
@@ -194,11 +204,7 @@ def _get(
         outer_code = payload.get("code", 0)
         if outer_code not in (0, "0", None):
             message = payload.get("msg") or payload.get("message")
-            error_code = (
-                "AUTH_EXPIRED"
-                if str(outer_code) in {"401", "403", "40003"}
-                else "UNKNOWN_ERROR"
-            )
+            error_code = _business_error_code(outer_code)
             raise APIError(
                 error_code,
                 endpoint,
@@ -212,9 +218,7 @@ def _get(
         biz_code = data.get("biz_code", 0)
         if biz_code not in (0, "0", None):
             message = data.get("biz_msg") or payload.get("msg") or payload.get("message")
-            error_code = (
-                "AUTH_EXPIRED" if str(biz_code) in {"401", "403", "40003"} else "UNKNOWN_ERROR"
-            )
+            error_code = _business_error_code(biz_code)
             raise APIError(
                 error_code,
                 endpoint,

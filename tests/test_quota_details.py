@@ -15,6 +15,7 @@ from shiboken6 import isValid
 
 from api.providers import PROVIDERS
 from api.providers.base import FetchError, QuotaMetric, QuotaWindow
+from config import runtime as config_manager
 from data.store import PerProviderData, TokenData
 from ui.i18n import configure_language, current_language, tr
 from ui.qt_theme import configure_theme, current_theme
@@ -91,10 +92,44 @@ def test_invalid_percentages_remain_unknown_without_fabricated_progress(dialog, 
 
 def test_overage_retains_numeric_value_while_bar_remains_bounded(dialog):
     dialog.set_data(snapshot(quota_windows=[QuotaWindow("overage", "Overage", 125.5)]))
-    assert "125.5%" in row_text(dialog.rows[0])
-    assert dialog.progress_bars[0].value() == 1000
+    assert "剩余 0%" in row_text(dialog.rows[0])
+    assert "已用 125.5%" in row_text(dialog.rows[0])
+    assert dialog.progress_bars[0].value() == 0
+    assert dialog.progress_bars[0].property("tone") == "empty"
     assert dialog.progress_bars[0].accessibleName() == "Overage"
     assert "125.5%" in dialog.progress_bars[0].accessibleDescription()
+
+
+def test_threshold_and_stale_tone_update_without_rebuilding_unchanged_rows(dialog, monkeypatch):
+    data = snapshot(quota_windows=[QuotaWindow("week", "每周额度", 82.5)])
+    monkeypatch.setitem(config_manager._config, "QUOTA_ALERT_THRESHOLD", 20)
+    dialog.set_data(data)
+    bar = dialog.progress_bars[0]
+    assert bar.value() == 175
+    assert bar.property("tone") == "low"
+    assert "剩余 17.5%" in row_text(dialog.rows[0])
+    dialog.set_data(replace(data, quota_source="cache"))
+    assert bar.property("tone") == "stale"
+    monkeypatch.setitem(config_manager._config, "QUOTA_ALERT_THRESHOLD", 15)
+    dialog.set_data(data)
+    assert bar.property("tone") == "normal"
+    assert dialog.progress_bars[0] is bar
+
+
+def test_forecast_only_uses_valid_samples_from_the_current_cycle(dialog):
+    data = snapshot(quota_windows=[
+        QuotaWindow("5h", "5 小时额度", 95, resets_at=datetime.now() - timedelta(minutes=2)),
+        QuotaWindow("week", "每周额度", 75, resets_at=datetime.now() + timedelta(days=1)),
+        QuotaWindow("model", "模型额度", 80),
+    ], last_success_at=datetime.now(), quota_forecast_enabled=True,
+        quota_forecasts={"5h": 600, "week": 1800, "model": float("inf")})
+    dialog.set_data(data)
+    assert dialog.progress_bars[0].property("tone") == "stale"
+    assert "按近期速度" not in row_text(dialog.rows[0])
+    assert "30 分钟" in row_text(dialog.rows[1])
+    assert "有效样本不足" in row_text(dialog.rows[2])
+    dialog.set_data(replace(data, quota_source="cache"))
+    assert all("按近期速度" not in row_text(row) for row in dialog.rows)
 
 
 def test_cached_and_partial_sources_are_distinguished(dialog):
@@ -139,7 +174,8 @@ def test_language_change_reformats_live_values_and_every_bound_label(dialog, lan
     assert tr("平台未提供重置时间") in row_text(dialog.rows[0])
     assert tr("以平台实际策略为准") in row_text(dialog.rows[0])
     assert tr("缓存数据") in row_text(dialog.rows[-1])
-    assert dialog.progress_bars[0].accessibleDescription() == tr("已用 25%")
+    assert tr("剩余 {remaining}%", remaining="75") in dialog.progress_bars[0].accessibleDescription()
+    assert tr("已用 25%") in dialog.progress_bars[0].accessibleDescription()
     if language == "en":
         assert "12.3K" in row_text(dialog.rows[1])
         assert "2 days" in row_text(dialog.rows[2])
@@ -344,4 +380,4 @@ def test_boolean_percentage_does_not_reuse_equal_numeric_quota_rows(dialog, befo
         assert "--" in row_text(dialog.rows[0])
     else:
         assert len(dialog.progress_bars) == 1
-        assert dialog.progress_bars[0].value() == after * 10
+        assert dialog.progress_bars[0].value() == (100 - after) * 10

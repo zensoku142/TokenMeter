@@ -587,6 +587,17 @@ def save_ui_appearance(
     return _save_ui_appearance_values(values)
 
 
+def save_ui_basic_transparency(theme_name: str, value: int) -> int:
+    normalized = str(theme_name).strip().lower()
+    if normalized not in {"light", "dark"}:
+        raise ValueError("Resolved theme must be light or dark")
+    key = f"UI_{normalized.upper()}_BASIC_TRANSPARENCY"
+    transparency = validate_value(key, value)
+    # 普通透明与原生磨砂使用独立刻度，换环境时保留用户另一套外观选择。
+    _save_ui_appearance_values({key: transparency})
+    return transparency
+
+
 def save_ui_custom_colors(colors: list[str]) -> list[str]:
     """Persist the color dialog palette independently of the selected accent."""
     normalized = validate_value("UI_CUSTOM_COLORS", colors)

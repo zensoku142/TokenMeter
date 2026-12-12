@@ -126,7 +126,7 @@ class DeepSeekProvider(Provider):
             "label": "API Key（可选）",
             "secret": True,
             "optional": True,
-            "hint": "sk-xxxx，仅用于官方余额接口",
+            "hint": "只查余额时仅填 API Key，无需网页登录；查看用量明细需平台登录。",
         },
         "AUTH": {
             "label": "Bearer Token",
@@ -155,6 +155,13 @@ class DeepSeekProvider(Provider):
         # 每个 Provider 独占 Cookie 和连接池，设置测试不能污染后台刷新会话。
         self._platform_session = platform_api.build_session()
         self._official_session = official_api.build_session()
+        # 官方 Key 可独立查询余额，没有网页授权时不要尝试分时或历史同步。
+        if self._balance_only():
+            self.supports_daily_usage = False
+            self.supports_estimated_minute_usage = False
+
+    def _balance_only(self) -> bool:
+        return bool(str(self.config_get("DEEPSEEK_API_KEY", "")).strip()) and not self._has_platform_credentials()
 
     def reset_refresh_cache(self) -> None:
         # 摘要仅在同一轮余额与摘要读取间复用；上一轮异常也不能污染下一轮。
@@ -319,6 +326,9 @@ class DeepSeekProvider(Provider):
                         return ProviderBalance("CNY", _decimal(info.get("total_balance"))), None
                 raise ValueError("官方余额接口未返回人民币余额")
             except Exception as exc:
+                if not self._has_platform_credentials():
+                    # 保留官方接口的超时、权限等具体结果，不能把它改报为缺少网页登录。
+                    return None, _fetch_error("账户余额", exc)
                 config_manager.logger().warning(
                     "DeepSeek official balance unavailable: code=%s",
                     getattr(exc, "code", type(exc).__name__),
@@ -348,6 +358,8 @@ class DeepSeekProvider(Provider):
             return None, _fetch_error("账户余额", exc)
 
     def fetch_summary(self) -> tuple[ProviderSummary | None, FetchError | None]:
+        if self._balance_only():
+            return None, None
         if not self._has_platform_credentials():
             return None, FetchError("NOT_CONFIGURED", "账户摘要", "未配置 DeepSeek 平台 Token/Cookie")
         try:
@@ -380,6 +392,8 @@ class DeepSeekProvider(Provider):
     def fetch_payloads(
         self, months: list[tuple[int, int]]
     ) -> tuple[list[dict[str, Any]], list[FetchError]]:
+        if self._balance_only():
+            return [], []
         if not self._has_platform_credentials():
             return [], [FetchError("NOT_CONFIGURED", "用量明细", "未配置 DeepSeek 平台 Token/Cookie")]
         payloads: list[dict[str, Any]] = []

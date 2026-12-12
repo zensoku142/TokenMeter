@@ -39,15 +39,16 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QColorDialog,
     QComboBox,
-    QDialog,
     QDateEdit,
+    QDialog,
     QFileDialog,
     QFormLayout,
-    QGridLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -55,6 +56,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QStyle,
@@ -70,7 +72,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from api.deepseek_pricing import normalize_offpeak_dates
-from api.providers import PROVIDERS, list_providers
+from api.providers import PROVIDERS, configured_provider_ids, list_providers
 from api.providers.base import FetchError
 from config import account_profiles as profile_store
 from config import runtime as config_manager
@@ -78,6 +80,7 @@ from core import pet_extension
 from core.autostart import AutostartError, sync_autostart
 from core.identity import APP_DISPLAY_NAME, GITHUB_REPOSITORY_URL
 from data.store import TokenData
+from ui.formatting import format_openai_balance
 from ui.i18n import (
     LANGUAGES,
     add_item,
@@ -88,15 +91,19 @@ from ui.i18n import (
     language_controller,
     tr,
 )
+from ui.panel_card import PanelCard
 from ui.provider_picker import ProviderPicker
 from ui.qt_backdrop import acrylic_supported
 from ui.qt_theme import DARK_THEME, LIGHT_THEME, current_theme, fluent_icon, theme_controller
 from ui.qt_update import AppUpdateController, PetExtensionWorker
+from ui.settings_home import SettingsHome
 from updater.client import (
-    DownloadCancelled, PetReleaseInfo, compare_versions, format_bytes,
+    DownloadCancelled,
+    PetReleaseInfo,
+    compare_versions,
+    format_bytes,
 )
 
-_CARD_PADDING = 18
 _PET_THUMBNAIL_DIR = Path(__file__).resolve().parents[1] / "assets" / "pet"
 
 
@@ -128,6 +135,54 @@ def _deepseek_2026_holiday_notice_url() -> str:
     return _DEEPSEEK_2026_HOLIDAY_NOTICE_URLS.get(
         current_language(), _DEEPSEEK_2026_HOLIDAY_NOTICE_EN_URL
     )
+
+
+def _theme_choice_icon(mode: str) -> QIcon:
+    pixmap = QPixmap(92, 48)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    for dark in (False, True):
+        if (mode == "dark" and not dark) or (mode == "light" and dark):
+            continue
+        painter.save()
+        if mode == "system":
+            painter.setClipRect(QRectF(23 if dark else 0, 0, 23, 24))
+        painter.setPen(QColor("#687382" if dark else "#9BA6B3"))
+        painter.setBrush(QColor("#242A34" if dark else "#E9EDF3"))
+        painter.drawRoundedRect(QRectF(0.5, 0.5, 45, 23), 3, 3)
+        painter.setBrush(QColor("#434C5A" if dark else "#FFFFFF"))
+        painter.drawRoundedRect(QRectF(5, 7, 24, 12), 1, 1)
+        painter.fillRect(QRectF(32, 7, 9, 12), QColor("#545F6E" if dark else "#CFD9E4"))
+        painter.restore()
+    painter.end()
+    return QIcon(pixmap)
+
+
+class _AccentPresetButton(QToolButton):
+    def __init__(self, color: str):
+        super().__init__()
+        self._color = QColor(color)
+        self.setFixedSize(26, 26)
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def paintEvent(self, event) -> None:
+        # 色点尺寸固定，避免被全局工具按钮的默认高度和内边距拉成方块。
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        dot = QRectF(0, 0, 18, 18)
+        dot.moveCenter(QRectF(self.rect()).center())
+        if self.isChecked() or self.hasFocus():
+            painter.setPen(QPen(QColor(current_theme().text), 1.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(dot.adjusted(-3, -3, 3, 3))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._color)
+        painter.drawEllipse(dot)
+        painter.end()
 
 
 class _SettingsSpinBox(QSpinBox):
@@ -223,29 +278,30 @@ class _SettingsDateEdit(QDateEdit):
 
 
 class _SettingsTabBar(QTabBar):
-    HEIGHT = 42
+    HEIGHT = 40
     INSET = 4
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setDrawBase(False)
         self.setExpanding(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(self.HEIGHT)
 
     def tabSizeHint(self, index: int) -> QSize:
         return QSize(self.fontMetrics().horizontalAdvance(self.tabText(index)) + 24, self.HEIGHT)
 
     def paintEvent(self, event) -> None:
-        # 参考 NutriTime 的完整轨道和内缩胶囊；统一绘制可避免原生页签残留直角底板。
+        # 统一绘制轨道和选中项，避免系统页签在玻璃上残留直角底板。
         tokens = current_theme()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         border = QColor(tokens.border)
         border.setAlpha(45)
         painter.setPen(QPen(border, 1))
-        painter.setBrush(QColor(tokens.surface))
+        painter.setBrush(QColor(tokens.glass_fill))
         track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        painter.drawRoundedRect(track, track.height() / 2, track.height() / 2)
+        painter.drawRoundedRect(track, 10, 10)
         # 页签放不下时两端会出现滚动按钮：滚到按钮下面的页签不绘制，避免文字和按钮叠在一起。
         visible_tabs = QRegion(self.rect())
         for button in self.findChildren(QToolButton):
@@ -255,25 +311,25 @@ class _SettingsTabBar(QTabBar):
         for index in range(self.count()):
             rect = QRectF(self.tabRect(index)).adjusted(self.INSET, self.INSET, -self.INSET, -self.INSET)
             selected = index == self.currentIndex()
+            font = self.font()
+            font.setBold(selected)
+            painter.setFont(font)
             if selected:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor(tokens.accent_soft))
-                painter.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+                painter.drawRoundedRect(rect, 7, 7)
                 if self.hasFocus():
                     painter.setBrush(Qt.BrushStyle.NoBrush)
-                    painter.setPen(QPen(QColor(tokens.accent), 1))
-                    painter.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
-            painter.setPen(QColor(tokens.accent_text if selected else tokens.subtext))
+                    painter.setPen(QPen(QColor(tokens.accent_text), 1))
+                    painter.drawRoundedRect(rect, 7, 7)
+            painter.setPen(QColor(tokens.accent_text if selected else tokens.text))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, tr(self.tabText(index)))
 
 
 class _SettingsCheckBox(QCheckBox):
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
-        if self.checkState() == Qt.CheckState.Unchecked:
-            return
-
-        # 原生 Windows 样式会在强调色底上绘制深色勾；覆盖选中指示器以保持清晰的白色标记。
+        # 系统未选框在深色玻璃上容易消失；沿用原生命中区域，只补绘指示器。
         option = QStyleOptionButton()
         self.initStyleOption(option)
         indicator = self.style().subElementRect(
@@ -282,10 +338,16 @@ class _SettingsCheckBox(QCheckBox):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setOpacity(1.0 if self.isEnabled() else 0.45)
+        tokens = current_theme()
+        if self.checkState() == Qt.CheckState.Unchecked:
+            painter.setPen(QPen(QColor(tokens.accent_text if self.hasFocus() else tokens.border_hover), 1))
+            painter.setBrush(QColor(tokens.surface))
+            painter.drawRoundedRect(QRectF(indicator).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
+            return
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(current_theme().accent))
+        painter.setBrush(QColor(tokens.accent))
         painter.drawRoundedRect(QRectF(indicator).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
-        pen = QPen(QColor("#FFFFFF"), 1.7)
+        pen = QPen(QColor(tokens.on_accent), 1.7)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
@@ -319,7 +381,8 @@ class _SettingsSwitch(QCheckBox):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if not self.isEnabled():
             painter.setOpacity(0.45)
-        painter.setPen(Qt.PenStyle.NoPen)
+        # 关闭态在灰色玻璃上容易与卡片融为一体，保留轨道轮廓以区分开关方向。
+        painter.setPen(Qt.PenStyle.NoPen if self.isChecked() else QPen(QColor(tokens.subtext), 1))
         painter.setBrush(QColor(tokens.accent if self.isChecked() else tokens.disabled))
         painter.drawRoundedRect(QRectF(2, 3, 46, 22), 11, 11)
         # on_accent 是文字对比色，浅色主色会变成黑色；开关圆钮保持白色才能维持一致外观。
@@ -449,11 +512,19 @@ class SettingsWindow(QDialog):
     theme_requested = Signal(str)
     appearance_preview_requested = Signal(str, str, int)
     appearance_requested = Signal(str, str, int)
+    fallback_transparency_preview_requested = Signal(str, int)
+    fallback_transparency_requested = Signal(str, int)
     save_state_changed = Signal(str, str)
     pet_update_started = Signal()
     pet_update_finished = Signal()
     profile_quota_observed = Signal(str, str, str, object)
     profile_list_changed = Signal()
+    navigation_changed = Signal(str)
+    _SECTION_PAGES = {
+        "desktop": ("悬浮与桌宠", ("悬浮与启动", "桌宠")),
+        "collection": ("采集与提醒", ("采集与统计", "提醒规则")),
+        "system": ("系统与数据", ("数据存储", "更新与关于")),
+    }
 
     def __init__(
         self,
@@ -462,8 +533,10 @@ class SettingsWindow(QDialog):
         update_controller: AppUpdateController | None = None,
         embedded: bool = False,
         profile_monitor=None,
+        request_api_balance: Callable[[], None] | None = None,
     ):
         super().__init__(parent)
+        self._embedded = embedded
         self.setObjectName("settingsPage")
         bind_text(self, f"{APP_DISPLAY_NAME} 设置", method='setWindowTitle')
         self.setModal(False)
@@ -472,10 +545,14 @@ class SettingsWindow(QDialog):
             self.setWindowFlags(Qt.WindowType.Widget)
             self.setStyleSheet("QDialog#settingsPage { background: transparent; }")
         else:
-            self.setMinimumWidth(560)
+            self.setMinimumWidth(440)
             self.setMaximumWidth(720)
+        self._base_settings_style = self.styleSheet()
+        self._basic_ink_theme = ""
         self.on_saved = on_saved
         self.profile_monitor = profile_monitor
+        self._request_api_balance = request_api_balance
+        self._checking_api_balance = False
         self.update_controller = update_controller
         self._pet_worker: PetExtensionWorker | None = None
         self._pet_release: PetReleaseInfo | None = None
@@ -491,6 +568,7 @@ class SettingsWindow(QDialog):
         self._credential_acquire_automatic = False
         self._external_navigation_pending = False
         self._rendered_provider_id = ""
+        self._viewing_connection = False
         self._provider_widgets: dict[str, Union[QLineEdit, QPlainTextEdit]] = {}
         self._provider_drafts: dict[str, dict[str, str]] = {}
         self._resolved_theme = theme_controller().resolved
@@ -506,10 +584,17 @@ class SettingsWindow(QDialog):
         self._appearance_save_timer.setSingleShot(True)
         self._appearance_save_timer.setInterval(200)
         self._appearance_save_timer.timeout.connect(self._commit_appearance)
+        self._basic_pending: tuple[str, int] | None = None
+        self._basic_save_timer = QTimer(self)
+        self._basic_save_timer.setSingleShot(True)
+        self._basic_save_timer.setInterval(200)
+        self._basic_save_timer.timeout.connect(self._commit_basic_transparency)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 14, 24, 18)
-        root.setSpacing(8)
+        # 内嵌时主面板已经留出外边距，避免两次缩进挤压窄窗口中的表单。
+        inset = 4 if embedded else 14
+        root.setContentsMargins(inset, 4 if embedded else 12, inset, inset)
+        root.setSpacing(10)
         self.save_feedback = bind_text(QLabel(self), "自动保存")
         self.save_feedback.setObjectName("settingsSaveStatus")
         self.save_feedback.setMaximumWidth(260)
@@ -518,12 +603,26 @@ class SettingsWindow(QDialog):
         if embedded:
             self.save_feedback.hide()
         else:
-            root.addWidget(self.save_feedback, 0, Qt.AlignmentFlag.AlignRight)
+            heading = QHBoxLayout()
+            self.navigation_back = bind_text(QPushButton(), "返回")
+            self.navigation_back.clicked.connect(self.navigate_back)
+            self.navigation_title = QLabel()
+            self.navigation_title.setStyleSheet("font-size: 16px; font-weight: 600")
+            heading.addWidget(self.navigation_back)
+            heading.addWidget(self.navigation_title, 1)
+            heading.addWidget(self.save_feedback)
+            root.addLayout(heading)
+        self.section_tabs = _SettingsTabBar(self)
+        self.section_tabs.setObjectName("settingsSectionTabs")
+        self._section_choices: tuple[str, ...] = ()
+        for _ in range(2):
+            self.section_tabs.addTab("")
+        root.addWidget(self.section_tabs)
+        self._settings_pages = {}
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("settingsTabs")
-        self.tabs.setTabBar(_SettingsTabBar(self.tabs))
         self.tabs.setDocumentMode(True)
-        self.tabs.tabBar().setExpanding(True)
+        self.tabs.tabBar().hide()
 
         # 每个分类独立滚动，长凭据和目录信息不会挤压主面板的导航。
         self.scroll_area = QScrollArea(self)
@@ -534,22 +633,26 @@ class SettingsWindow(QDialog):
         # QScrollArea.setWidget 默认开启背景填充，会遮住主面板的透明度预览。
         self.content.setAutoFillBackground(False)
         content_layout = QVBoxLayout(self.content)
-        content_layout.setContentsMargins(0, 20, 0, 8)
-        content_layout.setSpacing(14)
-        title = bind_text(QLabel(), "连接数据平台；凭据仅保存在本机，修改后自动保存。")
-        title.setProperty("tone", "muted")
-        title.setWordWrap(True)
+        content_layout.setContentsMargins(0, 0, 0, 8)
+        content_layout.setSpacing(8)
+        provider_card = PanelCard(spacing=6)
+        content_layout.addWidget(provider_card)
+        self.connection_hint = bind_text(QLabel(), "选择平台并按提示配置，再点“测试连接”。凭据仅在本机自动保存。")
+        self.connection_hint.setProperty("tone", "muted")
+        self.connection_hint.setWordWrap(True)
 
         # 与主面板共用品牌搜索入口，供应商增多时不再依赖长下拉。
         picker_row = QHBoxLayout()
         picker_row.setContentsMargins(0, 0, 0, 0)
         picker_row.setSpacing(8)
         picker_label = bind_text(QLabel(), "数据来源")
-        picker_label.setStyleSheet("font-size: 13px; font-weight: 500;")
+        picker_label.setObjectName("settingsField")
         self.provider_combo = _SettingsProviderPicker()
+        picker_label.setBuddy(self.provider_combo)
         for provider_id, provider_name in list_providers():
             add_item(self.provider_combo, provider_name, provider_id)
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+        self.provider_combo.activated.connect(self._on_provider_activated)
         self.provider_combo.configuration_changed.connect(self._on_provider_configuration_changed)
         picker_row.addWidget(picker_label)
         picker_row.addWidget(self.provider_combo, 1)
@@ -558,15 +661,13 @@ class SettingsWindow(QDialog):
         picker_row.addWidget(self.manage_profiles_button)
 
         # Credentials card — rebuild when the selected provider changes.
-        self.credentials_card = QFrame()
-        self.credentials_card.setObjectName("settingsCard")
-        self.credentials_layout = QVBoxLayout(self.credentials_card)
-        self.credentials_layout.setContentsMargins(_CARD_PADDING, 14, _CARD_PADDING, 14)
-        self.credentials_layout.setSpacing(10)
+        self.credentials_card = PanelCard()
+        self.credentials_layout = self.credentials_card.layout()
         self._provider_widgets: dict[str, QLineEdit] = {}
 
         connection_actions = QHBoxLayout()
         self.test_button = bind_text(QPushButton(), "测试连接")
+        self.test_button.setObjectName("settingsAction")
         self.test_button.clicked.connect(self._test_connection)
         connection_actions.addWidget(self.test_button)
         connection_actions.addStretch(1)
@@ -586,24 +687,23 @@ class SettingsWindow(QDialog):
         self.connection_feedback.setProperty("tone", "muted")
         self.connection_feedback.setStyleSheet("font-size: 12px;")
 
-        content_layout.addWidget(title)
-        content_layout.addLayout(picker_row)
+        provider_card.layout().addLayout(picker_row)
+        provider_card.layout().addWidget(self.connection_hint)
         content_layout.addWidget(self.credentials_card)
+        # 测试结果紧跟凭据，首次连接无需先滚过整段 DeepSeek 峰谷设置。
+        content_layout.addLayout(connection_actions)
+        content_layout.addWidget(self.connection_feedback)
 
-        self.deepseek_peak_pricing_card = QFrame()
-        self.deepseek_peak_pricing_card.setObjectName("settingsCard")
-        peak_layout = QVBoxLayout(self.deepseek_peak_pricing_card)
-        peak_layout.setContentsMargins(_CARD_PADDING, 14, _CARD_PADDING, 14)
-        peak_layout.setSpacing(9)
-        peak_title = bind_text(QLabel(), "峰谷计价提示")
-        peak_title.setStyleSheet("font-size: 14px; font-weight: 600;")
-        peak_layout.addWidget(peak_title)
+        self.deepseek_peak_pricing_card = self._appearance_card("峰谷计价提示")
+        peak_layout = self.deepseek_peak_pricing_card.layout()
         self.deepseek_peak_pricing_enabled = bind_text(_SettingsCheckBox(), "显示峰谷计价状态")
         self.deepseek_peak_pricing_enabled.toggled.connect(
             self._set_peak_pricing_inputs_enabled
         )
         peak_layout.addWidget(self.deepseek_peak_pricing_enabled)
-        peak_form = QFormLayout()
+        self.peak_options = QWidget()
+        peak_form = QFormLayout(self.peak_options)
+        peak_form.setContentsMargins(0, 0, 0, 0)
         peak_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         peak_form.setHorizontalSpacing(16)
         peak_form.setVerticalSpacing(8)
@@ -680,7 +780,7 @@ class SettingsWindow(QDialog):
         official_actions_layout.addWidget(self.deepseek_offpeak_official_button, 0, Qt.AlignmentFlag.AlignLeft)
         official_actions_layout.addWidget(self.deepseek_offpeak_source_button, 0, Qt.AlignmentFlag.AlignLeft)
         peak_form.addRow(bind_text(QLabel(), "官方日历"), official_actions)
-        peak_layout.addLayout(peak_form)
+        peak_layout.addWidget(self.peak_options)
         self.deepseek_peak_hint = bind_text(
             QLabel(),
             "按北京时间判断；默认周一至周五为高峰适用日，周末（含调休上班）和上方日期全天为空闲时段。日期可用英文逗号分隔，连续日期使用两个英文句点连接。",
@@ -689,10 +789,10 @@ class SettingsWindow(QDialog):
         self.deepseek_peak_hint.setProperty("tone", "muted")
         self.deepseek_peak_hint.setStyleSheet("font-size: 12px;")
         peak_layout.addWidget(self.deepseek_peak_hint)
-        content_layout.addLayout(connection_actions)
-        content_layout.addWidget(self.connection_feedback)
+        content_layout.addWidget(self.deepseek_peak_pricing_card)
         content_layout.addStretch(1)
         add_tab(self.tabs, self.scroll_area, "账户连接")
+        self._settings_pages["账户连接"] = self.scroll_area
 
         # 将同属账户管理的入口相邻排列，更新与关于保留在导航末尾。
         self.account_profiles_page = None
@@ -709,14 +809,8 @@ class SettingsWindow(QDialog):
             "自动发现并采集 CC Switch 账号；关闭后停止连接和自动启动，保留账号配置。", self.cc_switch_check,
         )
 
-        appearance_layout = self._add_settings_page("外观", "调整主题与面板外观，修改立即应用并保存。")
+        appearance_layout = self._add_settings_page("外观", "")
 
-        appearance_card = QFrame()
-        appearance_card.setObjectName("settingsSection")
-        appearance_form = QFormLayout(appearance_card)
-        appearance_form.setContentsMargins(_CARD_PADDING, 14, _CARD_PADDING, 14)
-        appearance_form.setHorizontalSpacing(16)
-        appearance_form.setVerticalSpacing(10)
         self.language_combo = _SettingsComboBox()
         for language, label in LANGUAGES:
             # 语言自称保持原文，误选语言后仍能找到熟悉的选项。
@@ -728,101 +822,133 @@ class SettingsWindow(QDialog):
             config_manager.get("UI_LANGUAGE", "system")
         )))
         bind_text(self.language_combo, "选择后立即生效并保存，不影响其他未提交的设置。", method="setToolTip")
-        appearance_form.addRow("Language / 语言", self.language_combo)
         self.language_combo.currentIndexChanged.connect(self._on_language_changed)
-        self.theme_combo = _SettingsComboBox()
-        add_item(self.theme_combo, "跟随系统", "system")
-        add_item(self.theme_combo, "浅色", "light")
-        add_item(self.theme_combo, "深色", "dark")
-        bind_text(self.theme_combo, "主题与调色盘会立即应用并保存", method='setToolTip')
-        appearance_form.addRow(bind_text(QLabel(), "外观主题"), self.theme_combo)
+        theme_card = self._appearance_card("主题")
+        appearance_layout.addWidget(theme_card)
+        # 沿用已有主题选择模型与保存/回滚信号，三枚可视按钮共用同一个当前值。
+        self.theme_combo = _SettingsComboBox(theme_card)
+        self.theme_combo.hide()
+        bind_text(self.theme_combo, "主题与调色盘会立即应用并保存", method="setToolTip")
+        choices = QHBoxLayout()
+        choices.setSpacing(6)
+        self._theme_choices = QButtonGroup(self)
+        for index, (mode, name) in enumerate((("system", "跟随系统"), ("light", "浅色"), ("dark", "深色"))):
+            add_item(self.theme_combo, name, mode)
+            choice = bind_text(QToolButton(), name)
+            choice.setObjectName("settingsThemeChoice")
+            choice.setIcon(_theme_choice_icon(mode))
+            choice.setIconSize(QSize(46, 24))
+            choice.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            choice.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            choice.setCheckable(True)
+            choice.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            choice.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._theme_choices.addButton(choice, index)
+            choices.addWidget(choice, 1)
+        self._theme_choices.idClicked.connect(self.theme_combo.setCurrentIndex)
+        theme_card.layout().addLayout(choices)
 
-        accent_row = QWidget()
-        accent_layout = QHBoxLayout(accent_row)
-        accent_layout.setContentsMargins(0, 0, 0, 0)
-        accent_layout.setSpacing(8)
-        self.accent_color_edit = QLineEdit()
-        bind_text(self.accent_color_edit, "#RRGGBB", method='setPlaceholderText')
-        self.accent_color_edit.setMaxLength(7)
-        bind_text(self.accent_color_edit, "输入完整的十六进制主题主色", method='setToolTip')
-        self.accent_color_button = QPushButton()
-        self.accent_color_button.setFixedWidth(42)
-        bind_text(self.accent_color_button, "打开颜色选择器", method='setToolTip')
-        bind_text(self.accent_color_button, "选择主题主色", method='setAccessibleName')
-        accent_layout.addWidget(self.accent_color_edit, 1)
-        accent_layout.addWidget(self.accent_color_button)
-        appearance_form.addRow(bind_text(QLabel(), "主题主色"), accent_row)
-
-        self.sync_accent_check = bind_text(_SettingsCheckBox(), "深浅模式使用相同主题色")
-        bind_text(
-            self.sync_accent_check,
-            "默认同步主色；取消勾选后可分别设置，面板透明度始终独立。",
-            method="setToolTip",
-        )
-        appearance_form.addRow(self.sync_accent_check)
-
-        opacity_row = QWidget()
-        opacity_layout = QHBoxLayout(opacity_row)
-        opacity_layout.setContentsMargins(0, 0, 0, 0)
-        opacity_layout.setSpacing(10)
+        material_card = self._appearance_card("窗口材质")
+        appearance_layout.addWidget(material_card)
+        self.glass_effect_check = _SettingsSwitch("使用系统磨砂")
+        self._glass_control = self._appearance_row("使用系统磨砂", self.glass_effect_check)
+        material_card.layout().addWidget(self._glass_control)
+        self._basic_description = bind_text(QLabel(), "系统磨砂不可用，可调节背景透出的程度。")
+        self._basic_description.setWordWrap(True)
+        self._basic_description.setProperty("tone", "muted")
+        self._basic_title = bind_text(QLabel(), "基础面板")
+        material_card.layout().addWidget(self._basic_title)
+        material_card.layout().addWidget(self._basic_description)
+        self._solid_hint = bind_text(QLabel(), "当前使用实色背景。")
+        self._solid_hint.setProperty("tone", "muted")
+        material_card.layout().addWidget(self._solid_hint)
         self.panel_opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self.panel_opacity_slider.setRange(70, 100)
-        self.panel_opacity_slider.setSingleStep(1)
-        self.panel_opacity_slider.setPageStep(5)
-        bind_text(self.panel_opacity_slider, "仅调整展开面板背景，不降低文字和控件清晰度", method='setToolTip')
-        self.panel_opacity_label = bind_text(QLabel(), "100%")
-        self.panel_opacity_label.setFixedWidth(38)
-        self.panel_opacity_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        opacity_layout.addWidget(self.panel_opacity_slider, 1)
-        opacity_layout.addWidget(self.panel_opacity_label)
-        appearance_form.addRow(bind_text(QLabel(), "面板透明度"), opacity_row)
+        self.basic_transparency_slider = QSlider(Qt.Orientation.Horizontal)
+        self.basic_transparency_slider.setRange(0, 25)
+        self.panel_opacity_label = QLabel()
+        self.basic_transparency_label = QLabel()
+        for source, slider, number in (("背景不透明度", self.panel_opacity_slider, self.panel_opacity_label),
+                                      ("背景透明度", self.basic_transparency_slider, self.basic_transparency_label)):
+            slider.setPageStep(5)
+            bind_text(slider, source, method="setAccessibleName")
+            bind_text(slider, "仅调整展开面板背景，不降低文字和控件清晰度", method="setToolTip")
+            number.setFixedWidth(37)
+            number.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            controls = QWidget()
+            control_layout = QHBoxLayout(controls)
+            control_layout.setContentsMargins(0, 0, 0, 0)
+            control_layout.addWidget(slider, 1)
+            control_layout.addWidget(number)
+            row = self._appearance_row(source, controls)
+            material_card.layout().addWidget(row)
+            if slider is self.panel_opacity_slider:
+                self._opacity_row = row
+            else:
+                self._basic_row = row
+        self._material_available = acrylic_supported()
+        self.glass_effect_check.toggled.connect(self._sync_material_controls)
+        self.basic_transparency_slider.valueChanged.connect(self._preview_basic_transparency)
+        self.basic_transparency_slider.sliderReleased.connect(self._commit_basic_transparency)
 
+        color_card = self._appearance_card("主题色")
+        appearance_layout.addWidget(color_card)
+        accent_layout = QHBoxLayout()
+        accent_layout.setSpacing(6)
+        self._preset_buttons = {}
+        for name, hex_color in (("蓝色", "#3478F6"), ("紫色", "#8B5CF6"), ("绿色", "#10B981"), ("橙色", "#F97316")):
+            swatch = _AccentPresetButton(hex_color)
+            swatch.setObjectName("settingsAccentPreset")
+            bind_text(swatch, name, method="setAccessibleName")
+            bind_text(swatch, name, method="setToolTip")
+            swatch.clicked.connect(lambda _checked=False, value=hex_color: self._pick_accent_preset(value))
+            self._preset_buttons[hex_color] = swatch
+            accent_layout.addWidget(swatch)
+        accent_layout.addStretch(1)
+        self.accent_color_edit = QLineEdit()
+        bind_text(self.accent_color_edit, "#RRGGBB", method="setPlaceholderText")
+        self.accent_color_edit.setMaxLength(7)
+        self.accent_color_edit.setMaximumWidth(98)
+        bind_text(self.accent_color_edit, "输入完整的十六进制主题主色", method="setToolTip")
+        self.accent_color_button = QPushButton()
+        self.accent_color_button.setFixedWidth(36)
+        bind_text(self.accent_color_button, "打开颜色选择器", method="setToolTip")
+        bind_text(self.accent_color_button, "选择主题主色", method="setAccessibleName")
+        accent_layout.addWidget(self.accent_color_edit)
+        accent_layout.addWidget(self.accent_color_button)
+        color_card.layout().addLayout(accent_layout)
+        self.sync_accent_check = bind_text(_SettingsCheckBox(), "深浅模式使用相同主题色")
+        bind_text(self.sync_accent_check, "默认同步主色；取消勾选后可分别设置，面板透明度始终独立。", method="setToolTip")
+        color_card.layout().addWidget(self.sync_accent_check)
         self.ball_size_hint = bind_text(QLabel(), "悬停在悬浮球上时，滚动鼠标滚轮即可调整大小。")
         self.ball_size_hint.setWordWrap(True)
         self.ball_size_hint.setProperty("tone", "muted")
-        self.ball_size_hint.setStyleSheet("font-size: 12px;")
-        appearance_form.addRow(bind_text(QLabel(), "悬浮球大小"), self.ball_size_hint)
-
         self.reset_appearance_button = bind_text(QPushButton(), "恢复当前主题默认配置")
-        bind_text(
-            self.reset_appearance_button,
-            "重置当前主题；开启主色同步时同时同步另一模式的主色。",
-            method='setToolTip',
-        )
-        appearance_form.addRow(bind_text(QLabel(), ""), self.reset_appearance_button)
-        appearance_layout.addWidget(appearance_card)
-        self.glass_effect_check = _SettingsSwitch("毛玻璃效果")
-        self._add_switch_row(
-            appearance_layout,
-            "毛玻璃效果",
-            "展开面板时模糊背后的窗口，仅 Windows 11 支持",
-            self.glass_effect_check,
-        )
-        if not acrylic_supported():
-            self.glass_effect_check.setEnabled(False)
-            bind_text(self.glass_effect_check, "需要 Windows 11", method="setToolTip")
+        bind_text(self.reset_appearance_button, "重置当前主题；开启主色同步时同时同步另一模式的主色。", method="setToolTip")
+        appearance_layout.addWidget(self.reset_appearance_button, 0, Qt.AlignmentFlag.AlignRight)
         appearance_layout.addStretch(1)
 
-        behavior_layout = self._add_settings_page(
-            "悬浮与启动", "控制悬浮球的显示行为以及随系统启动的自动运行选项。"
-        )
-        floating_form = QFormLayout()
+        behavior_layout = self._add_settings_page("悬浮与启动", "")
+        floating_card = PanelCard()
+        behavior_layout.addWidget(floating_card)
         self.floating_style_combo = _SettingsComboBox()
         add_item(self.floating_style_combo, "悬浮球", "ball")
         add_item(self.floating_style_combo, "轻底细环", "light_ring")
         add_item(self.floating_style_combo, "胶囊", "pill")
-        floating_form.addRow(bind_text(QLabel(), "悬浮样式"), self.floating_style_combo)
-        behavior_layout.addLayout(floating_form)
+        floating_card.layout().addWidget(self._appearance_row("悬浮样式", self.floating_style_combo))
+        floating_card.layout().addWidget(self.ball_size_hint)
         self.ring_sources_widget = QWidget()
         ring_sources_layout = QVBoxLayout(self.ring_sources_widget)
         ring_sources_layout.setContentsMargins(0, 0, 0, 0)
-        ring_width_hint = bind_text(QLabel(), "悬停在轻底细环上时，按住 Ctrl 并滚动鼠标滚轮即可调整宽度。")
-        ring_width_hint.setWordWrap(True)
-        ring_width_hint.setProperty("tone", "muted")
-        ring_width_hint.setStyleSheet("font-size: 12px;")
-        ring_sources_layout.addWidget(ring_width_hint)
+        ring_sources_layout.setSpacing(10)
+        for text in (
+            "细环跟随收藏的平台，没有收藏时显示当前平台。",
+            "悬停在轻底细环上时，按住 Ctrl 并滚动鼠标滚轮即可调整宽度。",
+        ):
+            hint = bind_text(QLabel(), text)
+            hint.setWordWrap(True)
+            hint.setProperty("tone", "muted")
+            ring_sources_layout.addWidget(hint)
         self.ring_follow_theme_check = bind_text(_SettingsCheckBox(), "圆环颜色跟随主题")
         ring_sources_layout.addWidget(self.ring_follow_theme_check)
         self.ring_color_row = QWidget()
@@ -836,30 +962,21 @@ class SettingsWindow(QDialog):
         ring_color_layout.addWidget(self.ring_color_edit, 1)
         ring_color_layout.addWidget(self.ring_color_button)
         ring_sources_layout.addWidget(self.ring_color_row)
-        self.ring_follow_theme_check.toggled.connect(lambda checked: self.ring_color_row.setEnabled(not checked))
+        self.ring_follow_theme_check.toggled.connect(self.ring_color_row.setHidden)
         self.ring_color_edit.textEdited.connect(self._schedule_save)
         self.ring_color_button.clicked.connect(self._choose_ring_color)
-        behavior_layout.addWidget(self.ring_sources_widget)
+        floating_card.layout().addWidget(self.ring_sources_widget)
         self.floating_style_combo.currentIndexChanged.connect(self._sync_floating_style_controls)
         self.edge_hide_check = _SettingsSwitch("贴边自动隐藏")
-        self._add_switch_row(
+        self._edge_hide_row = self._add_switch_row(
             behavior_layout, "贴边自动隐藏", "靠近屏幕边缘时隐藏悬浮球", self.edge_hide_check
         )
-        self.codex_reset_alert_check = _SettingsSwitch("Codex 公开重置提醒")
-        self._add_switch_row(behavior_layout, "Codex 公开重置提醒",
-                             "显示 TIBO 社区重置动态并提醒新消息，不代表个人额度到账。",
-                             self.codex_reset_alert_check)
         self.quota_ring_counterclockwise_check = _SettingsSwitch("周额度环逆时针")
-        self._add_switch_row(
+        self._ring_direction_row = self._add_switch_row(
             behavior_layout,
             "周额度环逆时针",
             "开启后逆时针显示周额度；关闭时顺时针显示",
             self.quota_ring_counterclockwise_check,
-        )
-        self.panel_auto_collapse_check = _SettingsSwitch("失焦自动收起")
-        self._add_switch_row(
-            behavior_layout, "失焦自动收起", "点击其他应用时，面板和设置一起收起",
-            self.panel_auto_collapse_check,
         )
         self.autostart_check = _SettingsSwitch(f"开机后自动运行 {APP_DISPLAY_NAME}")
         self._add_switch_row(
@@ -882,9 +999,8 @@ class SettingsWindow(QDialog):
             pet_layout, "同时显示悬浮球",
             "开启后，桌宠运行时仍显示悬浮球。", self.vpet_show_ball_check
         )
-        pet_role_title = bind_text(QLabel(), "角色")
-        pet_role_title.setStyleSheet("font-size: 14px; font-weight: 600;")
-        pet_layout.addWidget(pet_role_title)
+        role_card = self._appearance_card("角色")
+        pet_layout.addWidget(role_card)
         self.pet_vpet_button = bind_text(QPushButton(), "安装")
         self.pet_whale_button = bind_text(QPushButton(), "下载鲸鱼娘")
         self.pet_vpet_default_button = bind_text(QPushButton(), "设为默认")
@@ -897,54 +1013,45 @@ class SettingsWindow(QDialog):
         self.pet_whale_button.clicked.connect(lambda: self._manage_pet_character("whale"))
         self.pet_vpet_default_button.clicked.connect(lambda: self._select_pet_default("vpet"))
         self.pet_whale_default_button.clicked.connect(lambda: self._select_pet_default("whale"))
-        pet_role_rows = QVBoxLayout()
-        pet_role_rows.setSpacing(4)
-        for label, character, button, default_button in (
+        pet_role_rows = QGridLayout()
+        pet_role_rows.setSpacing(8)
+        pet_role_rows.setColumnStretch(1, 1)
+        for index, (label, character, button, default_button) in enumerate((
             ("萝莉斯", "vpet", self.pet_vpet_button, self.pet_vpet_default_button),
             ("鲸鱼娘", "whale", self.pet_whale_button, self.pet_whale_default_button),
             ("小龙娘", "bailong", self.pet_bailong_button, self.pet_bailong_default_button),
-        ):
-            row = QHBoxLayout()
-            row.setSpacing(10)
+        )):
             portrait = QLabel()
-            portrait.setPixmap(_pet_character_icon(character).pixmap(28, 28))
+            portrait.setPixmap(_pet_character_icon(character).pixmap(34, 34))
             title = bind_text(QLabel(), label)
-            row.addWidget(portrait)
-            row.addWidget(title)
-            row.addWidget(button)
-            row.addWidget(default_button)
-            row.addStretch(1)
-            pet_role_rows.addLayout(row)
-        pet_layout.addLayout(pet_role_rows)
+            title.setWordWrap(True)
+            title.setObjectName("settingsField")
+            for action in (button, default_button):
+                bind_text(action, label, method="setAccessibleDescription")
+            pet_role_rows.addWidget(portrait, index, 0)
+            pet_role_rows.addWidget(title, index, 1)
+            pet_role_rows.addWidget(button, index, 2)
+            pet_role_rows.addWidget(default_button, index, 3)
+        role_card.layout().addLayout(pet_role_rows)
         self.pet_character_hint = bind_text(QLabel(), "选择默认角色后在下次启用桌宠时生效；多开请使用桌宠右键菜单。")
         self.pet_character_hint.setWordWrap(True)
         self.pet_character_hint.setProperty("tone", "muted")
-        pet_layout.addWidget(self.pet_character_hint)
-        pet_update_layout = QVBoxLayout()
-        pet_update_layout.setContentsMargins(0, 0, 0, 0)
-        pet_update_layout.setSpacing(6)
-        pet_update_title = bind_text(QLabel(), "桌宠更新")
-        pet_update_title.setStyleSheet("font-size: 14px; font-weight: 600;")
-        pet_update_layout.addWidget(pet_update_title)
-        pet_update_form = QFormLayout()
-        pet_update_form.setHorizontalSpacing(16)
-        pet_update_form.setVerticalSpacing(6)
+        role_card.layout().addWidget(self.pet_character_hint)
+        pet_update_card = self._appearance_card("桌宠更新")
+        pet_update_layout = pet_update_card.layout()
         self.pet_version_label = QLabel()
         self.pet_version_label.setWordWrap(True)
         self.pet_version_label.setProperty("tone", "muted")
-        pet_update_form.addRow(bind_text(QLabel(), "当前版本"), self.pet_version_label)
+        pet_update_layout.addWidget(self._appearance_row("当前版本", self.pet_version_label))
         self.pet_channel_combo = _SettingsComboBox()
         add_item(self.pet_channel_combo, "正式版", "stable")
         add_item(self.pet_channel_combo, "体验版", "prerelease")
-        pet_channel_label = bind_text(QLabel(), "更新通道")
-        pet_channel_label.setBuddy(self.pet_channel_combo)
-        pet_update_form.addRow(pet_channel_label, self.pet_channel_combo)
+        pet_update_layout.addWidget(self._appearance_row("更新通道", self.pet_channel_combo))
         self.pet_channel_combo.activated.connect(self._on_pet_channel_changed)
         self.pet_status_label = QLabel()
         self.pet_status_label.setWordWrap(True)
         self.pet_status_label.setProperty("tone", "muted")
-        pet_update_form.addRow(bind_text(QLabel(), "检查状态"), self.pet_status_label)
-        pet_update_layout.addLayout(pet_update_form)
+        pet_update_layout.addWidget(self.pet_status_label)
         pet_actions = QHBoxLayout()
         pet_actions.setSpacing(6)
         self.pet_uninstall_button = bind_text(QPushButton(), "卸载桌宠扩展包")
@@ -955,15 +1062,16 @@ class SettingsWindow(QDialog):
         self.pet_cancel_button.clicked.connect(self._cancel_pet_download)
         self.pet_check_button.clicked.connect(lambda: self._start_pet_task("check"))
         self.pet_update_button.clicked.connect(self._update_pet)
+        pet_actions.addStretch(1)
+        self.pet_update_button.setObjectName("settingsAction")
         for button in (self.pet_update_button, self.pet_check_button, self.pet_cancel_button):
             pet_actions.addWidget(button)
-        pet_actions.addStretch(1)
         pet_update_layout.addLayout(pet_actions)
         pet_uninstall_row = QHBoxLayout()
         pet_uninstall_row.addWidget(self.pet_uninstall_button)
         pet_uninstall_row.addStretch(1)
         pet_update_layout.addLayout(pet_uninstall_row)
-        pet_layout.addLayout(pet_update_layout)
+        pet_layout.addWidget(pet_update_card)
         self.pet_source_label = bind_text(QLabel(), lambda: tr(
             "桌宠源码来源：{link}",
             link='<a href="https://github.com/LorisYounger/VPet">LorisYounger/VPet</a>',
@@ -971,45 +1079,41 @@ class SettingsWindow(QDialog):
         self.pet_source_label.setWordWrap(True)
         self.pet_source_label.setOpenExternalLinks(True)
         pet_layout.addWidget(self.pet_source_label)
-        self.bailong_source_label = bind_text(QLabel(),
-            '小龙娘角色素材来源：<a href="https://github.com/jingh12312-rgb/bailong-desktop-pet">'
-            'jingh12312-rgb/bailong-desktop-pet</a>（v0.5.1，35 段透明动画）')
+        self.bailong_source_label = bind_text(QLabel(), lambda: tr(
+            "小龙娘角色素材来源：{link}（v0.5.1，35 段透明动画）",
+            link='<a href="https://github.com/jingh12312-rgb/bailong-desktop-pet">'
+                 'jingh12312-rgb/bailong-desktop-pet</a>',
+        ))
         self.bailong_source_label.setWordWrap(True)
         self.bailong_source_label.setOpenExternalLinks(True)
         pet_layout.addWidget(self.bailong_source_label)
         pet_layout.addStretch(1)
 
-        runtime_layout = self._add_settings_page(
-            "采集与统计", "设置数据刷新频率、后台采集平台与分时统计方式。"
-        )
-
-        runtime_card = QFrame()
-        runtime_card.setObjectName("settingsSection")
+        runtime_layout = self._add_settings_page("采集与统计", "")
+        runtime_card = PanelCard()
         runtime_layout.addWidget(runtime_card)
-        runtime_form = QFormLayout(runtime_card)
-        runtime_form.setContentsMargins(_CARD_PADDING, 14, _CARD_PADDING, 14)
-        runtime_form.setHorizontalSpacing(16)
-        runtime_form.setVerticalSpacing(10)
         self.refresh_seconds = _SettingsSpinBox()
         self.refresh_seconds.setRange(5, 3600)
         bind_text(self.refresh_seconds, " 秒", method='setSuffix')
-        runtime_form.addRow(bind_text(QLabel(), "刷新间隔"), self.refresh_seconds)
+        runtime_card.layout().addWidget(self._appearance_row("刷新间隔", self.refresh_seconds))
+        source_card = self._appearance_card("后台采集")
+        runtime_layout.addWidget(source_card)
         background_provider_widget = QWidget()
         # 供应商增多时按行排布，避免后台同步选项把设置窗口撑出屏幕。
         background_provider_layout = QGridLayout(background_provider_widget)
         background_provider_layout.setContentsMargins(0, 0, 0, 0)
-        background_provider_layout.setSpacing(10)
+        background_provider_layout.setVerticalSpacing(3)
+        background_provider_layout.setHorizontalSpacing(12)
         self.background_provider_checks: dict[str, QCheckBox] = {}
         for index, (provider_id, provider_name) in enumerate(list_providers()):
             check = bind_text(_SettingsCheckBox(), provider_name)
             bind_text(check, "勾选后，即使不是当前数据来源也会在后台定时获取", method='setToolTip')
             self.background_provider_checks[provider_id] = check
-            background_provider_layout.addWidget(check, index // 2, index % 2)
-        source_widget = QWidget()
-        source_layout = QVBoxLayout(source_widget)
-        source_layout.setContentsMargins(0, 0, 0, 0)
-        hint = bind_text(QLabel(), "选择平台或账户；未勾选时跟随当前平台。")
+            background_provider_layout.addWidget(check, index // 3, index % 3)
+        source_layout = source_card.layout()
+        hint = bind_text(QLabel(), "勾选的平台和账户会在后台定时刷新。细环显示的平台由收藏决定。")
         hint.setWordWrap(True)
+        hint.setProperty("tone", "muted")
         source_layout.addWidget(hint)
         source_layout.addWidget(background_provider_widget)
         self.ring_profile_choices = QVBoxLayout()
@@ -1018,105 +1122,58 @@ class SettingsWindow(QDialog):
         source_layout.addLayout(self.ring_profile_choices)
         self._refresh_ring_profile_choices()
         self.profile_list_changed.connect(self._refresh_ring_profile_choices)
-        runtime_form.addRow(bind_text(QLabel(), "同时获取"))
-        runtime_form.addRow(source_widget)
-        alert_row = QWidget()
-        alert_layout = QHBoxLayout(alert_row)
-        alert_layout.setContentsMargins(0, 0, 0, 0)
-        alert_layout.setSpacing(8)
-        self.quota_alert_check = bind_text(_SettingsCheckBox(), "低额度提醒")
-        self.quota_alert_threshold = _SettingsSpinBox()
-        self.quota_alert_threshold.setRange(1, 50)
-        self.quota_alert_threshold.setSuffix("%")
-        self.quota_alert_threshold.setFixedWidth(96)
-        bind_text(self.quota_alert_threshold, "提醒阈值", method="setAccessibleName")
-        self.quota_alert_threshold.setEnabled(False)
-        self.quota_alert_check.toggled.connect(self.quota_alert_threshold.setEnabled)
-        bind_text(self.quota_alert_check, "仅在成功刷新后提醒，同一低额度状态不会重复打扰。", method="setToolTip")
-        alert_layout.addWidget(bind_text(QLabel(), "剩余不高于"))
-        alert_layout.addWidget(self.quota_alert_threshold)
-        alert_layout.addStretch()
-        runtime_form.addRow(bind_text(QLabel(), "订阅额度"), self.quota_alert_check)
-        runtime_form.addRow("", alert_row)
-        self.quota_recovery_check = bind_text(_SettingsCheckBox(), "额度恢复时提醒")
-        self.quota_alert_check.toggled.connect(self.quota_recovery_check.setEnabled)
-        self.quota_recovery_check.setEnabled(False)
-        bind_text(self.quota_recovery_check, "需先启用低额度提醒；只在成功获取恢复后的额度时通知。", method="setToolTip")
-        runtime_form.addRow("", self.quota_recovery_check)
-        self.quota_forecast_check = bind_text(_SettingsCheckBox(), "显示额度消耗预测")
-        bind_text(self.quota_forecast_check, "至少积累 10 分钟有效样本后显示估计；不会推算剩余请求数。", method="setToolTip")
-        runtime_form.addRow("", self.quota_forecast_check)
-        self.quota_quiet_check = bind_text(_SettingsCheckBox(), "额度通知静默时段")
-        runtime_form.addRow("", self.quota_quiet_check)
-        self.quota_quiet_start = self._peak_time_edit()
-        self.quota_quiet_end = self._peak_time_edit()
-        quiet_row = self._peak_period_row(self.quota_quiet_start, self.quota_quiet_end)
-        self.quota_quiet_check.toggled.connect(quiet_row.setEnabled)
-        quiet_row.setEnabled(False)
-        runtime_form.addRow(bind_text(QLabel(), "静默时间"), quiet_row)
+        chart_card = PanelCard(spacing=6)
+        runtime_layout.addWidget(chart_card)
         self.minute_usage_interval_minutes = _SettingsSpinBox()
         self.minute_usage_interval_minutes.setRange(1, 60)
         bind_text(self.minute_usage_interval_minutes, " 分钟", method='setSuffix')
         bind_text(self.minute_usage_interval_minutes, "仅合并分时图的展示粒度，底层分钟数据和刷新频率保持不变", method='setToolTip')
-        runtime_form.addRow(bind_text(QLabel(), "分时统计间隔"), self.minute_usage_interval_minutes)
+        chart_card.layout().addWidget(self._appearance_row("分时统计间隔", self.minute_usage_interval_minutes))
         self.minute_usage_chart_type = _SettingsComboBox()
         add_item(self.minute_usage_chart_type, "柱状图", "bar")
         add_item(self.minute_usage_chart_type, "折线图", "line")
         bind_text(self.minute_usage_chart_type, "切换今日分时主图和全天导航的展示样式", method='setToolTip')
-        runtime_form.addRow(bind_text(QLabel(), "分时图表样式"), self.minute_usage_chart_type)
-        runtime_layout.addWidget(self.deepseek_peak_pricing_card)
-        runtime_layout.addStretch(1)
-
-        storage_layout = self._add_settings_page(
-            "数据存储", "管理本地记录与应用数据目录；目录迁移在下次启动时执行。"
-        )
-        storage_form = QFormLayout()
-        storage_form.setHorizontalSpacing(16)
-        storage_form.setVerticalSpacing(14)
-        storage_layout.addLayout(storage_form)
+        chart_card.layout().addWidget(self._appearance_row("分时图表样式", self.minute_usage_chart_type))
         self.minute_usage_retention_days = _SettingsSpinBox()
         self.minute_usage_retention_days.setRange(1, 365)
         bind_text(self.minute_usage_retention_days, " 天", method='setSuffix')
         bind_text(self.minute_usage_retention_days, "界面展示最近 N 天分时估算数据；本地数据保留双倍宽限期，超过 2N 天后才自动清理", method='setToolTip')
-        storage_form.addRow(bind_text(QLabel(), "分时数据保留天数"), self.minute_usage_retention_days)
-        data_dir_row = QWidget()
-        data_dir_layout = QHBoxLayout(data_dir_row)
-        data_dir_layout.setContentsMargins(0, 0, 0, 0)
+        chart_card.layout().addWidget(self._appearance_row("分时数据保留天数", self.minute_usage_retention_days))
+        runtime_layout.addStretch(1)
+
+        storage_layout = self._add_settings_page("数据存储", "")
+        language_card = PanelCard()
+        language_card.layout().addWidget(self._appearance_row("Language / 语言", self.language_combo))
+        storage_layout.addWidget(language_card)
+        directory_card = self._appearance_card("应用数据目录")
+        storage_layout.addWidget(directory_card)
+        data_dir_layout = QHBoxLayout()
         data_dir_layout.setSpacing(8)
         self.data_dir_edit = QLineEdit()
         self.data_dir_edit.setReadOnly(True)
+        bind_text(self.data_dir_edit, "应用数据目录", method="setAccessibleName")
         bind_text(self.data_dir_edit, "配置、数据库、日志、更新缓存和专用浏览器会话的保存目录", method='setToolTip')
         self.data_dir_browse_button = bind_text(QPushButton(), "选择…")
+        self.data_dir_browse_button.setObjectName("settingsAction")
         self.data_dir_browse_button.clicked.connect(self._choose_data_dir)
         self.data_dir_default_button = bind_text(QPushButton(), "恢复默认")
         self.data_dir_default_button.clicked.connect(self._restore_default_data_dir)
-        data_dir_layout.addWidget(self.data_dir_edit, 1)
+        directory_card.layout().addWidget(self.data_dir_edit)
+        data_dir_layout.addStretch(1)
         data_dir_layout.addWidget(self.data_dir_browse_button)
         data_dir_layout.addWidget(self.data_dir_default_button)
-        storage_form.addRow(bind_text(QLabel(), "应用数据目录"), data_dir_row)
         self.data_dir_status = QLabel()
         self.data_dir_status.setWordWrap(True)
         self.data_dir_status.setProperty("tone", "muted")
-        self.data_dir_status.setStyleSheet("font-size: 12px;")
-        storage_form.addRow(bind_text(QLabel(), ""), self.data_dir_status)
+        directory_card.layout().addWidget(self.data_dir_status)
+        directory_card.layout().addLayout(data_dir_layout)
         storage_layout.addStretch(1)
 
-        update_page_layout = self._add_settings_page(
-            "更新与关于", "管理版本更新，查看项目主页与反馈入口。"
-        )
-        self.update_card = QFrame()
-        self.update_card.setObjectName("settingsSection")
-        update_layout = QVBoxLayout(self.update_card)
-        update_layout.setContentsMargins(_CARD_PADDING, 14, _CARD_PADDING, 14)
-        update_layout.setSpacing(10)
-        update_title = bind_text(QLabel(), "软件更新")
-        update_title.setStyleSheet("font-size: 14px; font-weight: 600;")
-        update_layout.addWidget(update_title)
-
-        update_form = QFormLayout()
-        update_form.setHorizontalSpacing(16)
-        update_form.setVerticalSpacing(8)
+        update_page_layout = self._add_settings_page("更新与关于", "")
+        self.update_card = self._appearance_card("软件更新")
+        update_layout = self.update_card.layout()
         self.current_version_label = QLabel()
+        self.current_version_label.setProperty("tone", "muted")
         self.auto_check_updates = _SettingsSwitch("启动后自动检查")
         bind_text(self.auto_check_updates, "同时检查已安装的桌宠扩展，确认后更新。", method="setToolTip")
         self.update_channel_combo = _SettingsComboBox()
@@ -1125,44 +1182,98 @@ class SettingsWindow(QDialog):
         self.update_status_label = QLabel()
         self.update_status_label.setWordWrap(True)
         self.update_status_label.setProperty("tone", "muted")
-        self.update_status_label.setStyleSheet("font-size: 12px;")
-        update_form.addRow(bind_text(QLabel(), "当前版本"), self.current_version_label)
-        update_form.addRow(bind_text(QLabel(), "自动检查"), self.auto_check_updates)
-        update_form.addRow(bind_text(QLabel(), "更新通道"), self.update_channel_combo)
-        update_form.addRow(bind_text(QLabel(), "检查状态"), self.update_status_label)
-        update_layout.addLayout(update_form)
+        update_layout.addWidget(self._appearance_row("当前版本", self.current_version_label))
+        update_layout.addWidget(self._appearance_row("启动后自动检查", self.auto_check_updates))
+        update_layout.addWidget(self._appearance_row("更新通道", self.update_channel_combo))
+        update_layout.addWidget(self.update_status_label)
 
         update_actions = QHBoxLayout()
         update_actions.setContentsMargins(0, 0, 0, 0)
         update_actions.setSpacing(8)
         self.check_updates_button = bind_text(QPushButton(), "检查更新")
+        self.check_updates_button.setObjectName("settingsAction")
         self.check_updates_button.clicked.connect(self._check_updates)
         self.skip_update_button = bind_text(QPushButton(), "跳过当前版本")
         self.skip_update_button.clicked.connect(self._skip_current_update)
         self.project_homepage_button = bind_text(QPushButton(), "GitHub 项目主页")
         self.project_homepage_button.clicked.connect(self._open_project_homepage)
-        update_actions.addWidget(self.check_updates_button)
-        update_actions.addWidget(self.skip_update_button)
         update_actions.addStretch(1)
+        update_actions.addWidget(self.skip_update_button)
+        update_actions.addWidget(self.check_updates_button)
         update_layout.addLayout(update_actions)
+        update_page_layout.addWidget(self.update_card)
         # 常驻入口比弹窗索要 Star 更克制，也让安装版用户能随时找到源码和反馈渠道。
         project_hint = bind_text(QLabel(), "如果 TokenMeter 对你有帮助，欢迎在 GitHub 点 Star，帮助更多人发现它。")
         project_hint.setWordWrap(True)
         project_hint.setProperty("tone", "muted")
-        project_hint.setStyleSheet("font-size: 12px;")
-        update_layout.addWidget(project_hint)
-        project_actions = QHBoxLayout()
-        project_actions.addWidget(self.project_homepage_button)
-        project_actions.addStretch(1)
-        update_layout.addLayout(project_actions)
-
-        update_page_layout.addWidget(self.update_card)
+        project_card = self._appearance_card(APP_DISPLAY_NAME)
+        project_card.layout().addWidget(project_hint)
+        project_card.layout().addWidget(self.project_homepage_button, 0, Qt.AlignmentFlag.AlignRight)
+        update_page_layout.addWidget(project_card)
         update_page_layout.addStretch(1)
 
+        reminder_layout = self._add_settings_page("提醒规则", "")
+        self.quota_alert_check = _SettingsSwitch("低额度提醒")
+        self.quota_forecast_check = _SettingsSwitch("显示额度消耗预测")
+        self.codex_reset_alert_check = _SettingsSwitch("Codex 公开重置提醒")
+        alert_options = QWidget()
+        for control, hint in (
+            (self.quota_alert_check, "仅在成功刷新后提醒，同一低额度状态不会重复打扰。"),
+            (self.codex_reset_alert_check, "显示 TIBO 社区重置动态并提醒新消息，不代表个人额度到账。"),
+            (self.quota_forecast_check, "至少积累 10 分钟有效样本后显示估计；不会推算剩余请求数。"),
+        ):
+            card = self._add_switch_row(reminder_layout, control.text(), hint, control)
+            if control is self.quota_alert_check:
+                card.layout().addWidget(alert_options)
+
+        # 恢复和静默只作用于低额度提醒。关闭父开关仅收起选项，保留用户上次的阈值和静默时间。
+        options = QVBoxLayout(alert_options)
+        options.setContentsMargins(0, 0, 0, 0)
+        options.setSpacing(6)
+        divider = QFrame()
+        divider.setObjectName("divider")
+        divider.setFixedHeight(1)
+        options.addWidget(divider)
+        self.quota_alert_threshold = _SettingsSpinBox()
+        self.quota_alert_threshold.setRange(1, 50)
+        self.quota_alert_threshold.setSuffix("%")
+        self.quota_alert_threshold.setFixedWidth(96)
+        bind_text(self.quota_alert_threshold, "提醒阈值", method="setAccessibleName")
+        options.addWidget(self._appearance_row("剩余不高于", self.quota_alert_threshold))
+        self.quota_recovery_check = _SettingsCheckBox()
+        self.quota_alert_threshold.valueChanged.connect(self._update_recovery_label)
+        self._update_recovery_label(self.quota_alert_threshold.value())
+        bind_text(self.quota_recovery_check, "需先启用低额度提醒；只在成功获取恢复后的额度时通知。", method="setToolTip")
+        options.addWidget(self.quota_recovery_check)
+        self.quota_quiet_check = bind_text(_SettingsCheckBox(), "额度通知静默时段")
+        options.addWidget(self.quota_quiet_check)
+        self.quota_quiet_start = self._peak_time_edit()
+        self.quota_quiet_end = self._peak_time_edit()
+        quiet_row = self._peak_period_row(self.quota_quiet_start, self.quota_quiet_end)
+        options.addWidget(quiet_row)
+        for switch, dependent in ((self.quota_alert_check, alert_options), (self.quota_quiet_check, quiet_row)):
+            switch.toggled.connect(dependent.setEnabled)
+            switch.toggled.connect(dependent.setVisible)
+            dependent.setEnabled(False)
+            dependent.hide()
+        reminder_layout.addStretch(1)
+        self.home = SettingsHome()
+        home_scroll = QScrollArea()
+        home_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        home_scroll.setWidgetResizable(True)
+        home_scroll.setWidget(self.home)
+        self.home.setAutoFillBackground(False)
+        add_tab(self.tabs, home_scroll, "设置")
+        self._settings_pages["设置"] = home_scroll
+        self.home.page_requested.connect(self.open_section)
+        # 「+N」先进入账户页，再以已显示的平台选择器为锚点展开已配置列表。
+        self.home.more.clicked.connect(self.provider_combo.showPopup)
+        self.home.provider_requested.connect(self._view_provider_connection)
+        self.section_tabs.currentChanged.connect(self._switch_section_tab)
         self.tabs.currentChanged.connect(self._ensure_account_profiles)
 
         root.addWidget(self.tabs, 1)
-        self.tabs.currentChanged.connect(lambda _index: self._sync_window_size())
+        self.tabs.currentChanged.connect(self._sync_navigation)
         self._load_values()
         self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         self.sync_accent_check.toggled.connect(self._on_accent_sync_changed)
@@ -1178,6 +1289,7 @@ class SettingsWindow(QDialog):
         self._sync_window_size()
         self._connect_autosave()
         self._autosave_ready = True
+        self.show_home()
         controller = language_controller()
         if controller is not None:
             controller.changed.connect(self._on_language_state_changed)
@@ -1193,8 +1305,100 @@ class SettingsWindow(QDialog):
         self.account_profiles_page.quota_observed.connect(self.profile_quota_observed)
         self.account_profiles_page.profiles_changed.connect(self.profile_list_changed)
         self.account_profiles_page.layout().setContentsMargins(0, 0, 0, 0)
-        self._profiles_layout.addWidget(self.account_profiles_page, 1)
+        # 档案列表的滚动区会自动填充不透明背景，嵌入设置时让它透出同一张玻璃卡片。
+        self.account_profiles_page.content.setAutoFillBackground(False)
+        self.account_profiles_page.empty.setProperty("tone", "muted")
+        profiles_card = PanelCard()
+        profiles_card.layout().addWidget(self.account_profiles_page)
+        self._profiles_layout.addWidget(profiles_card, 1)
         self._sync_window_size()
+
+    def show_home(self) -> None:
+        home = self._settings_pages["设置"]
+        if self.tabs.currentWidget() is home:
+            self._sync_navigation()
+        else:
+            self.tabs.setCurrentWidget(home)
+
+    def open_section(self, route: str) -> None:
+        if route in self._SECTION_PAGES:
+            title = self._SECTION_PAGES[route][1][0]
+        else:
+            title = {"connections": "账户连接", "appearance": "外观"}[route]
+        page = self._settings_pages[title]
+        page.verticalScrollBar().setValue(0)
+        self.tabs.setCurrentWidget(page)
+
+    def navigate_back(self) -> bool:
+        current = self.tabs.currentWidget()
+        if current is self._settings_pages["设置"]:
+            return False
+        self.flush_pending_saves()
+        if current is self._settings_pages["多账户"]:
+            self.open_section("connections")
+        else:
+            self.show_home()
+        return True
+
+    def _switch_section_tab(self, index: int) -> None:
+        if 0 <= index < len(self._section_choices):
+            self.tabs.setCurrentWidget(self._settings_pages[self._section_choices[index]])
+
+    def _sync_navigation(self, *_args) -> None:
+        current = self.tabs.currentWidget()
+        if current is not self.scroll_area and self._openai_acquire_token is not None:
+            # 返回首页不会隐藏整个 SettingsWindow；离开连接页仍需撤销浏览器任务的保存权限。
+            self.cancel_openai_acquisition()
+        title = next(name for name, page in self._settings_pages.items() if current is page)
+        self._section_choices = ()
+        for heading, choices in self._SECTION_PAGES.values():
+            if title in choices:
+                self._section_choices = choices
+                with QSignalBlocker(self.section_tabs):
+                    for index, name in enumerate(choices):
+                        self.section_tabs.setTabText(index, tr(name))
+                    self.section_tabs.setCurrentIndex(choices.index(title))
+                title = heading
+                break
+        self.section_tabs.setVisible(bool(self._section_choices))
+        is_home = current is self._settings_pages["设置"]
+        if not self._embedded:
+            self.navigation_back.setVisible(not is_home)
+            self.navigation_title.setText(tr(title))
+        if is_home:
+            self._refresh_home_state()
+        self.navigation_changed.emit(tr(title))
+        self._sync_window_size()
+
+    def _refresh_home_state(self) -> None:
+        if not self.isVisible() or self.tabs.currentWidget() is not self._settings_pages["设置"]:
+            return
+        # 与平台选择器共用本机连接判定；不测试网络、不加载或重建任何凭据输入框。
+        sources = configured_provider_ids()
+        appearance = f"{self.theme_combo.currentText()} · {self.material_display_name()}"
+        floating = self.floating_style_combo.currentText()
+        floating += " · " + tr("开机自启" if self.autostart_check.isChecked() else "开机自启已关")
+        if self.vpet_check.isChecked():
+            floating += " · " + tr("桌宠已开")
+        alerts = sum(check.isChecked() and check.isEnabled() for check in (
+            self.quota_alert_check, self.quota_recovery_check, self.codex_reset_alert_check,
+        ))
+        collection = tr("每 {seconds} 秒刷新", seconds=self.refresh_seconds.value()) + " · " + (
+            tr("已启用 {count} 项提醒", count=alerts) if alerts else tr("提醒已关")
+        )
+        storage = tr("待迁移数据目录" if config_manager.pending_data_dir() else "本地存储")
+        system = " · ".join((
+            dict(LANGUAGES)[current_language()], self.update_channel_combo.currentText(), storage,
+        ))
+        self.home.set_state(sources, appearance, floating, collection, system)
+
+    def keyPressEvent(self, event) -> None:
+        if (event.key() == Qt.Key.Key_Escape
+                and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+                and self.navigate_back()):
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def open_account_profiles(self, profile_id=None):
         self.tabs.setCurrentIndex(self._profiles_tab_index)
@@ -1465,31 +1669,33 @@ class SettingsWindow(QDialog):
     def _add_settings_page(self, title: str, description: str) -> QVBoxLayout:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 20, 0, 8)
-        layout.setSpacing(12)
-        hint = bind_text(QLabel(), description)
-        hint.setWordWrap(True)
-        hint.setProperty("tone", "muted")
-        layout.addWidget(hint)
+        layout.setContentsMargins(0, 0, 0, 8)
+        layout.setSpacing(10)
+        if description:
+            hint = bind_text(QLabel(), description)
+            hint.setWordWrap(True)
+            hint.setProperty("tone", "muted")
+            layout.addWidget(hint)
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(page)
         page.setAutoFillBackground(False)
         add_tab(self.tabs, scroll, title)
+        self._settings_pages[title] = scroll
         return layout
 
     @staticmethod
-    def _add_switch_row(layout, title: str, hint: str, control: QCheckBox) -> None:
-        row = QFrame()
-        row.setObjectName("settingsSwitchRow")
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(0, 16, 8, 16)
-        row_layout.setSpacing(20)
+    def _add_switch_row(layout, title: str, hint: str, control: QCheckBox) -> PanelCard:
+        row = PanelCard()
+        row_layout = QHBoxLayout()
+        row_layout.setSpacing(12)
+        row.layout().addLayout(row_layout)
         labels = QVBoxLayout()
-        labels.setSpacing(8)
+        labels.setSpacing(3)
         label = bind_text(QLabel(), title)
         label.setObjectName("settingsRowTitle")
+        label.setWordWrap(True)
         label.setBuddy(control)
         detail = bind_text(QLabel(), hint)
         detail.setWordWrap(True)
@@ -1499,7 +1705,9 @@ class SettingsWindow(QDialog):
         row_layout.addLayout(labels, 1)
         row_layout.addWidget(control)
         bind_text(control, hint, method='setToolTip')
+        bind_text(control, hint, method="setAccessibleDescription")
         layout.addWidget(row)
+        return row
 
     def _connect_autosave(self) -> None:
         # 只监听用户操作，加载配置、切换草稿和后台同步凭据不能再次触发写盘。
@@ -1524,9 +1732,18 @@ class SettingsWindow(QDialog):
 
     def _sync_floating_style_controls(self, *_args) -> None:
         rings = self.floating_style_combo.currentData() == "light_ring"
+        ball = self.floating_style_combo.currentData() == "ball"
         self.ring_sources_widget.setVisible(rings)
-        # 细环贴边始终保留数字，原来的自动隐藏选项只控制悬浮球。
+        self.ball_size_hint.setVisible(ball)
+        # 仅悬浮球绘制第二道周额度环。细环贴边仍保留数字，隐藏无效控件但不改原有偏好。
+        self._ring_direction_row.setVisible(ball)
+        self._edge_hide_row.setVisible(not rings)
         self.edge_hide_check.setEnabled(not rings)
+
+    def _update_recovery_label(self, threshold: int) -> None:
+        # 与托盘的恢复判定一致，预留 5 个百分点，避免在阈值附近来回提醒。
+        bind_text(self.quota_recovery_check,
+                  lambda: tr("剩余超过 {threshold}% 时提醒恢复", threshold=threshold + 5))
 
     def _select_color(self, initial: QColor, title: str) -> QColor:
         dialog = QColorDialog(initial, self)
@@ -1621,6 +1838,8 @@ class SettingsWindow(QDialog):
             focused.clearFocus()
         if self._appearance_save_timer.isActive():
             self._commit_appearance(force=True)
+        if self._basic_pending is not None:
+            self._commit_basic_transparency(force=True)
         if self._save_pending:
             self._auto_save()
 
@@ -1637,6 +1856,7 @@ class SettingsWindow(QDialog):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._refresh_pet_controls()
+        self._refresh_home_state()
         self._sync_window_size()
 
     def stop_connection_tasks(self) -> None:
@@ -1698,6 +1918,9 @@ class SettingsWindow(QDialog):
         provider_id = self.provider_combo.currentData()
         self._render_credentials(provider_id)
 
+    def _on_provider_activated(self, _index: int) -> None:
+        self._viewing_connection = False
+
     def reload_provider_configuration(self, provider_id: str, removed: bool) -> None:
         # 删除后清掉对应草稿与延迟保存，避免一次失焦把刚删除的密钥写回凭据库。
         self._save_timer.stop()
@@ -1723,6 +1946,7 @@ class SettingsWindow(QDialog):
         self.provider_combo.setCurrentIndex(max(0, self.provider_combo.findData(config_manager.get("ACTIVE_PROVIDER", "deepseek"))))
         del blocker
         self._render_credentials(self.provider_combo.currentData())
+        self._refresh_home_state()
 
     def _on_provider_configuration_changed(self, provider_id: str, removed: bool) -> None:
         self.reload_provider_configuration(provider_id, removed)
@@ -1786,22 +2010,14 @@ class SettingsWindow(QDialog):
         return row
 
     def _set_peak_pricing_inputs_enabled(self, enabled: bool) -> None:
-        for editor in (
-            self.deepseek_peak_period_1_start,
-            self.deepseek_peak_period_1_end,
-            self.deepseek_peak_period_2_start,
-            self.deepseek_peak_period_2_end,
-            *self.deepseek_peak_weekday_checks,
-            self.deepseek_offpeak_start_date,
-            self.deepseek_offpeak_end_date,
-            self.deepseek_offpeak_add_button,
-            self.deepseek_offpeak_dates,
-            self.deepseek_offpeak_official_button,
-            self.deepseek_offpeak_source_button,
-        ):
-            editor.setEnabled(enabled)
+        # 与低额度提醒一致，关闭时收起从属表单，保留用户已填写的时段和日期。
+        self.peak_options.setEnabled(enabled)
+        self.peak_options.setVisible(enabled)
+        self.deepseek_peak_hint.setVisible(enabled)
 
     def _on_theme_changed(self, _index: int) -> None:
+        if self._basic_pending is not None:
+            self._commit_basic_transparency(force=True)
         if self._appearance_save_timer.isActive():
             self._commit_appearance()
         mode = str(self.theme_combo.currentData() or "dark")
@@ -1832,9 +2048,11 @@ class SettingsWindow(QDialog):
         blocker = QSignalBlocker(self.language_combo)
         self.language_combo.setCurrentIndex(self.language_combo.findData(preference))
         del blocker
+        self._sync_navigation()
 
     def _on_theme_state_changed(self, mode: str, resolved: str) -> None:
         self.set_theme_mode(mode, resolved)
+        self._refresh_home_state()
 
     def _on_accent_sync_changed(self, enabled: bool) -> None:
         if self._appearance_save_timer.isActive():
@@ -1859,6 +2077,8 @@ class SettingsWindow(QDialog):
     def set_theme_mode(self, mode: str, resolved: str | None = None) -> None:
         """Synchronize the selector without requesting the same change again."""
 
+        if resolved != self._resolved_theme and self._basic_pending is not None:
+            self._commit_basic_transparency(force=True)
         if resolved in {"light", "dark"}:
             self._resolved_theme = resolved
         index = self.theme_combo.findData(mode)
@@ -1867,10 +2087,14 @@ class SettingsWindow(QDialog):
         blocker = QSignalBlocker(self.theme_combo)
         self.theme_combo.setCurrentIndex(index)
         del blocker
+        self._theme_choices.button(index).setChecked(True)
         blocker = QSignalBlocker(self.sync_accent_check)
         self.sync_accent_check.setChecked(theme_controller().sync_accent)
         del blocker
         self._set_appearance_controls(self._resolved_theme)
+        self.set_basic_transparency_value(
+            self._resolved_theme, theme_controller().basic_transparency(self._resolved_theme)
+        )
         theme = current_theme()
         self.openai_dashboard_link.setStyleSheet(f"""
             QPushButton#openaiDashboardLink {{
@@ -1910,6 +2134,103 @@ class SettingsWindow(QDialog):
         self.accent_color_button.setStyleSheet(
             f"background-color: {color}; border: 1px solid palette(mid);"
         )
+        for value, button in self._preset_buttons.items():
+            button.setChecked(value == color or (value == "#3478F6" and color == LIGHT_THEME.accent))
+
+    def _pick_accent_preset(self, color: str) -> None:
+        self.accent_color_edit.setText(color)
+        self._commit_appearance()
+
+    @staticmethod
+    def _appearance_card(title: str) -> PanelCard:
+        card = PanelCard()
+        heading = bind_text(QLabel(), title)
+        heading.setObjectName("cardTitle")
+        card.layout().addWidget(heading)
+        return card
+
+    @staticmethod
+    def _appearance_row(title: str, control: QWidget) -> QWidget:
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        label = bind_text(QLabel(), title)
+        label.setObjectName("settingsField")
+        label.setBuddy(control)
+        label.setWordWrap(True)
+        layout.addWidget(label, 1)
+        if isinstance(control, (QSpinBox, QComboBox, QPushButton)):
+            # 同列数字和选项统一宽度，保留提醒阈值等已指定尺寸的控件。
+            if control.minimumWidth() != control.maximumWidth():
+                control.setFixedWidth(max(160, control.minimumSizeHint().width()))
+            layout.addWidget(control)
+        else:
+            layout.addWidget(control, 0 if isinstance(control, (QLabel, QCheckBox)) else 2)
+        return row
+
+    def set_material_available(self, available: bool) -> None:
+        changed = self._material_available != bool(available)
+        self._material_available = bool(available)
+        self.setProperty("materialAvailable", self._material_available)
+        self._sync_material_controls()
+        if changed:
+            self._refresh_home_state()
+
+    def material_display_name(self) -> str:
+        if self._material_available:
+            return tr("磨砂" if self.glass_effect_check.isChecked() else "实色")
+        return tr("微透" if self.basic_transparency_slider.value() else "实色")
+
+    def _sync_material_controls(self) -> None:
+        available = self._material_available
+        selected = self.glass_effect_check.isChecked()
+        # 用户主动关闭原生材质与系统无法提供材质是两种状态；切换时保留各自已选值。
+        self._glass_control.setVisible(available)
+        self.glass_effect_check.setEnabled(available)
+        self._solid_hint.setVisible(available and not selected)
+        self._opacity_row.setVisible(available and selected)
+        self._basic_title.setVisible(not available)
+        self._basic_description.setVisible(not available)
+        self._basic_row.setVisible(not available)
+        self._update_basic_ink()
+
+    def _update_basic_ink(self) -> None:
+        theme = self._resolved_theme if not self._material_available and self.basic_transparency_slider.value() else ""
+        if theme == self._basic_ink_theme:
+            return
+        self._basic_ink_theme = theme
+        # 普通透明会透出后方的锐利明暗边缘；只在材质或主题切换时提高辅助文字对比度。
+        color = "#414854" if theme == "light" else "#D8DBE2"
+        ink = f'QDialog#settingsPage QLabel[tone="muted"] {{ color: {color}; }}' if theme else ""
+        self.setStyleSheet(self._base_settings_style + ink)
+
+    def set_basic_transparency_value(self, theme: str, value: int) -> None:
+        if self._resolved_theme != theme:
+            return
+        blocker = QSignalBlocker(self.basic_transparency_slider)
+        self.basic_transparency_slider.setValue(value)
+        self.basic_transparency_label.setText(f"{self.basic_transparency_slider.value()}%")
+        del blocker
+        self._update_basic_ink()
+
+    def _preview_basic_transparency(self, value: int) -> None:
+        theme = self._resolved_theme
+        self.basic_transparency_label.setText(f"{value}%")
+        self._update_basic_ink()
+        self._basic_pending = (theme, value)
+        self.fallback_transparency_preview_requested.emit(theme, value)
+        self._basic_save_timer.start()
+
+    def _commit_basic_transparency(self, *, force: bool = False) -> None:
+        if self.basic_transparency_slider.isSliderDown() and not force:
+            self._basic_save_timer.start()
+            return
+        self._basic_save_timer.stop()
+        if self._basic_pending is not None:
+            theme, value = self._basic_pending
+            self._basic_pending = None
+            self.fallback_transparency_requested.emit(theme, value)
 
     def _on_appearance_edited(self, _value=None) -> None:
         bind_text(self.panel_opacity_label, f"{self.panel_opacity_slider.value()}%")
@@ -1987,6 +2308,11 @@ class SettingsWindow(QDialog):
             self._resolved_theme, base.accent, 100
         )
         self.appearance_requested.emit(self._resolved_theme, base.accent, 100)
+        # 按主题恢复基本面板偏好，避免明暗两套透明度互相覆盖。
+        default = 12 if self._resolved_theme == "light" else 16
+        self.set_basic_transparency_value(self._resolved_theme, default)
+        self._preview_basic_transparency(default)
+        self._commit_basic_transparency(force=True)
 
     def set_theme_feedback(self, message: str, tone: str = "muted") -> None:
         self._set_feedback(self.save_feedback, message, tone)
@@ -1998,6 +2324,8 @@ class SettingsWindow(QDialog):
         label.style().unpolish(label)
         label.style().polish(label)
         label.update()
+        if label is self.connection_feedback:
+            label.setVisible(bool(message))
         if label is self.connection_feedback and message:
             # 测试按钮常在视口底部；等结果文案完成布局后滚动显示，避免即时失败看起来没有反应。
             # 以控件作为回调上下文，设置页关闭后不再访问已销毁的滚动区域。
@@ -2006,23 +2334,31 @@ class SettingsWindow(QDialog):
             self.save_state_changed.emit(message, tone)
 
     def open_provider(self, provider_id: str, start_cookie_acquisition: bool = False) -> None:
-        """Focus a provider and optionally begin the browser flow from a tray alert."""
+        """Open a connection in the panel without launching a browser."""
 
+        self._viewing_connection = False
         index = self.provider_combo.findData(provider_id)
         if index >= 0:
             self.provider_combo.setCurrentIndex(index)
         self.tabs.setCurrentIndex(0)
-        if start_cookie_acquisition:
-            # Let the provider switch finish rendering before the worker reads its controls.
-            QTimer.singleShot(0, self._begin_cookie_acquire)
+        self.scroll_area.verticalScrollBar().setValue(0)
+        # 兼容旧快捷入口的参数，但只有用户亲自点击浏览器授权按钮才允许发起网页登录。
+        if (start_cookie_acquisition and provider_id == "openai" and index >= 0
+                and self.test_button.isEnabled() and all(self._openai_credentials_snapshot())):
+            self._test_connection()
+
+    def _view_provider_connection(self, provider_id: str) -> None:
+        self.open_provider(provider_id)
+        # 首页胶囊用于查看连接。之后保存其他设置时不要把它误当成切换主面板。
+        self._viewing_connection = True
 
     def _sync_window_size(self) -> None:
         # 内嵌设置由主面板布局分配空间，切换页签或平台时不能自行调整窗口尺寸。
-        if not self.isWindow():
+        if self._embedded:
             return
-        self.content.adjustSize()
-        self.tabs.adjustSize()
-        content_size = self.tabs.sizeHint()
+        # 隐藏的长表单不应把设置首页撑高，独立入口也沿用主面板的起始宽度。
+        page = self.tabs.currentWidget().widget()
+        content_size = page.sizeHint()
         screen = self.screen() or QGuiApplication.primaryScreen()
         if screen is not None:
             # Win10 在高缩放或任务栏较高时，可用工作区会明显变小；这里限制
@@ -2030,8 +2366,9 @@ class SettingsWindow(QDialog):
             max_height = max(360, screen.availableGeometry().height() - 80)
         else:
             max_height = content_size.height()
-        target_width = min(self.maximumWidth(), max(self.minimumWidth(), content_size.width()))
-        target_height = min(max(440, content_size.height() + 82), max_height)
+        target_width = self.width() if self.isVisible() else 460
+        nav_height = 82 + (self.section_tabs.height() if self._section_choices else 0)
+        target_height = min(max(440, content_size.height() + nav_height), max_height)
         self.resize(target_width, target_height)
 
     def _begin_cookie_acquire(self) -> None:
@@ -2047,6 +2384,10 @@ class SettingsWindow(QDialog):
         if self._rendered_provider_id == "openai":
             if "openai" in config_manager.get("DISABLED_PROVIDER_IDS", []):
                 return
+            self._checking_api_balance = False
+            self.test_button.setEnabled(False)
+            self._api_balance_value.clear()
+            self._set_feedback(self.connection_feedback, "", "muted")
             self._openai_acquire_token = object()
             self._openai_acquire_original = self._openai_credentials_snapshot()
             self._openai_collect_requested = False
@@ -2137,11 +2478,37 @@ class SettingsWindow(QDialog):
         active = busy and self._openai_acquire_token is not None
         connected = all(self._openai_credentials_snapshot())
         self._cookie_acquire_button.setEnabled(not busy)
-        bind_text(self._cookie_acquire_button, "正在连接…" if busy else "重新连接" if connected else "连接账户")
+        bind_text(self._cookie_acquire_button, "正在连接…" if busy else "浏览器授权…")
+        self.test_button.setVisible(connected)
+        self.test_button.setEnabled(connected and not busy and not self._checking_api_balance
+                                    and self._worker is None and self.credentials_card.isEnabled())
         self._cookie_finish_button.setVisible(active and not self._openai_collect_requested)
         self._cookie_finish_button.setEnabled(active and not self._openai_collect_requested)
         if message is not None:
             bind_text(self._cookie_acquire_status, message)
+
+    def show_api_balance(self, data: TokenData | None, *, pending: bool) -> None:
+        if self._rendered_provider_id != "openai" or self._openai_acquire_token is not None:
+            return
+        # 复用面板的同一笔查询。切走、删除或重新授权后，旧读数不能覆盖新的连接提示。
+        if not self._checking_api_balance and not pending:
+            return
+        self._checking_api_balance = pending
+        self._update_openai_acquire_controls()
+        self._api_balance_value.clear()
+        if pending:
+            self._set_feedback(self.connection_feedback, "正在通过已保存的连接查询余额…", "muted")
+        elif data is not None:
+            from ui.provider_overview import openai_status_message
+
+            status = openai_status_message(data)
+            if status:
+                self._set_feedback(self.connection_feedback, status, "warning")
+            else:
+                self._api_balance_value.setText(format_openai_balance(data.balance_cny))
+                self._set_feedback(self.connection_feedback, "", "muted")
+        else:
+            self._set_feedback(self.connection_feedback, "", "muted")
 
     def cancel_openai_acquisition(self) -> None:
         # 先撤销任务身份，再唤醒 Provider 关闭浏览器；其返回值不再有保存权限。
@@ -2185,6 +2552,9 @@ class SettingsWindow(QDialog):
         self._update_openai_acquire_controls("OpenAI API 连接已验证并安全保存。")
         if self.on_saved:
             self.on_saved()
+        # 内嵌连接页可见时普通 Codex 定时刷新会跳过 API 余额，首次授权后立即同步到卡片和细环。
+        if self._request_api_balance and self._rendered_provider_id == "openai":
+            self._request_api_balance()
 
     def _apply_acquired_cookie(
         self,
@@ -2219,7 +2589,7 @@ class SettingsWindow(QDialog):
             # Do not replace a usable persisted Cookie with a value that requests
             # cannot replay; the provider will use the retained browser instead.
             self._cookie_acquire_button.setEnabled(True)
-            bind_text(self._cookie_acquire_button, f"一键获取 {self._credential_acquire_label}")
+            bind_text(self._cookie_acquire_button, "浏览器授权…")
             self._cookie_finish_button.setVisible(False)
             bind_text(self._cookie_acquire_status, "专用浏览器会话已验证；Cookie 无法由程序直连，当前凭据未覆盖。")
             return
@@ -2256,7 +2626,7 @@ class SettingsWindow(QDialog):
             elif isinstance(widget, QLineEdit):
                 widget.setText(value)
         self._cookie_acquire_button.setEnabled(True)
-        bind_text(self._cookie_acquire_button, f"一键获取 {self._credential_acquire_label}")
+        bind_text(self._cookie_acquire_button, "浏览器授权…")
         self._cookie_finish_button.setVisible(False)
         bind_text(self._cookie_acquire_status, f"{self._credential_acquire_label} 已验证并安全保存。"
             if saved_automatically
@@ -2305,7 +2675,7 @@ class SettingsWindow(QDialog):
             return
         if self._rendered_provider_id == getattr(self, "_cookie_acquire_provider_id", ""):
             self._cookie_acquire_button.setEnabled(True)
-            bind_text(self._cookie_acquire_button, f"重试获取 {self._credential_acquire_label}")
+            bind_text(self._cookie_acquire_button, "浏览器授权…")
             self._cookie_finish_button.setVisible(False)
             bind_text(self._cookie_acquire_status, str(message))
         config_manager.logger().warning("cookie acquire failed: %s", str(message))
@@ -2355,6 +2725,7 @@ class SettingsWindow(QDialog):
         self._provider_drafts[self._rendered_provider_id] = draft
 
     def _render_credentials(self, provider_id: str) -> None:
+        self._checking_api_balance = False
         # Clear any existing widgets.
         while self.credentials_layout.count():
             item = self.credentials_layout.takeAt(0)
@@ -2368,6 +2739,8 @@ class SettingsWindow(QDialog):
         self._cookie_finish_button = None
         self._cookie_acquire_status = None
         self.openai_dashboard_link.setVisible(provider_id == "openai")
+        self.connection_hint.setVisible(provider_id != "openai")
+        self.test_button.setVisible(provider_id != "openai")
 
         provider_cls = PROVIDERS.get(provider_id)
         if not provider_cls:
@@ -2380,12 +2753,24 @@ class SettingsWindow(QDialog):
         upper_id = provider_id.upper()
 
         # 字段和说明是类元数据；构建表单无需创建带网络会话的 Provider。
-        header = bind_text(QLabel(), f"{provider_cls.name} 凭据")
-        header.setStyleSheet("font-size: 14px; font-weight: 600;")
-        self.credentials_layout.addWidget(header)
+        header = bind_text(QLabel(), provider_cls.name if provider_id == "antigravity" else f"{provider_cls.name} 凭据")
+        header.setObjectName("cardTitle")
+        if provider_id == "openai":
+            bind_text(header, "API 余额")
+            line = QWidget()
+            title_row = QHBoxLayout(line)
+            title_row.setContentsMargins(0, 0, 0, 0)
+            title_row.addWidget(header, 1)
+            self._api_balance_value = QLabel()
+            self._api_balance_value.setObjectName("metricValue")
+            self._api_balance_value.setTextFormat(Qt.TextFormat.PlainText)
+            title_row.addWidget(self._api_balance_value)
+            self.credentials_layout.addWidget(line)
+        else:
+            self.credentials_layout.addWidget(header)
 
         description = getattr(provider_cls, "support_description", "")
-        if description:
+        if description and (provider_id != "openai" or not all(self._openai_credentials_snapshot())):
             support_label = bind_text(QLabel(), description)
             support_label.setObjectName("providerSupportDescription")
             support_label.setWordWrap(True)
@@ -2405,6 +2790,25 @@ class SettingsWindow(QDialog):
                 provider_cls.name, provider_cls.credential_acquisition_label,
                 provider_cls.credential_acquisition_automatic,
             )
+        fields_layout = self.credentials_layout
+        if provider_id == "antigravity":
+            # 默认跟随本机登录。高级字段折叠时也保留已填的值，避免切换平台后覆盖凭据。
+            advanced = bind_text(QToolButton(), "高级设置")
+            advanced.setObjectName("googleAdvanced")
+            advanced.setCheckable(True)
+            advanced.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            advanced.setArrowType(Qt.ArrowType.RightArrow)
+            advanced.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.credentials_layout.addWidget(advanced, 0, Qt.AlignmentFlag.AlignLeft)
+            fields = QWidget()
+            fields_layout = QVBoxLayout(fields)
+            fields_layout.setContentsMargins(0, 0, 0, 0)
+            fields.hide()
+            self.credentials_layout.addWidget(fields)
+            advanced.toggled.connect(fields.setVisible)
+            advanced.toggled.connect(lambda opened: advanced.setArrowType(
+                Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow
+            ))
         for field, meta in (provider_cls.credential_fields or {}).items():
             if provider_id == "openai" and meta.get("browser_only"):
                 continue
@@ -2416,7 +2820,7 @@ class SettingsWindow(QDialog):
             row_widget, edit = self._build_credential_row(
                 label, hint, secret, multiline, directory
             )
-            key = f"{upper_id}_{field.upper()}"
+            key = provider_cls.credential_key(field)
             initial = draft.get(field, str(cached.get(key, "")))
             if directory and initial:
                 initial_path = Path(initial).expanduser()
@@ -2427,7 +2831,7 @@ class SettingsWindow(QDialog):
             else:
                 edit.setText(initial)
             self._provider_widgets[field] = edit
-            self.credentials_layout.addWidget(row_widget)
+            fields_layout.addWidget(row_widget)
             supports_cookie = (
                 field == "COOKIE"
                 and getattr(provider_cls, "supports_cookie_acquisition", False)
@@ -2482,16 +2886,28 @@ class SettingsWindow(QDialog):
                 )
             else:
                 message = (
-                    "已连接 OpenAI API；重新连接时请登录并选好组织，看到余额后点击“完成采集”；凭据不会在此显示。"
+                    "已保存连接，桌面端自动复用。仅换组织或授权失效时需要重新授权。"
                     if all(self._openai_credentials_snapshot())
-                    else "请通过专用 Chrome 登录并选好组织，看到余额后点击“完成采集”；凭据不会在此显示。"
+                    else "本机尚未授权。首次授权时选择领取赠金的组织，看到余额后点击“完成采集”。"
                 )
-            self._update_openai_acquire_controls(message)
+            bind_text(self._cookie_acquire_status, message)
+        elif self._cookie_acquire_button is not None:
+            # 已保存不代表本次验证成功。普通刷新复用连接，只有用户明确重连才打开登录窗口。
+            web_saved = any(cached.get(f"{upper_id}_{key}") for key in ("AUTH", "COOKIE"))
+            if web_saved:
+                bind_text(self._cookie_acquire_status, "已保存连接，刷新时自动复用。仅在登录失效或换账号时重新连接。")
+            elif provider_id == "deepseek" and cached.get("DEEPSEEK_API_KEY"):
+                bind_text(self._cookie_acquire_status, "只查余额时仅填 API Key，无需网页登录；查看用量明细需平台登录。")
         enabled = provider_id not in cached.get("DISABLED_PROVIDER_IDS", [])
         # 已移除平台的草稿不会保存；禁用表单并给出恢复入口，避免允许输入后静默丢弃。
         self.credentials_card.setEnabled(enabled)
         self.openai_dashboard_link.setEnabled(enabled)
-        self.test_button.setEnabled(enabled and self._worker is None)
+        if self._worker is None:
+            bind_text(self.test_button, "查询余额" if provider_id == "openai" and self._request_api_balance else "测试连接")
+        if provider_id == "openai":
+            self._update_openai_acquire_controls()
+        else:
+            self.test_button.setEnabled(enabled and self._worker is None)
         self._set_feedback(self.connection_feedback, "" if enabled else "请先在全部平台中重新启用此平台。", "muted")
         self.deepseek_peak_pricing_card.setVisible(provider_id == "deepseek")
         for editor in self._provider_widgets.values():
@@ -2519,7 +2935,8 @@ class SettingsWindow(QDialog):
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(8)
-        self._cookie_acquire_button = bind_text(QPushButton(), f"一键获取 {credential_label}")
+        self._cookie_acquire_button = bind_text(QPushButton(), "浏览器授权…")
+        self._cookie_acquire_button.setAutoDefault(False)
         bind_text(self._cookie_acquire_button, f"打开浏览器登录 {provider_name} 后读取 {credential_label}", method='setToolTip')
         self._cookie_acquire_button.clicked.connect(self._begin_cookie_acquire)
         self._cookie_finish_button = bind_text(QPushButton(), "完成采集")
@@ -2529,9 +2946,9 @@ class SettingsWindow(QDialog):
         self._cookie_acquire_status.setWordWrap(True)
         self._cookie_acquire_status.setProperty("tone", "muted")
         self._cookie_acquire_status.setStyleSheet("font-size: 12px;")
+        layout.addWidget(self._cookie_acquire_status, 1)
         layout.addWidget(self._cookie_acquire_button)
         layout.addWidget(self._cookie_finish_button)
-        layout.addWidget(self._cookie_acquire_status, 1)
         self.credentials_layout.addWidget(row)
 
     def _build_credential_row(
@@ -2554,11 +2971,15 @@ class SettingsWindow(QDialog):
         input_row.setSpacing(8)
         if multiline:
             editor: Union[QLineEdit, QPlainTextEdit] = QPlainTextEdit()
-            bind_text(editor, "未填写" if not hint else hint, method='setPlaceholderText')
-            editor.setFixedHeight(96)
+            # 给长凭据保留多行输入，同时让默认窗口第一屏能看到测试连接按钮。
+            editor.setFixedHeight(60)
         else:
             editor = QLineEdit()
-            bind_text(editor, "未填写" if not hint else hint, method='setPlaceholderText')
+        label_widget.setBuddy(editor)
+        bind_text(editor, label, method="setAccessibleName")
+        bind_text(editor, hint or "未填写", method='setPlaceholderText')
+        if hint:
+            bind_text(editor, hint, method="setToolTip")
         if secret and isinstance(editor, QLineEdit):
             editor.setEchoMode(QLineEdit.EchoMode.Password)
         if directory and isinstance(editor, QLineEdit):
@@ -2634,11 +3055,16 @@ class SettingsWindow(QDialog):
         )
         self.sync_accent_check.setChecked(bool(values.get("UI_SYNC_ACCENT_COLOR", True)))
         self.glass_effect_check.setChecked(bool(values.get("UI_GLASS_EFFECT", True)))
+        self.set_basic_transparency_value(
+            self._resolved_theme, int(values.get(f"UI_{self._resolved_theme.upper()}_BASIC_TRANSPARENCY",
+                                                12 if self._resolved_theme == "light" else 16))
+        )
+        self.set_material_available(self._material_available)
         self.edge_hide_check.setChecked(bool(values.get("EDGE_HIDE_ENABLED", True)))
         self.codex_reset_alert_check.setChecked(bool(values.get("CODEX_RESET_ALERT_ENABLED", False)))
         self.ring_follow_theme_check.setChecked(bool(values.get("FLOATING_RING_FOLLOW_THEME", True)))
         self.ring_color_edit.setText(str(values.get("FLOATING_RING_COLOR", "#2F72E8")))
-        self.ring_color_row.setEnabled(not self.ring_follow_theme_check.isChecked())
+        self.ring_color_row.setHidden(self.ring_follow_theme_check.isChecked())
         self.floating_style_combo.setCurrentIndex(max(
             0, self.floating_style_combo.findData(values.get("FLOATING_STYLE", "ball"))))
         self._sync_floating_style_controls()
@@ -2654,9 +3080,6 @@ class SettingsWindow(QDialog):
         self.vpet_show_ball_check.setChecked(bool(values.get("VPET_SHOW_BALL", False)))
         self.pet_channel_combo.setCurrentIndex(max(
             0, self.pet_channel_combo.findData(str(values.get("PET_UPDATE_CHANNEL", "stable")))))
-        self.panel_auto_collapse_check.setChecked(
-            bool(values.get("PANEL_AUTO_COLLAPSE_ON_DEACTIVATE", True))
-        )
         self.autostart_check.setChecked(bool(values.get("AUTO_START_ENABLED", False)))
         self.deepseek_peak_pricing_enabled.setChecked(
             bool(values.get("DEEPSEEK_PEAK_PRICING_ENABLED", False))
@@ -2738,7 +3161,7 @@ class SettingsWindow(QDialog):
             "MINUTE_USAGE_RETENTION_DAYS": self.minute_usage_retention_days.value(),
             "ACTIVE_PROVIDER": (
                 config_manager.get("ACTIVE_PROVIDER", "deepseek")
-                if self.provider_combo.currentData() == "openai"
+                if self._viewing_connection or self.provider_combo.currentData() == "openai"
                 else str(self.provider_combo.currentData() or "")
             ),
             "QUOTA_ALERT_ENABLED": self.quota_alert_check.isChecked(),
@@ -2769,7 +3192,6 @@ class SettingsWindow(QDialog):
             "VPET_ENABLED": self.vpet_check.isChecked(),
             "VPET_SHOW_BALL": self.vpet_show_ball_check.isChecked(),
             "PET_UPDATE_CHANNEL": str(self.pet_channel_combo.currentData() or "stable"),
-            "PANEL_AUTO_COLLAPSE_ON_DEACTIVATE": self.panel_auto_collapse_check.isChecked(),
             "AUTO_START_ENABLED": self.autostart_check.isChecked(),
             "UPDATE_AUTO_CHECK_ENABLED": self.auto_check_updates.isChecked(),
             "UPDATE_CHANNEL": str(self.update_channel_combo.currentData() or "stable"),
@@ -2799,11 +3221,10 @@ class SettingsWindow(QDialog):
         # between providers does not wipe credentials.
         existing = config_manager.all_config()
         for provider_id, _provider_name in list_providers():
-            upper_id = provider_id.upper()
             provider_cls = PROVIDERS[provider_id]
             fields = list((getattr(provider_cls, "credential_fields", {}) or {}).keys())
             for field in fields:
-                key = f"{upper_id}_{field.upper()}"
+                key = provider_cls.credential_key(field)
                 if key in values:
                     continue
                 if provider_id == "openai" or provider_id in existing.get("DISABLED_PROVIDER_IDS", []):
@@ -2939,11 +3360,14 @@ class SettingsWindow(QDialog):
             )
 
     def _test_connection(self) -> None:
+        if self._rendered_provider_id == "openai" and self._request_api_balance:
+            self._request_api_balance()
+            return
         try:
             values = self._values()
-            if self._rendered_provider_id == "openai":
+            if self._rendered_provider_id:
                 # 测试目标独立于当前来源；这份快照不写入配置。
-                values["ACTIVE_PROVIDER"] = "openai"
+                values["ACTIVE_PROVIDER"] = self._rendered_provider_id
             candidate = config_manager.validate_config(values)
         except Exception as exc:
             self._set_feedback(
@@ -2975,26 +3399,34 @@ class SettingsWindow(QDialog):
 
     def _connection_result(self, data: TokenData) -> None:
         self.test_button.setEnabled(self.credentials_card.isEnabled())
-        bind_text(self.test_button, "测试连接")
         worker = self._worker
         self._worker = None
+        bind_text(self.test_button, "查询余额" if self._rendered_provider_id == "openai" and self._request_api_balance else "测试连接")
+        if self._rendered_provider_id == "openai":
+            self._update_openai_acquire_controls()
         if worker is not None:
             tested = worker._config
             provider_id = str(tested.get("ACTIVE_PROVIDER", ""))
             current = self._values()
-            if provider_id == "openai":
-                current["ACTIVE_PROVIDER"] = self._rendered_provider_id
-            # 编辑保持可用，但旧测试成功不能替当前新凭据背书；无关外观设置不影响判断。
+            # 从设置首页查看其他平台时，测试目标是当前表单，保存用的主平台保持不变。
+            # 切换表单或改动凭据后，旧结果不能替新连接背书。
             if (
-                current.get("ACTIVE_PROVIDER") != provider_id
+                self._rendered_provider_id != provider_id
                 or provider_id in config_manager.get("DISABLED_PROVIDER_IDS", [])
-                or any(current.get(key) != value for key, value in tested.items() if key.startswith(provider_id.upper() + "_"))
+                or any(current.get(key) != value for key, value in tested.items() if (
+                    key.startswith(provider_id.upper() + "_")
+                    or (provider_id == "antigravity" and key.startswith("GEMINI_"))
+                ))
             ):
                 self._set_feedback(self.connection_feedback, "配置已变化，请重新测试连接。", "muted")
                 return
         if data.status in {"ok", "partial"}:
             if data.status == "ok":
-                self._set_feedback(self.connection_feedback, "连接成功。", "success")
+                desktop = (data.per_provider and data.per_provider[0].provider_id == "antigravity"
+                           and data.per_provider[0].account_label == "Antigravity Desktop")
+                self._set_feedback(self.connection_feedback, "已连接 Antigravity 桌面版。" if desktop else "连接成功。", "success")
+            elif any(error.code == "PARTIAL_QUOTA" for error in data.errors):
+                self._set_feedback(self.connection_feedback, "已连接部分来源，其他来源暂不可用", "warning")
             else:
                 # Collect all error messages from providers that had issues.
                 error_messages: list[str] = []
@@ -3007,6 +3439,8 @@ class SettingsWindow(QDialog):
                 )
         else:
             message = data.errors[0].message if data.errors else "连接失败"
+            if data.status == "not_configured" and data.per_provider and data.per_provider[0].provider_id == "antigravity":
+                message = "未检测到可用的反重力连接，请打开并登录 Antigravity 桌面版后重试"
             self._set_feedback(self.connection_feedback, message, "danger")
 
 

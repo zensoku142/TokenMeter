@@ -23,6 +23,9 @@ from api.providers.claude import ClaudeProvider
 from api.providers.codex import CodexProvider
 from api.providers.cursor import CursorProvider
 from api.providers.deepseek import DeepSeekProvider
+from api.providers.gemini import GeminiProvider
+from api.providers.google import GoogleProvider
+from api.providers.magpie import GeminiWebProvider
 from api.providers.mimo import MiMoProvider
 from api.providers.nayuto import NayutoProvider
 from api.providers.openai import OpenAIProvider
@@ -38,11 +41,15 @@ PROVIDERS: dict[str, type[Provider]] = {
     ClaudeProvider.id: ClaudeProvider,
     OpenAIProvider.id: OpenAIProvider,
     WorkBuddyProvider.id: WorkBuddyProvider,
+    GoogleProvider.id: GoogleProvider,
 }
+
+# 保留旧 ID 的直接调用兼容性，平台选择器与自动发现只遍历公开注册表。
+_LEGACY_GOOGLE = {"gemini": GeminiProvider, "gemini_web": GeminiWebProvider}
 
 
 def get_provider(provider_id: str, config: Mapping[str, Any] | None = None) -> Provider:
-    provider_cls = PROVIDERS.get(provider_id)
+    provider_cls = PROVIDERS.get(provider_id) or _LEGACY_GOOGLE.get(provider_id)
     if provider_cls is None:
         raise KeyError(f"未知 provider: {provider_id}")
     return provider_cls(config)
@@ -113,8 +120,8 @@ def active_providers(config: Mapping[str, Any] | None = None) -> Iterator[Provid
         if provider_ids:
             yield PROVIDERS[provider_ids[0]](config)
         return
-    if selected in registry:
-        yield PROVIDERS[selected](config)
+    if selected in registry or selected in _LEGACY_GOOGLE:
+        yield get_provider(selected, config)
         return
     # 配置校验通常会拦截未知值；若内存被外部调用方直接改写，仍安全回退到 DeepSeek。
     if registry:

@@ -128,8 +128,11 @@ def test_default_filter_shows_configured_but_search_can_find_unconfigured(picker
     picker.showPopup()
     assert picker.filter_buttons["configured"].isChecked()
     assert set(visible_ids(picker)) == {"deepseek", "claude"}
-    picker.search.setText("mi")
+    picker.search.setText("mimo")
     assert visible_ids(picker) == ["mimo"]
+    for query in ("gemini", "Gemini CLI", "Gemini Web", "Magpie", "反重力", "agy"):
+        picker.search.setText(query)
+        assert visible_ids(picker) == ["antigravity"]
     assert picker.filter_buttons["all"].isChecked()
     assert configured.call_count == 1
     picker.search.clear()

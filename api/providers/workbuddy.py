@@ -119,6 +119,7 @@ class WorkBuddyProvider(Provider):
             "BROWSER_NOT_CLOSED": "未能确认专用浏览器已退出，请重新连接 WorkBuddy",
             "CDP_NO_PAGE_TARGET": "请在专用小窗进入 WorkBuddy 的套餐与积分页后再完成采集",
             "AUTH_EXPIRED": "WorkBuddy 登录未完成或已失效，请在浏览器登录成功后再点击“完成采集”",
+            "PERMISSION_DENIED": "WorkBuddy 拒绝访问，请在官网确认账户能否查看积分",
             "NETWORK_TIMEOUT": "请求超时",
             "NETWORK_ERROR": "连接失败，请检查网络和平台地址",
         }.get(str(exc), "WorkBuddy 登录或积分读取失败，请重新登录后完成采集")
@@ -163,6 +164,9 @@ class WorkBuddyProvider(Provider):
             return None, error
         usage, usage_error = self.fetch_credit_usage()
         if usage is None:
+            # 同轮余额已通过认证，明细单独拒绝访问时仍应继续刷新余额，避免触发整个平台的失效退避。
+            if usage_error and usage_error.code in {"AUTH_EXPIRED", "PERMISSION_DENIED"}:
+                usage_error = replace(usage_error, code="USAGE_ACCESS_DENIED", message="余额已更新 · 使用明细暂不可用")
             return replace(quota, statistics_error=usage_error), None
         statistics = [
             QuotaMetric(item["title"], item["value"], value_kind=item.get("value_kind", ""))
@@ -221,8 +225,10 @@ class WorkBuddyProvider(Provider):
         except requests.RequestException:
             return error("NETWORK_ERROR", "连接失败，请检查网络和平台地址")
         try:
-            if response.status_code in (401, 403):
+            if response.status_code == 401:
                 return error("AUTH_EXPIRED", "WorkBuddy 登录已失效，请重新连接")
+            if response.status_code == 403:
+                return error("PERMISSION_DENIED", "WorkBuddy 拒绝访问，请在官网确认账户能否查看积分")
             if response.status_code == 429:
                 return error("RATE_LIMITED", "请求过于频繁，请稍后重试")
             if response.status_code >= 500:

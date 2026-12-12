@@ -6,11 +6,17 @@ from typing import Any
 
 PROVIDER_IDS = (
     "deepseek", "mimo", "codex", "cursor", "nayuto", "claude", "openai", "workbuddy",
+    "antigravity",
 )
 REMOVED_PROVIDER_IDS = (
     "openrouter", "moonshot", "copilot", "zai", "kimi", "minimax", "elevenlabs",
-    "gemini", "antigravity",
 )
+
+
+def connection_id(provider_id: str) -> str:
+    # 仅合并连接选择，日志统计仍保留各客户端的标识。
+    return "antigravity" if provider_id in {"gemini", "gemini_web"} else provider_id
+
 
 SECRET_KEYS = (
     "DEEPSEEK_API_KEY",
@@ -97,12 +103,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "MINIMAX_BASE": "https://api.minimax.io/v1",
     "ELEVENLABS_API_KEY": "",
     "ELEVENLABS_BASE": "https://api.elevenlabs.io/v1",
-    "GEMINI_ACCESS_TOKEN": "",
-    "GEMINI_CREDENTIALS_FILE": "",
-    "GEMINI_PROJECT_ID": "",
     "CLAUDE_ACCESS_TOKEN": "",
     "CLAUDE_CREDENTIALS_FILE": "",
     "ANTIGRAVITY_STATUSLINE_FILE": "",
+    "ANTIGRAVITY_MAGPIE_USER": "",
+    "GEMINI_WEB_MAGPIE_USER": "",
+    "GEMINI_ACCESS_TOKEN": "",
+    "GEMINI_CREDENTIALS_FILE": "",
+    "GEMINI_PROJECT_ID": "",
     "REFRESH_INTERVAL": 60_000,
     "QUOTA_ALERT_ENABLED": False,
     "QUOTA_ALERT_THRESHOLD": 10,
@@ -142,8 +150,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "UI_LIGHT_ACCENT_COLOR": "#2F72E8",
     "UI_DARK_ACCENT_COLOR": "#3478F6",
     "UI_CUSTOM_COLORS": [],
-    "UI_LIGHT_PANEL_OPACITY": 100,
-    "UI_DARK_PANEL_OPACITY": 100,
+    # 原生磨砂默认使用能透出背景变化的档位。
+    "UI_LIGHT_PANEL_OPACITY": 70,
+    "UI_DARK_PANEL_OPACITY": 70,
+    "UI_LIGHT_BASIC_TRANSPARENCY": 12,
+    "UI_DARK_BASIC_TRANSPARENCY": 16,
     "UI_GLASS_EFFECT": True,
     "UPDATE_AUTO_CHECK_ENABLED": True,
     "UPDATE_CHANNEL": "stable",
@@ -206,6 +217,8 @@ FIELD_META: dict[str, dict[str, Any]] = {
     "UI_CUSTOM_COLORS": {"kind": "color_list"},
     "UI_LIGHT_PANEL_OPACITY": {"kind": "int", "min": 70, "max": 100},
     "UI_DARK_PANEL_OPACITY": {"kind": "int", "min": 70, "max": 100},
+    "UI_LIGHT_BASIC_TRANSPARENCY": {"kind": "int", "min": 0, "max": 25},
+    "UI_DARK_BASIC_TRANSPARENCY": {"kind": "int", "min": 0, "max": 25},
     "UI_GLASS_EFFECT": {"kind": "bool"},
     "UPDATE_AUTO_CHECK_ENABLED": {"kind": "bool"},
     "MINUTE_USAGE_CHART_TYPE": {"kind": "choice", "choices": ("bar", "line")},

@@ -12,7 +12,7 @@ from PySide6.QtGui import QPainter
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
-from api.providers.base import FetchError, QuotaWindow
+from api.providers.base import FetchError, QuotaMetric, QuotaWindow
 from config import runtime as config_manager
 from config import state
 from config.defaults import DEFAULT_CONFIG
@@ -21,7 +21,7 @@ from ui.formatting import format_money, format_openai_balance
 from ui.i18n import bind_text, configure_language
 from ui.light_ring import LightRingWidget, ring_value
 from ui.provider_overview import ProviderOverview, openai_balance_details, openai_status_message
-from ui.qt_panel import ANNUAL_PANEL_HEIGHT, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, MainPanel
+from ui.qt_panel import PANEL_HEIGHT, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, MainPanel
 from ui.qt_theme import configure_theme, current_theme
 
 APP = QApplication.instance() or QApplication([])
@@ -55,10 +55,66 @@ def snapshot(provider="openai", **values):
 def codex_panel():
     panel = MainPanel()
     panel.update_data(snapshot("codex", quota_windows=[QuotaWindow("week", "周额度", 10)]))
-    panel.resize(PANEL_MAX_WIDTH, ANNUAL_PANEL_HEIGHT)
+    panel.resize(PANEL_MAX_WIDTH, PANEL_HEIGHT)
     panel.show()
     APP.processEvents()
     return panel
+
+
+@pytest.mark.parametrize("plan", ["pro", "prolite", "Pro Lite", "pro_lite"])
+def test_pro_balance_below_expiry_does_not_relabel_codex_credits(plan, qtbot):
+    panel = MainPanel()
+    qtbot.addWidget(panel)
+    panel.resize(PANEL_MIN_WIDTH, PANEL_HEIGHT)
+    panel.update_data(snapshot(
+        "codex", account_plan=plan, account_plan_active_until=SUCCESS_AT + timedelta(days=30),
+        quota_windows=[QuotaWindow("week", "每周额度", 10)],
+        quota_metrics=[QuotaMetric("可用 Credits", "156")],
+    ))
+    panel.show()
+    APP.processEvents()
+    assert panel.codex_api_row.isVisible()
+    assert panel.codex_api_connect.isVisible() and panel.codex_api_value.text() == ""
+    assert panel.codex_api_connect.text() == "设置"
+    assert panel.account_metric.value.text() == "156"
+    request = QSignalSpy(panel.api_connection_requested)
+    panel.codex_api_connect.click()
+    assert request.count() == 1
+    panel.set_openai_balance(snapshot(), connected=True)
+    APP.processEvents()
+    assert panel.month_card.geometry().bottom() < panel.codex_api_row.y()
+    assert panel.codex_api_row.geometry().bottom() < panel.account_metric.y()
+    assert panel.codex_api_value.displayed_text() == "$24.85"
+    assert "组织 …1234" in panel.codex_api_row.toolTip()
+    assert "赠金和充值" in panel.codex_api_row.toolTip()
+    assert not panel.openai_balance_text.isVisible()
+    assert not panel.codex_api_connect.isVisible()
+    assert panel.account_metric.value.text() == "156"
+    panel.update_data(snapshot("codex", account_plan="plus"))
+    assert panel.codex_api_row.isHidden() and not panel.codex_api_value.text()
+
+
+def test_pro_api_balance_states_do_not_keep_another_organizations_value(qtbot):
+    panel = MainPanel()
+    qtbot.addWidget(panel)
+    panel.set_openai_balance(snapshot(balance_cny=0), connected=True)
+    panel.update_data(snapshot("codex", account_plan="prolite"))
+    panel.show()
+    APP.processEvents()
+    assert panel.codex_api_value.text() == "$0.00"
+    panel.set_openai_balance(snapshot(is_stale=True, status="error"), connected=True)
+    assert panel.codex_api_value.text() == "$24.85" and "未更新" in panel.codex_api_title.text()
+    panel.set_openai_balance(snapshot(is_stale=True, refresh_error_codes=("AUTH_EXPIRED",)), connected=True)
+    assert panel.codex_api_value.text() == "" and panel.codex_api_connect.accessibleName() == "重新查询 API 余额"
+    panel.set_openai_balance(None, connected=True, organization="组织 …5678")
+    assert panel.codex_api_value.text() == "--"
+    assert "1234" not in panel.codex_api_row.toolTip()
+    assert "5678" in panel.codex_api_value.accessibleDescription()
+    panel.set_openai_balance(None, connected=False)
+    assert not panel.codex_api_value.text()
+    assert "5678" not in panel.codex_api_value.accessibleDescription()
+    panel.update_data(snapshot("claude", account_plan="pro"))
+    assert panel.codex_api_row.isHidden() and panel.openai_balance_text.isHidden()
 
 
 @pytest.mark.parametrize("value,expected", [

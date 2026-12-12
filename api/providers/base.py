@@ -68,6 +68,8 @@ class QuotaWindow:
     resets_at: datetime | None = None
     window_minutes: int | None = None
     detail: str = ""
+    # 仅在来源提供同一额度窗口的历史读数时绘图，不从 Token 数反推额度。
+    remaining_history: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -157,6 +159,11 @@ class Provider:
     balance_label = "账户余额"
     balance_description = "账户可用余额"
     credential_fields: dict[str, dict[str, Any]] = {}
+
+    @classmethod
+    def credential_key(cls, field: str) -> str:
+        # 合并配置入口后仍沿用原有的密钥名，避免把 Gemini OAuth 当成普通字段写进 JSON。
+        return cls.credential_fields.get(field, {}).get("config_key") or f"{cls.id.upper()}_{field.upper()}"
 
     def __init__(self, config: Mapping[str, Any] | None = None) -> None:
         self._config = config

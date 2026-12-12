@@ -6,11 +6,11 @@ from unittest.mock import Mock, patch
 
 import pytest
 import requests
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton, QToolButton
 
 from api.providers import PROVIDERS, get_provider
 from api.providers.api_balance import MoonshotProvider, OpenRouterProvider
-from api.providers.base import Provider, ProviderSummary, _decimal, safe_int
+from api.providers.base import Provider, ProviderSummary, QuotaWindow, _decimal, safe_int
 from config import runtime as config_manager
 from config.defaults import DEFAULT_CONFIG, FIELD_META, PROVIDER_IDS, SECRET_KEYS
 from config.store import public_values, validate_config
@@ -75,12 +75,92 @@ def test_registry_configuration_and_secret_storage_are_in_sync():
         values = validate_config({"ACTIVE_PROVIDER": provider_id, "BACKGROUND_PROVIDER_IDS": [provider_id]})
         assert values["ACTIVE_PROVIDER"] == provider_id
         for field, meta in provider_cls.credential_fields.items():
-            key = f"{provider_id.upper()}_{field}"
+            key = provider_cls.credential_key(field)
             assert key in DEFAULT_CONFIG
             if meta.get("secret"):
                 assert key in SECRET_KEYS
                 assert FIELD_META[key]["secret"]
                 assert key not in public_values({key: "synthetic-secret"})
+
+
+@pytest.mark.parametrize("source", ["antigravity", "gemini"])
+@pytest.mark.parametrize("language,theme", [("zh-cn", "dark"), ("en", "light")])
+def test_google_quotas_use_standard_subscription_layout_and_all_limits(isolated, source, language, theme):
+    provider_id = "antigravity"
+    configure_language(isolated, language)
+    configure_theme(isolated, theme)
+    panel = MainPanel()
+    panel.resize(440, panel.height())
+    windows = [
+        QuotaWindow("gemini-5h", "Gemini · 5 小时额度", 10, window_minutes=300),
+        QuotaWindow("gemini-weekly", "Gemini · 周额度", 30, window_minutes=10_080),
+        QuotaWindow("3p-5h", "Claude/GPT · 5 小时额度", 40, window_minutes=300),
+        QuotaWindow("3p-weekly", "Claude/GPT · 周额度", 100, window_minutes=10_080),
+    ] if source == "antigravity" else [
+        QuotaWindow(f"cli:{i}", f"Gemini CLI · gemini-{i}-flash-lite-preview", i * 10) for i in range(1, 6)
+    ]
+    data = TokenData(
+        status="ok", last_success_at=datetime.now(), quota_source="interface",
+        account_plan="Code Assist Enterprise" if source == "gemini" else "",
+        per_provider=[PerProviderData(provider_id, PROVIDERS[provider_id].name)],
+        quota_windows=windows,
+    )
+    panel.update_data(data)
+    panel.show()
+    isolated.processEvents()
+    assert panel.today_card.value.text() == "90%"
+    assert all(widget.isVisible() for widget in (
+        panel.statistics, panel.account_card, panel.trend_card, panel.activity_card, *panel.quota_rows,
+    ))
+    assert panel.activity_stack.currentWidget() is panel.activity
+    assert panel.body_scroll.horizontalScrollBar().maximum() == 0
+    assert panel.all_quotas_button.isVisible()
+    panel.all_quotas_button.click()
+    isolated.processEvents()
+    dialog = panel._quota_details
+    assert dialog.isVisible() and len(dialog.progress_bars) == len(windows)
+    assert dialog.progress_bars[-1].value() == (100 - windows[-1].used_percent) * 10
+    data.quota_windows = windows[:1]
+    panel.update_data(data)
+    assert len(dialog.progress_bars) == 1
+    panel.update_data(TokenData(per_provider=[PerProviderData("codex", "Codex")]))
+    assert not dialog.isVisible() and not panel.all_quotas_button.isVisible()
+    panel.close()
+
+
+def test_one_google_entry_keeps_legacy_settings_and_hides_manual_fields(isolated, monkeypatch):
+    original = validate_config({
+        "ACTIVE_PROVIDER": "gemini_web",
+        "BACKGROUND_PROVIDER_IDS": ["gemini", "antigravity", "gemini_web"],
+        "GEMINI_PROJECT_ID": "demo-project", "GEMINI_ACCESS_TOKEN": "synthetic",
+        "GEMINI_WEB_MAGPIE_USER": "demo-web", "ANTIGRAVITY_MAGPIE_USER": "demo-ag",
+    })
+    assert original["ACTIVE_PROVIDER"] == "antigravity"
+    assert original["BACKGROUND_PROVIDER_IDS"] == ["antigravity"]
+    monkeypatch.setattr(config_manager, "_config", original)
+    window = SettingsWindow()
+    window._autosave_ready = False
+    window._save_timer.stop()
+    window.open_provider("antigravity")
+    window.show()
+    isolated.processEvents()
+    assert window.provider_combo.findData("gemini") == window.provider_combo.findData("gemini_web") == -1
+    assert window.provider_combo.currentText() == "Gemini"
+    assert window.test_button.isVisible()
+    advanced = window.findChild(QToolButton, "googleAdvanced")
+    assert not advanced.isChecked()
+    assert not any(field.isVisible() for field in window._provider_widgets.values())
+    advanced.click()
+    assert all(field.isVisible() for field in window._provider_widgets.values())
+    assert window._provider_widgets["PROJECT_ID"].text() == "demo-project"
+    window._provider_widgets["ACCESS_TOKEN"].setText("changed")
+    advanced.click()
+    values = window._values()
+    assert values["GEMINI_ACCESS_TOKEN"] == "changed"
+    assert values["GEMINI_WEB_MAGPIE_USER"] == "demo-web"
+    assert values["ANTIGRAVITY_MAGPIE_USER"] == "demo-ag"
+    assert "changed" not in str(public_values(values))
+    window.close()
 
 
 @pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity", "sNaN"])
@@ -121,7 +201,7 @@ def test_new_provider_settings_keep_secrets_masked_and_explain_support(isolated,
     window = SettingsWindow()
     window._autosave_ready = False
     window._save_timer.stop()
-    for provider_id in ("claude",):
+    for provider_id in ("claude", "antigravity"):
         index = window.provider_combo.findData(provider_id)
         assert index >= 0
         window.provider_combo.setCurrentIndex(index)
@@ -134,7 +214,9 @@ def test_new_provider_settings_keep_secrets_masked_and_explain_support(isolated,
                 assert editor.echoMode() == QLineEdit.EchoMode.Password
     assert set(window.background_provider_checks) == set(PROVIDER_IDS)
     layout = next(iter(window.background_provider_checks.values())).parentWidget().layout()
-    assert layout.columnCount() == 2
+    assert layout.columnCount() == 3
+    assert layout.itemAtPosition(2, 2).widget() is window.background_provider_checks["antigravity"]
+    assert "gemini" not in window.background_provider_checks and "gemini_web" not in window.background_provider_checks
     # 表单保存仅需元数据，不能为每个供应商创建未关闭的网络连接池。
     with patch("api.providers.api_balance.build_session", side_effect=AssertionError("session leak")):
         window._values()

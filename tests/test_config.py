@@ -440,8 +440,8 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(values["UI_SYNC_ACCENT_COLOR"])
         self.assertEqual(values["UI_LIGHT_ACCENT_COLOR"], "#3478F6")
         self.assertEqual(values["UI_DARK_ACCENT_COLOR"], "#3478F6")
-        self.assertEqual(values["UI_LIGHT_PANEL_OPACITY"], 100)
-        self.assertEqual(values["UI_DARK_PANEL_OPACITY"], 100)
+        self.assertEqual(values["UI_LIGHT_PANEL_OPACITY"], 70)
+        self.assertEqual(values["UI_DARK_PANEL_OPACITY"], 70)
         self.assertEqual(
             config_manager.validate_config(
                 {
@@ -735,6 +735,29 @@ class ConfigTests(unittest.TestCase):
                 self.assertNotIn("DEEPSEEK_API_KEY", saved)
             finally:
                 config_manager._config = old_config
+
+    def test_basic_transparency_loads_old_config_and_saves_independently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            previous = {"UI_LIGHT_PANEL_OPACITY": 80, "UI_DARK_PANEL_OPACITY": 93}
+            config_path.write_text(json.dumps(previous), encoding="utf-8")
+            with (
+                patch.object(config_manager, "CONFIG_PATH", config_path),
+                patch.object(config_manager, "_config", config_manager.DEFAULT_CONFIG.copy()),
+                patch.object(config_manager, "_read_credential", return_value=""),
+            ):
+                original = config_manager.load_config()
+                self.assertEqual(original["UI_LIGHT_BASIC_TRANSPARENCY"], 12)
+                self.assertEqual(original["UI_DARK_BASIC_TRANSPARENCY"], 16)
+                self.assertEqual(config_manager.save_ui_basic_transparency("dark", 25), 25)
+                for invalid in (-1, 26):
+                    with self.assertRaises(ValueError):
+                        config_manager.save_ui_basic_transparency("dark", invalid)
+                restored = config_manager.load_config()
+                self.assertEqual(restored["UI_DARK_BASIC_TRANSPARENCY"], 25)
+                self.assertEqual(restored["UI_LIGHT_BASIC_TRANSPARENCY"], 12)
+                for key, value in previous.items():
+                    self.assertEqual(restored[key], value)
 
     def test_accent_sync_and_separate_colors_survive_reload(self):
         temp_root = Path.cwd() / ".test-appdata" / "tmp"

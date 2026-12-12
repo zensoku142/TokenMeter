@@ -84,7 +84,10 @@ def sum_usage_amount(item: dict[str, Any], allowed_types: set[str] = TOKEN_TYPES
     if not isinstance(usages, list):
         return total
     for usage in usages:
-        if not isinstance(usage, dict) or usage.get("type") not in allowed_types:
+        # 数组和对象不可哈希，直接做集合查找会让同批有效用量也无法汇总。
+        if not isinstance(usage, dict) or not isinstance(usage.get("type"), str):
+            continue
+        if usage["type"] not in allowed_types:
             continue
         try:
             total += _decimal(usage.get("amount"))
@@ -211,10 +214,11 @@ def _monthly_totals_from_payloads(
                 if not isinstance(usages, list):
                     continue
                 for usage in usages:
-                    if not isinstance(usage, dict):
+                    # 缺失值不能把已有月度摘要覆盖为零；显式的 0 仍是有效明细。
+                    if not isinstance(usage, dict) or usage.get("amount") in (None, ""):
                         continue
                     try:
-                        amount = _decimal(usage.get("amount"))
+                        amount = _decimal(usage["amount"])
                     except ValueError:
                         continue
                     usage_type = str(usage.get("type", ""))
@@ -301,8 +305,11 @@ def cost_breakdown_for_day(
                 for usage in usages:
                     if not isinstance(usage, dict) or usage.get("type") != "cost_cny":
                         continue
+                    # 未知费用不能作为分时估算的零基线，否则下次会重复计入当日累计费用。
+                    if usage.get("amount") in (None, ""):
+                        continue
                     try:
-                        amount = _decimal(usage.get("amount"))
+                        amount = _decimal(usage["amount"])
                     except ValueError:
                         config_manager.logger().warning("Skipped malformed minute cost amount")
                         continue
@@ -457,6 +464,7 @@ class TokenData:
     daily_usage: list[dict[str, Any]] = field(default_factory=list)
     daily_model_usage: list[dict[str, Any]] = field(default_factory=list)
     weekly_usage: list[dict[str, Any]] = field(default_factory=list)
+    local_breakdown: dict[int, list[QuotaMetric]] = field(default_factory=dict)
     minute_usage: list[dict[str, Any]] = field(default_factory=list)
     minute_usage_status: str = "unavailable"
     minute_usage_date: str = ""
@@ -475,6 +483,7 @@ class TokenData:
     refresh_error_codes: tuple[str, ...] = ()
     quota_forecast_enabled: bool = False
     quota_forecasts: dict[str, float] = field(default_factory=dict)
+    quota_token_forecasts: dict[str, int] = field(default_factory=dict)
 
     _last_snapshot: ClassVar["TokenData | None"] = None
     _provider_snapshots: ClassVar[dict[str, "TokenData"]] = {}
@@ -568,8 +577,11 @@ class TokenData:
                     value, error = None, _unexpected_fetch_error(provider.id, source, exc)
                 if value is not None:
                     successes += 1
-                if isinstance(value, ProviderQuota) and value.statistics_error:
-                    per.errors.append(value.statistics_error)
+                if isinstance(value, ProviderQuota):
+                    if provider.id == "antigravity":
+                        per.account_label = value.account_label
+                    if value.statistics_error:
+                        per.errors.append(value.statistics_error)
                 if error:
                     per.errors.append(error)
             if should_stop and should_stop():
@@ -913,7 +925,16 @@ class TokenData:
             reset_cache = getattr(provider, "reset_refresh_cache", None)
             if reset_cache is not None:
                 reset_cache()
-            return cls._fetch_with_provider(provider, today, lightweight, include_minute_history)
+            data = cls._fetch_with_provider(provider, today, lightweight, include_minute_history)
+            if provider.id in {"gemini", "antigravity"} and not provider.config_get("_ACCOUNT_PROFILE_ID"):
+                # 本机日志没有可靠的账户归属，不能写入某个独立账户的历史或让日志异常阻断额度。
+                from data.google_usage import attach_usage
+
+                try:
+                    attach_usage(data, provider.id, today or date.today())
+                except (OSError, ValueError, OverflowError):
+                    config_manager.logger().warning("Local usage unavailable: provider=%s", provider.id)
+            return data
         finally:
             close = getattr(provider, "close", None)
             if close is not None:

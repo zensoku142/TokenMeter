@@ -134,12 +134,13 @@ def test_visible_model_legend_click_refreshes_selection_style_and_chart():
         chart = panel.speed_chart
         first, second = chart.legend_buttons["model-a"], chart.legend_buttons["model-b"]
         subtext = QColor(current_theme().subtext).name()
-        disabled = QColor(current_theme().disabled).name()
+        muted = QColor(current_theme().muted).name()
         assert chart._selected_model == "model-a"
         assert first.font().bold() and not second.font().bold()
         assert first.palette().color(QPalette.ColorRole.ButtonText).name() == subtext
-        assert second.palette().color(QPalette.ColorRole.ButtonText).name() == disabled
-        assert "最近 ≈25.0" in chart.summary.text()
+        assert second.palette().color(QPalette.ColorRole.ButtonText).name() == muted
+        assert chart.latest_value.text() == "80 t/s"
+        assert "最近 ≈25.0" in chart.summary.toolTip()
         assert "均速 ≈60.0" in chart.summary.text()
         before = chart.plot.grab().toImage()
 
@@ -148,13 +149,14 @@ def test_visible_model_legend_click_refreshes_selection_style_and_chart():
         assert second.isChecked() and second.font().bold()
         assert not first.isChecked() and not first.font().bold()
         assert second.palette().color(QPalette.ColorRole.ButtonText).name() == subtext
-        assert first.palette().color(QPalette.ColorRole.ButtonText).name() == disabled
+        assert first.palette().color(QPalette.ColorRole.ButtonText).name() == muted
         selected = second.icon().pixmap(8, 8).toImage()
         unselected = first.icon().pixmap(8, 8).toImage()
         assert selected.pixelColor(3, 3).name() == QColor(current_theme().accent).name()
         assert unselected.pixelColor(3, 3).name() == QColor(current_theme().muted).name()
         assert [point["speed"] for point in chart._points] == [30, 25]
-        assert "最近 ≈25.0" in chart.summary.text()
+        assert chart.latest_value.text() == "25 t/s"
+        assert "最近 ≈25.0" in chart.summary.toolTip()
         assert "均速 ≈26.7" in chart.summary.text()
         assert chart.plot.grab().toImage() != before
 
@@ -174,7 +176,7 @@ def test_visible_model_legend_click_refreshes_selection_style_and_chart():
 
 
 @pytest.mark.parametrize("mode,accent", [("light", "#A42ACB"), ("dark", "#30B57B")])
-def test_speed_models_and_average_line_use_current_theme_accent(mode, accent):
+def test_speed_latest_bar_and_model_use_current_theme_accent(mode, accent):
     configure_theme(APP, mode, light_accent=accent, dark_accent=accent)
     stamp = datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0)
     rows = [speed_row(stamp + timedelta(minutes=5 * index), 400 + index * 50, 10000, model)
@@ -191,9 +193,9 @@ def test_speed_models_and_average_line_use_current_theme_accent(mode, accent):
             assert chart._selected_model == model
             assert chart._model_colors[model].name() == expected
             assert chart._model_colors[model].alpha() == 255
-            assert all(pg.mkPen(item.opts["pen"]).color().name() == expected for item in chart._candles)
-            assert all(pg.mkPen(item.opts["pen"]).color().name() == expected for item in chart._wicks)
-            assert pg.mkPen(chart._ma_line.opts["pen"]).color().name() == expected
+            brushes = chart._bars.opts["brushes"]
+            assert brushes[-1].color().name() == expected
+            assert all(brush.color().alpha() < 128 for brush in brushes[:-1])
             nav = next(item for item in chart.navigator.items() if isinstance(item, pg.BarGraphItem))
             assert pg.mkBrush(nav.opts["brush"]).color().name() == expected
             swatch = chart.legend_buttons[model].icon().pixmap(8, 8).toImage()
@@ -248,9 +250,8 @@ def test_chart_uses_weighted_model_buckets_and_clickable_legend_without_zero_sam
     assert chart.legend_buttons["model-a"].isChecked()
     assert not chart.legend_buttons["model-b"].isChecked()
     assert [point["x"] for point in chart._points] == [0, 1]
-    assert chart._points[0]["open"] == 100
-    assert chart._points[0]["high"] == 100 and chart._points[0]["low"] == 10
-    assert chart._points[-1]["open"] == 10 and chart._points[-1]["speed"] == 60
+    assert chart._points[0]["high"] == 100
+    assert chart._bars.opts["height"] == [10, 60]
     assert chart.plot.getAxis("bottom").tickStrings([0, 1], 1, 1) == ["10:00", "11:00"]
     assert "均速 ≈45.0" in chart.summary.text()
     assert not chart.findChildren(QComboBox)
@@ -274,7 +275,7 @@ def test_chart_uses_weighted_model_buckets_and_clickable_legend_without_zero_sam
     chart.close()
 
 
-def test_model_switch_keeps_kline_open_and_hover_within_selected_model():
+def test_model_switch_keeps_speed_bars_and_hover_within_selected_model():
     stamp = datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0)
     chart = TokenSpeedChart()
     chart.set_rows([speed_row(stamp, 400, 10000, "model-a"),
@@ -284,16 +285,15 @@ def test_model_switch_keeps_kline_open_and_hover_within_selected_model():
                    stamp.date().isoformat())
     primary = list(chart._hover_primary.values())
     assert [point["model"] for point in primary] == ["model-b", "model-b"]
-    assert [point["open"] for point in primary] == [60, 60]
     assert [point["speed"] for point in primary] == [60, 20]
     chart.legend_buttons["model-a"].click()
     assert all(point["model"] == "model-a" for point in chart._points)
     assert list(chart._hover_primary) == [0, 1]
-    assert [point["open"] for point in chart._points] == [40, 40]
     assert [point["speed"] for point in chart._points] == [40, 30]
     assert chart.plot.getAxis("bottom").minutes == [600, 610]
     nav_bars = next(item for item in chart.navigator.items() if isinstance(item, pg.BarGraphItem))
     assert nav_bars.opts["height"] == [40, 30]
+    assert chart._bars.opts["height"] == nav_bars.opts["height"]
     chart._show_hover(chart._points[1], QPoint(100, 50))
     assert chart.tooltip.model_label.text() == "model-a"
     assert chart.tooltip.total_label.text() == "≈30.0 token/s"
@@ -341,13 +341,13 @@ def test_dense_speed_chart_navigates_without_permanent_main_line_dots():
     dots = [item for item in chart._items if isinstance(item, pg.ScatterPlotItem) and item is not chart._hover_marker]
     assert sum(len(item.data) for item in dots) == 0
     assert not chart.navigator.isHidden()
-    assert chart.region.getRegion() == pytest.approx((47.5, 71.5))
+    assert chart.region.getRegion() == pytest.approx((64.5, 71.5))
     chart.region.setRegion((10, 20))
     assert chart.plot.getViewBox().viewRange()[0] == pytest.approx([10, 20])
-    zoom_width = chart._candles[0].opts["width"]
+    zoom_width = chart._bars.opts["width"]
     chart.region.setRegion((-0.5, 71.5))
-    dense_width = chart._candles[0].opts["width"]
-    assert dense_width <= 0.56
+    dense_width = chart._bars.opts["width"]
+    assert dense_width <= 0.84
     assert zoom_width < dense_width
     assert len(chart._points) == 72
     chart.plot.getViewBox().setXRange(30, 40, padding=0)
@@ -358,10 +358,10 @@ def test_dense_speed_chart_navigates_without_permanent_main_line_dots():
     assert not chart._hover_marker.isVisible()
     chart.legend_buttons["model-b"].click()
     assert len(chart._points) == 8
-    assert chart.region.getRegion() == pytest.approx((-0.5, 7.5))
+    assert chart.region.getRegion() == pytest.approx((0.5, 7.5))
     chart.legend_buttons["model-a"].click()
     assert len(chart._points) == 72
-    assert chart.region.getRegion() == pytest.approx((47.5, 71.5))
+    assert chart.region.getRegion() == pytest.approx((64.5, 71.5))
     chart.close()
 
 
@@ -461,7 +461,7 @@ def test_nayuto_speed_uses_verified_duration_without_affecting_billing():
     assert payloads
 
 
-def test_latest_valid_request_survives_shorter_request_and_kline_uses_real_samples():
+def test_latest_valid_request_survives_shorter_request_and_bars_use_real_samples():
     stamp = datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0)
     chart = TokenSpeedChart()
     rows = [speed_row(stamp, 400, 10000),
@@ -470,41 +470,46 @@ def test_latest_valid_request_survives_shorter_request_and_kline_uses_real_sampl
             speed_row(stamp + timedelta(minutes=5), 500, 10000),
             speed_row(stamp + timedelta(minutes=6), 100, 10000, "short-model")]
     chart.set_rows(rows, stamp.date().isoformat())
-    assert "最近 ≈50.0" in chart.summary.text()
+    assert "最近 ≈50.0" in chart.summary.toolTip()
     assert "10:05:00" in chart.summary.toolTip() and "model-a" in chart.summary.toolTip()
     first, second = chart._points
-    assert (first["open"], first["high"], first["low"], first["speed"]) == (40, 60, 30, 30)
-    assert (second["open"], second["high"], second["low"], second["speed"]) == (30, 50, 30, 50)
-    assert len(chart._candles) == 2
+    assert (first["high"], first["speed"]) == (60, 30)
+    assert (second["high"], second["speed"]) == (50, 50)
+    assert chart._bars.opts["height"] == [30, 50]
     chart.set_rows(rows[:-1], stamp.date().isoformat())
-    assert "最近 ≈50.0" in chart.summary.text()
+    assert "最近 ≈50.0" in chart.summary.toolTip()
     chart.legend_buttons["model-a"].click()
-    assert "最近 ≈50.0" in chart.summary.text()
+    assert "最近 ≈50.0" in chart.summary.toolTip()
     chart.close()
 
 
-def test_kline_ma5_uses_only_five_observed_intervals():
+def test_speed_tooltip_ma5_uses_only_five_observed_intervals():
     stamp = datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0)
     chart = TokenSpeedChart()
     rows = [speed_row(stamp + timedelta(minutes=5 * index), 200, duration)
             for index, duration in enumerate([10000, 8000, 5000, 4000, 2000, 1000])]
     chart.set_rows(rows, stamp.date().isoformat())
     assert [point["speed"] for point in chart._points] == [20, 25, 40, 50, 100, 200]
-    assert list(chart._ma_line.xData) == [4, 5]
-    assert list(chart._ma_line.yData) == [47, 83]
+    chart._show_hover(chart._points[4], QPoint(70, 60))
+    assert "≈47.0" in chart.tooltip.speed_average_label.text()
+    chart._show_hover(chart._points[5], QPoint(100, 60))
+    assert "≈83.0" in chart.tooltip.speed_average_label.text()
     other_rows = [speed_row(stamp + timedelta(minutes=5 * index), 400, 1000, "model-b")
                   for index in range(6)]
     chart.set_rows([*rows, *other_rows], stamp.date().isoformat())
     assert {point["model"] for point in chart._points} == {"model-a"}
-    assert list(chart._ma_line.yData) == [47, 83]
+    chart._show_hover(chart._points[5], QPoint(100, 60))
+    assert "≈83.0" in chart.tooltip.speed_average_label.text()
     chart.legend_buttons["model-b"].click()
     assert {point["model"] for point in chart._points} == {"model-b"}
-    assert list(chart._ma_line.yData) == [400, 400]
+    chart._show_hover(chart._points[5], QPoint(100, 60))
+    assert "≈400.0" in chart.tooltip.speed_average_label.text()
     chart.legend_buttons["model-a"].click()
-    assert list(chart._ma_line.yData) == [47, 83]
+    chart._show_hover(chart._points[5], QPoint(100, 60))
+    assert "≈83.0" in chart.tooltip.speed_average_label.text()
     chart.set_rows(rows[:4], stamp.date().isoformat())
-    assert chart._ma_line is None
-    assert chart.ma_label.isHidden()
+    chart._show_hover(chart._points[-1], QPoint(100, 60))
+    assert chart.tooltip.speed_average_label.isHidden()
     chart.close()
 
 
@@ -514,11 +519,11 @@ def test_latest_failed_request_does_not_hide_valid_speed_and_cached_label_is_cle
     rows = [speed_row(stamp, 400, 10000),
             {**speed_row(stamp + timedelta(seconds=30), 600, 10000, "failed-model"), "status": "failed"}]
     chart.set_rows(rows, stamp.date().isoformat())
-    assert "最近 ≈40.0" in chart.summary.text()
+    assert "最近 ≈40.0" in chart.summary.toolTip()
     assert "model-a" in chart.summary.toolTip()
     assert len(chart._points) == 1
     chart.set_rows(rows, stamp.date().isoformat(), status="failed")
-    assert "缓存 ≈40.0" in chart.summary.text()
+    assert "缓存 ≈40.0" in chart.summary.toolTip()
     chart.close()
 
 
@@ -530,12 +535,12 @@ def test_latest_speed_is_chosen_by_timestamp_and_empty_when_no_valid_request():
             speed_row(stamp, 400, 10000, "older-valid"),
             {**speed_row(stamp + timedelta(minutes=3), 500, 10000, "failed"), "status": "failed"}]
     chart.set_rows(rows, stamp.date().isoformat())
-    assert "最近 ≈60.0" in chart.summary.text()
+    assert "最近 ≈60.0" in chart.summary.toolTip()
     assert "10:01:00" in chart.summary.toolTip() and "newest-valid" in chart.summary.toolTip()
     chart.legend_buttons["newest-valid"].click()
-    assert "最近 ≈60.0" in chart.summary.text()
+    assert "最近 ≈60.0" in chart.summary.toolTip()
     chart.set_rows([rows[0], rows[3]], stamp.date().isoformat())
-    assert "最近 --" in chart.summary.text()
+    assert chart.latest_value.text() == "--"
     chart.close()
 
 
@@ -601,7 +606,7 @@ def test_speed_tab_uses_model_legends_and_keeps_date_refresh_theme_and_other_tab
         assert panel.speed_chart._points[0]["model"] == "model-a"
         assert sum(button.isChecked() for button in buttons) == 1
         controls = [panel.activity_mode_segment, panel.minute_date_edit, panel.minute_estimate_label,
-                    panel.speed_legend_slot, panel.quota_details_button]
+                    panel.speed_legend_slot]
         rects = [QRect(control.mapTo(panel, QPoint()), control.size()) for control in controls if control.isVisible()]
         assert panel.width() == width
         assert all(rect.left() >= 0 and rect.right() < width for rect in rects)

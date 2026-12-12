@@ -234,7 +234,7 @@ def test_codex_panel_shows_local_minutes_and_keeps_quota_cards_on_refresh(width,
         app.processEvents()
         assert panel.width() == width
         controls = [panel.activity_mode_segment, panel.minute_date_edit, panel.minute_estimate_label,
-                    *panel.minute_legend_buttons.values(), panel.activity_summary, panel.quota_details_button]
+                    *panel.minute_legend_buttons.values(), panel.activity_summary]
         bounds = [QRect(control.mapTo(panel, QPoint()), control.size())
                   for control in controls if control.isVisible()]
         assert all(rect.left() >= 0 and rect.right() < panel.width() for rect in bounds)
@@ -247,10 +247,11 @@ def test_codex_panel_shows_local_minutes_and_keeps_quota_cards_on_refresh(width,
         assert "test-model" in panel.minute_chart.tooltip_text(672)
         assert "消耗金额　--" in panel.minute_chart.tooltip_text(672)
         assert panel.today_card.title_label.text() == "5 小时额度"
-        assert panel.today_card.value.text() == "剩余 75%"
+        assert panel.today_card.value.text() == "75%"
+        assert panel.quota_remaining_label.text() == "剩余"
         panel.update_data(data)
         assert panel._activity_view == "minute"
-        assert panel.today_card.value.text() == "剩余 75%"
+        assert panel.today_card.value.text() == "75%"
         panel.annual_activity_button.click()
         assert panel.activity_summary.toolTip() == "来自 Codex 账号统计，不含本机估算"
         data.per_provider = [PerProviderData("cursor", "Cursor")]

@@ -22,6 +22,9 @@ _PROVIDER_BRANDS = {
     "alibaba": ("bailian-color.svg", "Alibaba", "Alibaba Cloud Bailian 阿里云 百炼 通义 千问"),
     "openai": ("openai.svg", "OpenAI API", "ChatGPT Open AI 开放平台"),
     "workbuddy": ("workbuddy.svg", "WorkBuddy", "腾讯 Buddy AI 积分"),
+    "antigravity": ("gemini-color.svg", "Gemini", "Google Gemini CLI Gemini Web Code Assist Magpie agy 谷歌 反重力 双子座 网页版"),
+    "gemini": ("gemini-color.svg", "Gemini CLI", "Google Code Assist 谷歌 双子座"),
+    "gemini_web": ("gemini-color.svg", "Gemini Web", "Google Magpie 谷歌 双子座 网页版"),
 }
 
 

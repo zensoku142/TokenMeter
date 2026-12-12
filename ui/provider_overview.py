@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from html import escape
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QPointF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -19,17 +19,22 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from api.providers import PROVIDERS
 from data.store import TokenData
+from ui.activity import compact_tokens
 from ui.formatting import (
+    compact_quota_windows,
     format_money,
     format_openai_balance,
     format_quota_metric,
     format_reset_countdown,
+    quota_tone,
     quota_used_percent,
 )
 from ui.i18n import bind_text, tr
+from ui.panel_card import PanelCard
 from ui.provider_branding import provider_icon
 from ui.qt_theme import current_theme, theme_controller
 
@@ -40,6 +45,7 @@ def openai_status_message(data: TokenData | None) -> str:
         return "等待首次更新"
     codes = set(data.refresh_error_codes) | {error.code for error in data.errors}
     reasons = (
+        ({"AUTH_PENDING"}, "正在复核登录状态"),
         ({"NOT_CONFIGURED"}, "未连接，请连接账户"),
         ({"AUTH_EXPIRED"}, "登录已失效，请重新连接"),
         ({"FORBIDDEN", "PERMISSION_DENIED"}, "该组织不可访问或权限不足，请确认所选组织"),
@@ -89,6 +95,10 @@ def provider_status_message(data: TokenData | None, *, provider_id: str = "") ->
     if data is None:
         return "尚未采集，等待自动更新"
     codes = set(data.refresh_error_codes) | {error.code for error in data.errors}
+    if "AUTH_PENDING" in codes:
+        return "正在复核登录状态"
+    if codes & {"PERMISSION_DENIED", "FORBIDDEN"}:
+        return "令牌权限不足，请检查设置"
     if "AUTH_EXPIRED" in codes:
         return "登录已失效，请重新连接；下方仅为上次记录"
     if "NOT_CONFIGURED" in codes:
@@ -106,6 +116,39 @@ def provider_status_message(data: TokenData | None, *, provider_id: str = "") ->
     return ""
 
 
+def set_quota_tone(bar: QProgressBar, value: QLabel | None, tone: str) -> None:
+    # 耗尽后的进度条没有可见色块，数值也要标出状态。只刷新变化的控件，保留阅读位置。
+    for widget in (bar, value):
+        if widget is not None and widget.property("tone") != tone:
+            widget.setProperty("tone", tone)
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.update()
+
+
+class _QuotaHistory(QWidget):
+    """细环主周期的实测剩余额度，纵轴固定 0–100%。"""
+
+    readings: tuple[float, ...] = ()
+
+    def paintEvent(self, event):
+        if len(self.readings) < 2:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme = current_theme()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.accent_soft))
+        painter.drawRoundedRect(self.rect(), 6, 6)
+        painter.setPen(QPen(QColor(theme.accent), 2))
+        painter.drawPolyline(QPolygonF([
+            QPointF(6 + i * (self.width() - 12) / (len(self.readings) - 1),
+                    4 + (100 - value) * (self.height() - 8) / 100)
+            for i, value in enumerate(self.readings)
+        ]))
+        painter.end()
+
+
 class ProviderOverview(QWidget):
     back_requested = Signal()
     refresh_requested = Signal()
@@ -114,8 +157,9 @@ class ProviderOverview(QWidget):
     provider_selected = Signal(str)
     connection_requested = Signal(str)
 
-    def __init__(self, parent=None, *, window_limit=2):
+    def __init__(self, parent=None, *, window_limit=2, compact=False):
         super().__init__(parent)
+        self._compact = compact
         self._window_limit = max(1, min(2, window_limit))
         self.setObjectName("providerOverview")
         layout = QVBoxLayout(self)
@@ -169,7 +213,8 @@ class ProviderOverview(QWidget):
         QTimer.singleShot(0, self._request_visible_refresh)
 
     def _request_visible_refresh(self):
-        if self.isVisible():
+        # 窗口可能在零延时回调执行前被销毁。
+        if isValid(self) and self.isVisible():
             self.auto_refresh_requested.emit()
 
     def hideEvent(self, event):
@@ -215,13 +260,23 @@ class ProviderOverview(QWidget):
                 connection.clicked.connect(lambda _checked=False, pid=entry_id: self.connection_requested.emit(pid))
                 heading.addWidget(connection)
                 card_layout.addLayout(heading)
+                if self._compact:
+                    # 细环与主面板共用内卡材质，标题和公告保留在外层玻璃上。
+                    card_layout.setContentsMargins(10, 8, 10, 10)
+                    card_layout.setSpacing(6)
+                    body = PanelCard(margins=(10, 7, 10, 7), spacing=6)
+                    card_layout.addWidget(body)
+                    card_layout = body.layout()
                 for name in ("overviewSummary", "overviewStatus", "overviewTimestamp"):
                     label = self._label()
                     label.setObjectName(name)
                     card_layout.addWidget(label)
+                    if self._compact and name == "overviewTimestamp":
+                        label.hide()
                 gauges = QWidget()
                 gauge_layout = QVBoxLayout(gauges)
-                gauge_layout.setContentsMargins(0, 4, 0, 4)
+                padding = 0 if self._compact else 4
+                gauge_layout.setContentsMargins(0, padding, 0, padding)
                 gauge_layout.setSpacing(10)
                 card._gauges = []
                 for _ in range(2):
@@ -231,20 +286,39 @@ class ProviderOverview(QWidget):
                     row_layout.setSpacing(4)
                     line = QHBoxLayout()
                     label, value, reset = (self._label() for _ in range(3))
+                    reset.setObjectName("overviewReset")
                     value.setObjectName("overviewValue")
                     value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                    line.addWidget(label, 2)
+                    # 330px 悬停卡要给剩余量和小数部分留足空间，避免百分号单独换行。
+                    line.addWidget(label, 1)
                     line.addWidget(value, 1)
                     row_layout.addLayout(line)
                     bar = QProgressBar()
                     bar.setRange(0, 1000)
                     bar.setTextVisible(False)
-                    bar.setFixedHeight(8)
+                    bar.setFixedHeight(5 if self._compact else 8)
                     row_layout.addWidget(bar)
                     row_layout.addWidget(reset)
                     gauge_layout.addWidget(row)
                     card._gauges.append((row, label, value, bar, reset))
-                card_layout.insertWidget(2, gauges)
+                card_layout.insertWidget(1 if self._compact else 2, gauges)
+                if self._compact and provider_id in {"antigravity", "gemini", "gemini_web"}:
+                    card.setProperty("googleQuota", True)
+                    card.history_title = self._label()
+                    card.history_title.setObjectName("overviewReset")
+                    card_layout.addWidget(card.history_title)
+                    card.history_line = _QuotaHistory()
+                    card.history_line.setFixedHeight(38)
+                    bind_text(card.history_line, "剩余额度历史", method="setToolTip")
+                    card_layout.addWidget(card.history_line)
+                    card.period_labels = []
+                    periods = QHBoxLayout()
+                    for _ in range(3):
+                        reading = self._label()
+                        reading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                        periods.addWidget(reading, 1)
+                        card.period_labels.append(reading)
+                    card_layout.addLayout(periods)
                 self.cards[entry_id] = card
                 self.cards_layout.insertWidget(index + 1, card)
             card = self.cards[entry_id]
@@ -267,9 +341,35 @@ class ProviderOverview(QWidget):
                 bind_text(card, lambda value=data: "<qt>" + escape(openai_balance_details(value)).replace("\n", "<br>") + "</qt>", method="setToolTip")
                 bind_text(card, lambda value=data: openai_balance_details(value), method="setAccessibleDescription")
             windows = sorted(data.quota_windows, key=lambda w: quota_used_percent(w.used_percent) or 0, reverse=True) if data else []
+            if hasattr(card, "period_labels"):
+                # 悬停卡与双环必须展示同一模型组，不能拼接两个不同模型组各自最紧的周期。
+                if data and data.quota_windows:
+                    primary, weekly = compact_quota_windows(provider_id, data.quota_windows)
+                    windows = [primary, weekly] if weekly else [primary]
+                    if provider_id == "gemini" or primary.id.startswith("cli:"):
+                        windows = data.quota_windows[:2]
+                    name = " · ".join(filter(None, (PROVIDERS[provider_id].name, alias or data.account_label, data.account_plan)))
+                    bind_text(card.findChild(QLabel, "overviewProviderName"), name)
+                card.history_line.readings = windows[0].remaining_history if windows else ()
+                card.history_line.setVisible(len(card.history_line.readings) > 1)
+                card.history_title.setVisible(len(card.history_line.readings) > 1)
+                if card.history_line.readings:
+                    bind_text(card.history_title, lambda name=windows[0].title: tr(name) + " · " + tr("剩余额度历史"))
+                card.history_line.update()
+                stats = data.quota_statistics if data and data.statistics_source == "device" else []
+                for index, reading in enumerate(card.period_labels):
+                    reading.setVisible(index < len(stats))
+                    if index < len(stats):
+                        metric = stats[index]
+                        def period_value(item=metric):
+                            tokens = tr(compact_tokens(item.raw_value)) if item.raw_value and item.raw_value >= 10_000 else item.value
+                            cost = item.detail.partition(" · ")[2]
+                            return "\n".join(filter(None, (tr(item.title), tokens, tr(cost))))
+                        bind_text(reading, period_value)
+                        bind_text(reading, "本机日志 · 账户归属未知", method="setToolTip")
             # 未知或缺失额度不绘制进度；过期读数用灰色并保留醒目的状态说明。
             summary.setVisible(not available or (subscription and not windows))
-            stale = bool(data and (data.is_stale or data.errors or data.refresh_error_codes or data.quota_source.startswith("cache")))
+            message = provider_status_message(data, provider_id=provider_id)
             for position, (row, label, value, bar, reset) in enumerate(card._gauges):
                 row.setVisible(available and (position == 0 if openai_view else
                                not subscription or position < min(len(windows), self._window_limit)))
@@ -283,15 +383,26 @@ class ProviderOverview(QWidget):
                     bind_text(value, lambda amount=remaining: tr("剩余 {remaining}%", remaining=f"{amount:g}") if amount is not None else "--")
                     bar.setVisible(remaining is not None)
                     bar.setValue(round(remaining * 10) if remaining is not None else 0)
-                    tone = "stale" if stale else "low" if remaining is not None and remaining <= 10 else "normal"
-                    if bar.property("tone") != tone:
-                        bar.setProperty("tone", tone)
-                        bar.style().unpolish(bar)
-                        bar.style().polish(bar)
-                        bar.update()
+                    tone = quota_tone(remaining, stale=bool(message), resets_at=window.resets_at)
+                    set_quota_tone(bar, value, tone)
                     bind_text(bar, window.title, method="setAccessibleName")
                     bind_text(bar, lambda amount=remaining: tr("剩余 {remaining}%", remaining=f"{amount:g}") if amount is not None else "--", method="setAccessibleDescription")
-                    bind_text(reset, lambda current=window: tr(format_reset_countdown(current.resets_at)) if current.resets_at else tr("平台未提供重置时间"))
+                    def detail(current=window, percent=used, state=tone, google=hasattr(card, "period_labels")) -> str:
+                        countdown = (tr(format_reset_countdown(current.resets_at)) if current.resets_at
+                                     else tr("平台未提供重置时间"))
+                        expired = state == "stale" and current.resets_at and quota_tone(None, resets_at=current.resets_at) == "stale"
+                        if expired:
+                            countdown = tr("未更新")
+                        # 细环悬停时只展示剩余量与实际重置时刻，已用比例留在完整账户详情。
+                        if self._compact:
+                            if current.resets_at and not expired:
+                                clock = current.resets_at.astimezone().strftime("%m/%d %H:%M")
+                                countdown = f"{clock}  ·  {countdown}"
+                            return countdown + ("\n" + tr(current.detail) if google and current.detail else "")
+                        if percent is None:
+                            return countdown
+                        return tr("已用 {value}%", value=f"{percent:g}") + " · " + countdown
+                    bind_text(reset, detail)
                     reset.show()
                 elif not subscription:
                     bind_text(label, PROVIDERS[provider_id].balance_label if position == 0 else "今日使用金额")
@@ -303,7 +414,6 @@ class ProviderOverview(QWidget):
             if available and subscription and len(windows) > self._window_limit:
                 bind_text(summary, lambda count=len(windows) - self._window_limit: tr("还有 {count} 个额度窗口，请查看详情", count=count))
                 summary.show()
-            message = provider_status_message(data, provider_id=provider_id)
             bind_text(status, message)
             status.setVisible(bool(message))
             updated = data.last_success_at.strftime("%Y-%m-%d %H:%M:%S") if data and data.last_success_at else ""
@@ -312,6 +422,8 @@ class ProviderOverview(QWidget):
             bind_text(timestamp, lambda value=updated, origin=source: (
                 tr("最后成功更新：{timestamp}", timestamp=value) + " · " + tr(origin) if value else tr("等待首次更新")
             ))
+            if self._compact:
+                bind_text(card.findChild(QLabel, "overviewProviderName"), timestamp.text, method="setToolTip")
         self.refresh_theme()
 
         # 新卡片不再靠重设 QSS 隐式触发布局；显式更新滚动范围，保留当前阅读位置。
@@ -355,7 +467,7 @@ class ProviderOverview(QWidget):
     def refresh_theme(self, *_args) -> None:
         tokens = current_theme()
         key = (tokens.name, tokens.surface, tokens.elevated, tokens.border, tokens.text,
-               tokens.subtext, tokens.accent, tokens.danger, tokens.muted)
+               tokens.subtext, tokens.accent, tokens.success, tokens.warning, tokens.danger, tokens.muted)
         changed = key != self._style_key
         if not changed and not self._icons_dirty:
             return
@@ -368,11 +480,16 @@ class ProviderOverview(QWidget):
             QWidget#providerOverview {{ background: transparent; color: {tokens.text}; }}
             QFrame#overviewCard {{ background: {tokens.surface}; border: 1px solid {divider}; border-radius: 8px; }}
             QFrame#overviewCard QLabel {{ background: transparent; color: {tokens.text}; border: none; }}
-            QFrame#overviewCard QLabel#overviewValue {{ font-size: 20px; font-weight: 600; }}
-            QFrame#overviewCard QLabel#overviewTimestamp {{ color: {tokens.subtext}; }}
+            QFrame#overviewCard[googleQuota="true"] QLabel {{ font-family: "Microsoft YaHei UI", "Segoe UI"; }}
+            QFrame#overviewCard QLabel#overviewProviderName {{ font-size: 14px; font-weight: 600; }}
+            QFrame#overviewCard QLabel#overviewValue {{ font-size: 16px; font-weight: 600; }}
+            QFrame#overviewCard QLabel#overviewValue[tone="low"], QFrame#overviewCard QLabel#overviewStatus {{ color: {tokens.warning}; }}
+            QFrame#overviewCard QLabel#overviewValue[tone="empty"] {{ color: {tokens.danger}; }}
+            QFrame#overviewCard QLabel#overviewValue[tone="stale"] {{ color: {tokens.muted}; }}
+            QFrame#overviewCard QLabel#overviewTimestamp {{ color: {tokens.subtext}; font-size: 11px; }}
             QFrame#overviewCard QProgressBar {{ background: {divider}; border: 0; border-radius: 4px; }}
-            QFrame#overviewCard QProgressBar::chunk {{ background: {tokens.accent}; border-radius: 4px; }}
-            QFrame#overviewCard QProgressBar[tone="low"]::chunk {{ background: {tokens.danger}; }}
+            QFrame#overviewCard QProgressBar::chunk {{ background: {tokens.success}; border-radius: 4px; }}
+            QFrame#overviewCard QProgressBar[tone="low"]::chunk {{ background: {tokens.warning}; }}
             QFrame#overviewCard QProgressBar[tone="stale"]::chunk {{ background: {tokens.muted}; }}
             QWidget#providerOverview QPushButton {{ min-height: 28px; padding: 0 12px; border: 1px solid {divider}; border-radius: 9px; }}
         """)

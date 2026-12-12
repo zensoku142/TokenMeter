@@ -23,10 +23,10 @@
 
 <p align="center">
   <strong>AI Token Usage, Cost & Balance Monitor for Windows</strong><br>
-  <sub>Codex · Claude · Cursor · DeepSeek · MiMo · NayutoAI</sub>
+  <sub>Codex · Claude · Cursor · Gemini CLI · Antigravity · DeepSeek · MiMo · NayutoAI</sub>
 </p>
 
-TokenMeter is a lightweight AI usage monitor for Windows 10/11. Track subscription quotas, reset times, API costs, balances and history across 6 providers, with a floating widget, light ring or desktop pet.
+TokenMeter is a lightweight AI usage monitor for Windows 10/11. Track subscription quotas, reset times, API costs, balances and history across multiple providers, with a floating widget, light ring or desktop pet.
 
 <table>
   <tr>
@@ -43,11 +43,12 @@ Current version：**v1.17.3** · Pet **v0.3.2** · [GitHub Pages](https://zensok
 ## Features
 
 - **Quotas and balances**: Codex / Claude Code / Cursor quotas; WorkBuddy credits; DeepSeek / MiMo / NayutoAI costs, balances and history. Currencies, credits and tokens stay separate.
+- **[Gemini and Antigravity](docs/antigravity-statusline-2026-09-07.md)** Choose Gemini to detect local sign-ins and Magpie snapshots. Quotas are shown separately alongside local token trends, model breakdowns and cost estimates.
 - **Analytics and speed**: WorkBuddy monthly daily credits and per-model credit usage; Codex intraday usage; local Codex / Claude / ZCode statistics, filters and Excel export. Codex / NayutoAI also show model output speed.
-- **Overview and accounts**: multi-provider overview and an always-on-top two-provider dashboard. Multi-account is off by default; independent monitoring preserves default connections and CLI logins.
+- **Multiple accounts** are off by default. Enabling them lets you monitor each account independently.
 - **CC Switch**: enable multi-account and the CC connection to discover and refresh managed Codex OAuth accounts. CC handles renewal and queries; disconnects retain cached quotas.
 - **Floating displays**: quota/balance widget or light ring, with dragging, resizing and edge docking. The ring supports multiple providers/accounts, ordering, colors and width adjustment.
-- **Refresh and alerts**: background sync, retry backoff, offline cache, peak/off-peak hints and Cookie collection; optional low-quota, recovery, forecast and Codex reset-news alerts, with quiet hours.
+- **Refresh and alerts** include background sync, retry backoff, offline caching, peak/off-peak hints and Cookie collection. Enable quota forecasts, quiet hours, low-quota and recovery alerts, or Codex reset news.
 - **Appearance and integration**: light/dark/system themes, colors, opacity, five languages, provider search/favorites, startup, automatic updates and data migration.
 
 Local logs have unknown account attribution and are not quotas or bills. Speed estimates include first-token wait; insufficient data stays unknown. Community reset news does not confirm a personal reset.
@@ -55,10 +56,15 @@ Local logs have unknown account attribution and are not quotas or bills. Speed e
 <details>
 <summary>Controls and connection details</summary>
 
-- Drag the ring to move it, hold an icon then drag vertically to reorder, and use Ctrl + wheel to adjust width. Select sources in Usage → Background providers.
+- With the main panel active, press `Ctrl+K` to choose a provider, `F5` to refresh or `Ctrl+,` to open Settings.
+- After setup, TokenMeter reuses saved connections without an extension or an open dashboard. Repeated authentication failures trigger a notification that opens settings. MiMo may briefly use a headless browser to verify a rejected session. For DeepSeek balances alone, an official API key is sufficient.
+- For Codex or Claude Code, click a bar in the seven-day chart or a date with activity on the calendar to see local usage by model for that day. Local logs cannot identify the account or confirm subscription quotas or charges. Choose **Restore filters** to return to your previous filters.
+- In **Settings → Widget and pets → Desktop**, select **Light rings**. Rings show your favorites, or the current provider if you have no favorites. Profiles selected for background refresh also appear under their favorited providers. Drag the ring to move it, hold an icon and drag vertically to reorder, or use `Ctrl` + mouse wheel to adjust the width.
+- For Codex Pro and Pro Lite, **Settings** and **Retry** below plan expiry open the in-app connection page and check any saved authorization. For initial or expired access, click **Authorize in browser…**, select the organization that received your credits, and finish collection once its balance appears. The default Codex ring automatically adds the organization's available USD balance, which can include promotional and purchased credits.
 - The OpenAI API ring shows the organization's available USD balance, with a theme-aware `API` label at the bottom of the ring. Click it to open the Codex usage panel when Codex is configured and enabled.
 - Multi-account and CC connections can be disabled separately without losing configuration. The CC bridge uses internal commands; if CC is running without it, exit fully from the tray once before refreshing. Independent multi-account login/renewal requires CC setup.
-- Forecasts require 10 minutes of valid samples in the same cycle; recovery alerts require low-quota alerts and a confirmed refresh. Alert state survives restarts; removing a connection preserves CLI logins and history.
+- Quota forecasts are off by default. Enable them in **Settings → Collection and alerts → Alert rules**. Forecasts need at least three valid samples spanning 10 minutes or more in the same cycle. The Codex panel estimates remaining tokens from local usage and the corresponding quota change within the last hour. It requires a drop of at least two percentage points and shows the lower of the five-hour and weekly estimates when both are available. Other platforms flag the first quota expected to run out before its reset.
+- Recovery alerts require low-quota alerts and a refresh confirming recovery. Alert state survives restarts. Removing a connection preserves CLI logins and history.
 
 </details>
 
@@ -67,8 +73,8 @@ Local logs have unknown account attribution and are not quotas or bills. Speed e
 Requires Windows 10 / 11 and at least one supported account.
 
 1. Download and run `TokenMeter-Setup-vX.Y.Z-x64.exe` from [GitHub Releases](https://github.com/zensoku142/TokenMeter/releases/latest). Checksums are in `SHA256SUMS.txt`.
-2. Click the floating widget and select a provider in Settings. Codex / Cursor can read local login data; enter DeepSeek credentials or an optional API key, use MiMo's Cookie collection, or enter NayutoAI credentials.
-3. Settings save automatically; the default refresh interval is 60 seconds. Appearance contains theme and language options; Floating & Startup contains launch and edge behavior.
+2. Click the floating widget, open Settings and choose **Add connection** or **Manage connections** to select a provider. Codex / Cursor can read local login data. Enter DeepSeek credentials or an optional API key, use MiMo’s Cookie collection, or enter NayutoAI credentials.
+3. Settings save automatically. The default refresh interval is 60 seconds. Change the theme under **Appearance**, the language under **System and data → Storage**, and startup and edge behavior under **Floating widget and pets → Desktop**.
 
 > Data depends on platform endpoints and login state. API or risk-control changes may interrupt collection. Use only your own credentials.
 
@@ -82,7 +88,7 @@ Requires Windows 10 / 11 and at least one supported account.
   </tr>
 </table>
 
-Download and enable characters in Settings → Pet; no separate .NET is needed. Replace the floating widget or show both; disabling restores the widget.
+Download and enable characters in **Settings → Floating widget and pets → Pet**. No separate .NET installation is needed. The pet can replace the floating widget or appear alongside it. Disabling the pet restores the widget.
 
 - **Characters**: Loris (VPet) offers idle, walking and interactions; [Whale Girl](https://github.com/PC2005-cloud/dsh-pet) adds quota feedback and balance cards; [Xiaolong](pet_host/bailong/README.md) has 35 animations and autonomous movement.
 - **Controls**: dragging, Ctrl + wheel resizing, theme-aware quota bubbles and water/break reminders (off by default). Double-click a bubble to open the panel; multiple pets save positions and display accounts independently.

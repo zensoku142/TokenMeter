@@ -14,22 +14,14 @@ and does not require Playwright or any third-party package.
 
 from __future__ import annotations
 
-import http.client
-import json
-import os
-import socket
-import struct
-import subprocess
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 from urllib.parse import (
     parse_qsl,
     urlencode,
     unquote,
-    urlparse,
     urlsplit,
     urlunsplit,
 )
@@ -59,12 +51,6 @@ MIMO_ACQUIRE_KEYS = (
 )
 # 匹配 ``domain`` 字段；MiMo 平台 cookie 落在平台域名或其子域上。
 MIMO_ACQUIRE_DOMAINS = ("platform.xiaomimimo.com", ".xiaomimimo.com", ".platform.xiaomimimo.com")
-# CDP 随机调试端口探测区间。
-_MIMO_CDP_PORT_RANGE = range(9222, 9323)
-# CDP 握手超时（秒），避免线程被阻塞太久。
-_MIMO_CDP_TIMEOUT_SECONDS = 10
-# Cookie 采集总超时（秒），兜底防止 worker 长时间不退出。
-_MIMO_ACQUIRE_TOTAL_TIMEOUT_SECONDS = 180
 
 
 @dataclass(frozen=True)
@@ -124,24 +110,16 @@ class MiMoProvider(Provider):
         self._session = build_session(retry_post=True)
         self._browser_cookie = ""
         self._browser_api_platform_ph = ""
+        self._recovery_error = ""
+
+    def reset_refresh_cache(self) -> None:
+        self._recovery_error = ""
 
     def close(self) -> None:
         self._session.close()
 
     # ------------------------------------------------------------------ helpers
-    @staticmethod
-    def normalize_cookie(raw: str) -> str:
-        """把粘贴得到的 Cookie 规范化为 ``k=v; k2=v2``。
-
-        会去除多余空白、制表与换行，保证请求头和 ``api-platform_ph`` 查找
-        时不会因格式失败。
-        """
-        tokens = [
-            token.strip()
-            for token in " ".join(str(raw).splitlines()).split(";")
-            if token.strip()
-        ]
-        return "; ".join(tokens)
+    normalize_cookie = staticmethod(browser_cookie.normalize_cookie)
 
     @staticmethod
     def extract_cookie_value(raw: str, name: str) -> str:
@@ -170,10 +148,8 @@ class MiMoProvider(Provider):
         }
 
     def is_configured(self) -> bool:
-        return bool(
-            self._cookie_value()
-            or str(self.config_get("MIMO_API_KEY", "")).strip()
-        )
+        # 推理 Key 不参与用量查询，单独保留旧 Key 时不应触发空会话续期。
+        return bool(self._cookie_value())
 
     def _cookie_value(self) -> str:
         return self._browser_cookie or str(self.config_get("MIMO_COOKIE", "")).strip()
@@ -192,328 +168,9 @@ class MiMoProvider(Provider):
         """返回浏览器独立用户数据目录（默认 ``%APPDATA%/TokenSpider/mimo-chrome``）。"""
         return str(config_manager.CONFIG_DIR / "mimo-chrome")
 
-    @staticmethod
-    def find_chrome_executable(use_edge: bool = False) -> str:
-        """探测本机 Chrome（或 Edge）可执行文件路径。找不到返回空串。"""
-        candidates: list[str] = []
-        # 优先 Windows 注册表：App Paths 里记录了常见浏览器路径。
-        try:
-            import winreg  # 仅 Windows 可用，PyInstaller 打包后仍可用。
-            app_name = "msedge.exe" if use_edge else "chrome.exe"
-            with winreg.OpenKey(
-                winreg.HKEY_LOCAL_MACHINE,
-                rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{app_name}",
-            ) as key:
-                path, _ = winreg.QueryValueEx(key, "")
-                if path and os.path.isfile(path):
-                    candidates.append(path)
-        except (FileNotFoundError, OSError, PermissionError):
-            pass
-        except Exception:
-            pass
-        # 常见安装位置兜底；在 Windows 10/11 上 Chrome 可能装在 Program Files
-        # 或 %LOCALAPPDATA%，Edge 装在 Program Files。
-        local_appdata = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        program_files = [
-            os.environ.get("ProgramFiles", r"C:\Program Files"),
-            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-        ]
-        if use_edge:
-            for base in program_files:
-                candidates.append(str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
-        else:
-            for base in program_files:
-                candidates.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
-            candidates.append(str(Path(local_appdata) / "Google" / "Chrome" / "Application" / "chrome.exe"))
-        for path in candidates:
-            if path and os.path.isfile(path):
-                return path
-        return ""
-
-    @staticmethod
-    def pick_free_cdp_port() -> int:
-        """在 ``_MIMO_CDP_PORT_RANGE`` 里随机选一个空闲端口；找不到返回 -1。"""
-        for port in _MIMO_CDP_PORT_RANGE:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                try:
-                    sock.bind(("127.0.0.1", port))
-                    return port
-                except OSError:
-                    continue
-        return -1
-
-    @staticmethod
-    def _http_json(host: str, port: int, path: str, timeout: float) -> Any:
-        """对调试端口做一次简单 HTTP GET 并返回 JSON。"""
-        conn = http.client.HTTPConnection(host, port, timeout=timeout)
-        try:
-            conn.request("GET", path)
-            resp = conn.getresponse()
-            data = resp.read()
-        finally:
-            conn.close()
-        if resp.status != 200:
-            raise RuntimeError(f"CDP_HTTP_{resp.status}")
-        try:
-            return json.loads(data.decode("utf-8", errors="replace"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise RuntimeError("CDP_INVALID_JSON") from exc
-
-    @staticmethod
-    def _wait_browser_ready(port: int, stop_event: threading.Event, timeout: float = 15.0) -> None:
-        """等待调试端口返回 200，否则抛 ``RuntimeError``。"""
-        deadline = threading.Event()
-        timer = threading.Timer(timeout, lambda: deadline.set())
-        timer.daemon = True
-        timer.start()
-        try:
-            while not stop_event.is_set() and not deadline.is_set():
-                try:
-                    MiMoProvider._http_json("127.0.0.1", port, "/json/version", 1.0)
-                    return
-                except (OSError, RuntimeError, http.client.HTTPException):
-                    stop_event.wait(0.25)
-            raise RuntimeError("BROWSER_NOT_READY")
-        finally:
-            timer.cancel()
-
-    @staticmethod
-    def _pick_websocket_endpoint(port: int) -> str:
-        """获取 CDP 中可用 target 对应的 WebSocket 端点。
-
-        Chrome 对 ``--app`` 模式可能把 URL 记在 ``page``、``app`` 或
-        ``background_page`` 类型中，因此不能只用 ``type == "page"``。
-        """
-        items = MiMoProvider._http_json("127.0.0.1", port, "/json", _MIMO_CDP_TIMEOUT_SECONDS)
-        if not isinstance(items, list):
-            raise RuntimeError("CDP_UNEXPECTED_JSON")
-        acceptable = {"page", "app", "background_page", "other"}
-        candidate = None
-        for entry in items:
-            if not isinstance(entry, dict):
-                continue
-            kind = entry.get("type")
-            url = entry.get("url") or ""
-            ws = entry.get("webSocketDebuggerUrl")
-            if not ws:
-                continue
-            if kind in acceptable:
-                # 优先挑一个属于目标站点的 target；没有则选第一个可用。
-                if _MIMO_PLATFORM in url:
-                    return str(ws)
-                if candidate is None:
-                    candidate = str(ws)
-        if candidate:
-            return candidate
-        raise RuntimeError("CDP_NO_PAGE_TARGET")
-
-    @staticmethod
-    def _cdp_fetch_cookies_via_ws(ws_url: str) -> list[dict[str, Any]]:
-        """通过 CDP WebSocket 发送 ``Network.getAllCookies`` 并返回 cookies 列表。
-
-        说明
-        ----
-        - Chrome ``--app`` 模式下响应头为 ``101 WebSocket Protocol Handshake``，
-          因此只检查状态码是否为 ``101`` 而不是 ``"101 Switching Protocols"``。
-        - ``Network.getCookies`` 受当前页面域限制，可能返回空；改用
-          ``Network.getAllCookies`` 拿到整个浏览器上下文中的 cookie，与
-          ``cookie_tool`` 中 ``context.cookies()`` 的行为保持一致。
-        """
-        parsed = urlparse(ws_url)
-        if parsed.scheme != "ws" or not parsed.hostname or not parsed.port:
-            raise RuntimeError("CDP_INVALID_WS_URL")
-        host = parsed.hostname
-        port = int(parsed.port)
-        path = parsed.path or "/"
-        if parsed.query:
-            path = f"{path}?{parsed.query}"
-        # 1) 做 HTTP 升级握手。RFC 6455 允许使用任意 16 字节 base64 串作 key，
-        #    这里采用固定值以避免引入额外依赖。
-        key_b64 = "dGhlIHNhbXBsZSBub25jZQ=="
-        request = (
-            f"GET {path} HTTP/1.1\r\n"
-            f"Host: {host}:{port}\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {key_b64}\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            "\r\n"
-        )
-        sock = socket.create_connection((host, port), timeout=_MIMO_CDP_TIMEOUT_SECONDS)
-        try:
-            sock.sendall(request.encode("ascii"))
-            # 读取响应头直到空行。
-            buf = bytearray()
-            while True:
-                chunk = sock.recv(2048)
-                if not chunk:
-                    raise RuntimeError("CDP_WS_HANDSHAKE_FAILED")
-                buf.extend(chunk)
-                if b"\r\n\r\n" in buf:
-                    break
-            head_end = buf.index(b"\r\n\r\n")
-            head_text = buf[:head_end].decode("ascii", errors="replace")
-            # Chrome / Chromium 的响应头形式因版本而异，核心是返回 ``101``。
-            if "101" not in head_text:
-                raise RuntimeError("CDP_WS_HANDSHAKE_FAILED")
-            # 2) 发送一个文本帧，请求 ``Network.getAllCookies``；相比
-            #    ``Network.getCookies``，它不受当前页面域限制，更稳定。
-            payload = json.dumps(
-                {"id": 1, "method": "Network.getAllCookies"},
-                ensure_ascii=False,
-            ).encode("utf-8")
-            # 文本帧：FIN=1, opcode=1, mask=1；使用 7 位长度（对 payload 足够）。
-            payload_len = len(payload)
-            if payload_len > 0xFFFF:
-                raise RuntimeError("CDP_PAYLOAD_TOO_LARGE")
-            header = bytearray()
-            header.append(0x81)  # FIN=1, opcode=1
-            header.append(0x80 | (payload_len & 0x7F))
-            masking_key = bytes(4)  # 零掩码即可
-            header.extend(masking_key)
-            # 客户端按协议必须 mask payload；这里 mask 是 0，mask 操作等价于不改动。
-            masked_payload = bytearray(payload)
-            for i in range(payload_len):
-                masked_payload[i] ^= masking_key[i % 4]
-            sock.sendall(bytes(header) + bytes(masked_payload))
-            # 3) 读取响应帧：期望一个 FIN=1 的文本帧；额外容忍 binary 与 0 长帧。
-            raw = MiMoProvider._recv_exact(sock, 2)
-            first_byte = raw[0]
-            fin = bool(first_byte & 0x80)
-            opcode = first_byte & 0x0F
-            second_byte = raw[1]
-            masked = bool(second_byte & 0x80)
-            length = second_byte & 0x7F
-            if not fin or opcode not in (1, 2):  # 1=text, 2=binary
-                raise RuntimeError("CDP_UNEXPECTED_FRAME")
-            if length == 126:
-                (length,) = struct.unpack(">H", MiMoProvider._recv_exact(sock, 2))
-            elif length == 127:
-                (length,) = struct.unpack(">Q", MiMoProvider._recv_exact(sock, 8))
-            if masked:
-                # 服务端理论上不应 mask；这里仍兼容处理以防万一。
-                key = MiMoProvider._recv_exact(sock, 4)
-            body = MiMoProvider._recv_exact(sock, length)
-            if masked:
-                body = bytes(b ^ key[i % 4] for i, b in enumerate(body))
-            try:
-                result = json.loads(body.decode("utf-8", errors="replace"))
-            except json.JSONDecodeError as exc:
-                raise RuntimeError("CDP_INVALID_JSON") from exc
-            if not isinstance(result, dict) or "result" not in result:
-                raise RuntimeError("CDP_UNEXPECTED_RESPONSE")
-            inner = result["result"]
-            # ``Network.getAllCookies`` 的返回字段名是 ``cookies``。
-            if not isinstance(inner, dict) or "cookies" not in inner:
-                raise RuntimeError("CDP_UNEXPECTED_RESPONSE")
-            cookies = inner["cookies"]
-            if not isinstance(cookies, list):
-                raise RuntimeError("CDP_UNEXPECTED_RESPONSE")
-            return cookies
-        finally:
-            try:
-                sock.close()
-            except OSError:
-                pass
-
-    @staticmethod
-    def _recv_exact(sock: socket.socket, n: int) -> bytes:
-        """从 ``sock`` 读 ``n`` 字节，不足则抛。"""
-        buf = bytearray()
-        while len(buf) < n:
-            chunk = sock.recv(n - len(buf))
-            if not chunk:
-                raise RuntimeError("CDP_CONN_CLOSED")
-            buf.extend(chunk)
-        return bytes(buf)
-
-    @staticmethod
-    def _format_cookie_string(cookies: list[dict[str, Any]]) -> str:
-        """把 CDP 读回的 cookies 列表按 ``MIMO_ACQUIRE_KEYS`` 顺序拼成一行。
-
-        为避免遗漏 ``api-platform_ph`` 这类可能落在 ``xiaomimimo.com``
-        子域上的 cookie，这里把 ``domain`` 判断放宽为「包含
-        ``xiaomimimo.com`` 的任意子域或主机名」，同时仍然严格按
-        ``MIMO_ACQUIRE_KEYS`` 过滤字段名，避免把无关的第三方 cookie
-        拼进请求头。
-        """
-        name_to_value: dict[str, str] = {}
-        for cookie in cookies:
-            if not isinstance(cookie, dict):
-                continue
-            name = str(cookie.get("name") or "")
-            if name not in MIMO_ACQUIRE_KEYS:
-                continue
-            domain = str(cookie.get("domain") or "").lower()
-            # 宽松判断：只要包含 xiaomimimo.com 主机部分，就视为来自 MiMo。
-            if domain and "xiaomimimo.com" not in domain:
-                continue
-            value = str(cookie.get("value") or "")
-            # ``api-platform_ph`` 有时会被百分编码；我们在拼到请求头里之前做
-            # 一次去引号处理，但保留原字符串，避免把 ``%2F`` 这类合法编码弄坏。
-            if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
-                value = value[1:-1]
-            # 避免被后面的同字段、但值为空的 cookie 覆盖。
-            if value or name not in name_to_value:
-                name_to_value[name] = value
-        parts = [f"{k}={name_to_value.get(k, '')}" for k in MIMO_ACQUIRE_KEYS if k in name_to_value]
-        return "; ".join(parts)
-
-    @staticmethod
-    def _cdp_send_text(ws_url: str, payload: dict[str, Any]) -> None:
-        """建立 WebSocket 握手后发送一个 ``text`` 帧并立即关闭连接。
-
-        仅用于触发 ``Browser.close`` 这类「发送后立即关闭」的 CDP 命令，
-        不读响应；读响应走 ``_cdp_fetch_cookies_via_ws``。
-        """
-        parsed = urlparse(ws_url)
-        if parsed.scheme != "ws" or not parsed.hostname or not parsed.port:
-            return
-        host = parsed.hostname
-        port = int(parsed.port)
-        path = parsed.path or "/"
-        if parsed.query:
-            path = f"{path}?{parsed.query}"
-        request = (
-            f"GET {path} HTTP/1.1\r\n"
-            f"Host: {host}:{port}\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            "\r\n"
-        )
-        try:
-            sock = socket.create_connection((host, port), timeout=_MIMO_CDP_TIMEOUT_SECONDS)
-        except OSError:
-            return
-        try:
-            sock.sendall(request.encode("ascii"))
-            buf = bytearray()
-            while True:
-                chunk = sock.recv(2048)
-                if not chunk:
-                    return
-                buf.extend(chunk)
-                if b"\r\n\r\n" in buf:
-                    break
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            body_len = len(body)
-            if body_len > 0xFFFF:
-                return
-            header = bytearray()
-            header.append(0x81)
-            header.append(0x80 | (body_len & 0x7F))
-            header.extend(bytes(4))
-            try:
-                sock.sendall(bytes(header) + body)
-            except OSError:
-                return
-        finally:
-            try:
-                sock.close()
-            except OSError:
-                pass
+    # 保留原有静态方法入口，避免与实际采集使用的浏览器探测逻辑分叉。
+    find_chrome_executable = staticmethod(browser_cookie.find_chrome_executable)
+    pick_free_cdp_port = staticmethod(browser_cookie.pick_free_cdp_port)
 
     @staticmethod
     def acquire_cookie_via_chrome(
@@ -568,7 +225,9 @@ class MiMoProvider(Provider):
 
     @classmethod
     def _check_browser_response(cls, status_code: int, payload: Any) -> Any:
-        if status_code in (401, 403):
+        if status_code == 403:
+            raise RuntimeError("PERMISSION_DENIED")
+        if status_code == 401:
             raise RuntimeError("AUTH_EXPIRED")
         if status_code == 429:
             raise RuntimeError("RATE_LIMITED")
@@ -779,13 +438,7 @@ class MiMoProvider(Provider):
         except RuntimeError as exc:
             if str(exc) != "AUTH_EXPIRED":
                 raise
-            auth_error = exc
-        try:
-            return self._fetch_in_browser(path=path)
-        except RuntimeError as recovery_exc:
-            # The original provider contract classifies an unavailable browser
-            # recovery path as the same authentication failure seen by callers.
-            raise auth_error from recovery_exc
+        return self._recover_request(path)
 
     def _post(self, path: str, body: dict[str, Any]) -> Any:
         if not self.is_configured():
@@ -806,11 +459,27 @@ class MiMoProvider(Provider):
         except RuntimeError as exc:
             if str(exc) != "AUTH_EXPIRED":
                 raise
-            auth_error = exc
+        return self._recover_request(path, body)
+
+    def _recover_request(self, path: str, body: dict[str, Any] | None = None) -> Any:
+        # 同一轮可能还要读摘要和多个历史月份。恢复失败后只保留错误，避免反复启动浏览器。
+        if self._recovery_error:
+            raise RuntimeError(self._recovery_error)
         try:
             return self._fetch_in_browser(path=path, body=body)
         except RuntimeError as recovery_exc:
-            raise auth_error from recovery_exc
+            code = str(recovery_exc)
+            # 只有复核也明确拒绝登录才算失效。浏览器未就绪、验证超时等都不能证明账号已退出。
+            if code in {"AUTH_EXPIRED", "MIMO_COOKIE_EMPTY"}:
+                self._recovery_error = "AUTH_EXPIRED"
+            elif code in {
+                "NETWORK_ERROR", "NETWORK_TIMEOUT", "RATE_LIMITED", "SERVER_ERROR",
+                "INVALID_RESPONSE", "PERMISSION_DENIED",
+            }:
+                self._recovery_error = code
+            else:
+                self._recovery_error = "UNKNOWN_ERROR"
+            raise RuntimeError(self._recovery_error) from recovery_exc
 
     def _fetch_in_browser(self, *, path: str, body: dict[str, Any] | None = None) -> Any:
         """Use the retained browser only after the normal Cookie request is rejected."""
@@ -830,7 +499,9 @@ class MiMoProvider(Provider):
 
     @staticmethod
     def _check_response(response: requests.Response) -> Any:
-        if response.status_code in (401, 403):
+        if response.status_code == 403:
+            raise RuntimeError("PERMISSION_DENIED")
+        if response.status_code == 401:
             raise RuntimeError("AUTH_EXPIRED")
         if response.status_code == 429:
             raise RuntimeError("RATE_LIMITED")
@@ -859,11 +530,13 @@ class MiMoProvider(Provider):
         messages = {
             "NOT_CONFIGURED": "尚未配置 MiMo Cookie",
             "AUTH_EXPIRED": "MiMo 登录状态已失效，请重新复制 Cookie",
+            "PERMISSION_DENIED": "MiMo 拒绝访问，请检查账户权限",
             "NETWORK_TIMEOUT": "连接 MiMo 超时",
             "NETWORK_ERROR": "无法连接 MiMo",
             "RATE_LIMITED": "MiMo 请求过于频繁，请稍后重试",
             "SERVER_ERROR": "MiMo 服务暂时异常",
             "INVALID_RESPONSE": "MiMo 返回结构已变化",
+            "UNKNOWN_ERROR": "MiMo 暂时无法复核登录状态，稍后自动重试",
             "API_ERROR": "MiMo 返回业务错误",
         }
         return FetchError(code, source, messages.get(code, f"MiMo 请求失败（{code}）"))

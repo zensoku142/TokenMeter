@@ -8,6 +8,7 @@ from api.providers.claude import ClaudeProvider
 from api.providers.copilot import CopilotProvider
 from api.providers.elevenlabs import ElevenLabsProvider
 from api.providers.gemini import GeminiProvider
+from api.providers.google import GoogleProvider
 from api.providers.kimi import KimiProvider
 from api.providers.minimax import MiniMaxProvider
 from api.providers.zai import ZaiProvider
@@ -19,7 +20,7 @@ def test_provider_settings_metadata_translates_without_changing_api_urls(monkeyp
     monkeypatch.setattr("ui.i18n.current_language", lambda: language)
     for provider in (
         OpenRouterProvider, MoonshotProvider, CopilotProvider, ClaudeProvider, ZaiProvider,
-        KimiProvider, MiniMaxProvider, ElevenLabsProvider, GeminiProvider, AntigravityProvider,
+        KimiProvider, MiniMaxProvider, ElevenLabsProvider, GeminiProvider, AntigravityProvider, GoogleProvider,
     ):
         sources = [provider.support_description]
         for meta in provider.credential_fields.values():
@@ -37,6 +38,8 @@ def test_provider_settings_metadata_translates_without_changing_api_urls(monkeyp
 
 def test_runtime_provider_error_templates_preserve_provider_name(monkeypatch):
     monkeypatch.setattr("ui.i18n.current_language", lambda: "en")
+    assert tr(ZaiProvider._error("PERMISSION_DENIED").message).startswith("GLM API key cannot access")
+    assert tr(ZaiProvider._error("AUTH_EXPIRED").message).startswith("GLM API key is invalid")
     assert tr("Moonshot / Kimi API API Key 无效或权限不足，请检查凭据") == (
         "Moonshot / Kimi API API key is invalid or lacks permission. Check your credentials"
     )

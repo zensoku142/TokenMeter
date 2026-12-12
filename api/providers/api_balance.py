@@ -94,8 +94,10 @@ class _APIKeyProvider(Provider):
         except requests.RequestException:
             return None, self._error("NETWORK_ERROR", source, "连接失败，请检查网络和平台地址")
         status = response.status_code
-        if status in {401, 403}:
-            return None, self._error("AUTH_EXPIRED", source, "API Key 无效或权限不足，请检查凭据")
+        if status == 403:
+            return None, self._error("PERMISSION_DENIED", source, "API Key 无权查询此数据，请检查权限与站点")
+        if status == 401:
+            return None, self._error("AUTH_EXPIRED", source, "API Key 无效，请检查凭据")
         if status == 429:
             return None, self._error("RATE_LIMITED", source, "请求过于频繁，请稍后重试")
         if status >= 500:

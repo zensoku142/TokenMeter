@@ -136,6 +136,14 @@ class PlatformApiTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "AUTH_EXPIRED")
 
     @patch.object(deepseek._SESSION, "get")
+    def test_access_refusal_does_not_require_signing_in_again(self, get):
+        for status, body in [(403, {}), (200, {"code": 403}), (200, {"data": {"biz_code": "403"}})]:
+            get.return_value = response(status, body)
+            with self.assertRaises(deepseek.APIError) as caught:
+                deepseek.get_user_summary()
+            self.assertEqual(caught.exception.code, "PERMISSION_DENIED")
+
+    @patch.object(deepseek._SESSION, "get")
     def test_non_json_response_is_rejected(self, get):
         get.return_value = response(200, {}, "text/html")
         with self.assertRaises(deepseek.APIError) as caught:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from dataclasses import replace
@@ -16,7 +17,6 @@ from PySide6.QtCore import (
     QPointF,
     QPropertyAnimation,
     QRunnable,
-    QSignalBlocker,
     Qt,
     QThreadPool,
     QTimer,
@@ -33,19 +33,27 @@ from api.providers.base import FetchError
 from api.providers.mimo import MiMoProvider
 from config import account_profiles as profile_store
 from config import runtime as config_manager
+from config import state
 from core import pet_extension
 from core.identity import APP_DISPLAY_NAME
 from data.store import PerProviderData, TokenData
-from ui.formatting import format_money, format_openai_balance, quota_used_percent
+from ui.formatting import (
+    compact_quota_windows,
+    format_money,
+    format_openai_balance,
+    format_reset_countdown,
+    is_codex_pro,
+    quota_used_percent,
+)
 from ui.geometry import (
-    PANEL_MAX_WIDTH,
-    PANEL_MIN_WIDTH,
+    PANEL_DEFAULT_WIDTH,
     WorkArea,
     clamp_window,
     compact_geometry,
     expanded_panel_geometry,
 )
 from ui.i18n import bind_text, tr
+from ui.provider_picker import pinned_provider_ids
 from ui.qt_backdrop import acrylic_supported, set_window_acrylic, transparency_allowed
 from ui.qt_ball import FloatingUsageBall, FloatingUsagePill
 from ui.qt_theme import current_theme, theme_controller
@@ -57,8 +65,6 @@ if TYPE_CHECKING:
     from ui.qt_settings import SettingsWindow
 
 
-DEF_PANEL_W = PANEL_MIN_WIDTH
-DEF_PANEL_H = 550
 DEF_BALL_SIZE = 88
 MIN_BALL_SIZE = 72
 MAX_BALL_SIZE = 124
@@ -69,6 +75,7 @@ MAX_REFRESH_BACKOFF_SECONDS = 15 * 60
 AUTH_RECHECK_INTERVAL_SECONDS = 15 * 60
 _REFRESH_BACKOFF_ERROR_CODES = {
     "RATE_LIMITED", "NETWORK_ERROR", "NETWORK_TIMEOUT", "SERVER_ERROR",
+    "AUTH_PENDING", "PERMISSION_DENIED", "FORBIDDEN",
     # 网关返回 HTML 或接口结构变化时，频繁重试也不能恢复解析，应与网络故障一起退避。
     "INVALID_RESPONSE", "UNKNOWN_ERROR",
 }
@@ -105,13 +112,6 @@ class MiMoRenewalSignals(QObject):
 class MiMoRenewalTask(QRunnable):
     """Renew MiMo cookies through the retained browser profile off the UI thread."""
 
-    _NO_VISIBLE_RETRY = {
-        "CHROME_NOT_FOUND",
-        "USER_DATA_DIR_FAILED",
-        "NO_FREE_CDP_PORT",
-        "CHROME_LAUNCH_FAILED",
-    }
-
     def __init__(self) -> None:
         super().__init__()
         self.signals = MiMoRenewalSignals()
@@ -128,28 +128,9 @@ class MiMoRenewalTask(QRunnable):
                 headless=True,
             )
         except RuntimeError as exc:
-            code = str(exc)
-            current_provider = str(
-                config_manager.get("ACTIVE_PROVIDER", "")
-            ).strip().lower()
-            if (
-                self._stop_event.is_set()
-                or code in self._NO_VISIBLE_RETRY
-                or current_provider != "mimo"
-            ):
-                self.signals.finished.emit("", code)
-                return
-            try:
-                cookie = MiMoProvider.recover_verified_cookie_via_chrome(
-                    self._stop_event,
-                    headless=False,
-                )
-            except RuntimeError as visible_exc:
-                self.signals.finished.emit("", str(visible_exc))
-                return
-            except Exception:
-                self.signals.finished.emit("", "ACQUIRE_UNEXPECTED")
-                return
+            # 后台续期失败只交给托盘提示，不能在用户工作时突然弹出登录窗口。
+            self.signals.finished.emit("", str(exc))
+            return
         except Exception:
             self.signals.finished.emit("", "ACQUIRE_UNEXPECTED")
             return
@@ -240,7 +221,6 @@ class FloatingWidget(QWidget):
         self._openai_connection_key = TokenData.account_key_for_config({
             **config_manager.all_config(), "ACTIVE_PROVIDER": "openai",
         })
-        self._overview_ids: list[str] = []
         self._overview_refresh_queue: list[str] = []
         self._overview_refresh_active: str | None = None
         self._provider_last_started: dict[str, float] = {}
@@ -278,8 +258,8 @@ class FloatingWidget(QWidget):
         self._window_origin = QPoint()
         self._drag_started = False
         self._drag_source = ""
-        self._panel_resize_origin: tuple[QPoint, int, int, bool] | None = None
         self._settings_window: SettingsWindow | None = None
+        self._material_available: bool | None = None
         self._update_controller = AppUpdateController(self)
         self._update_controller.pet_update_requested.connect(self._start_pet_update)
         self._thread_pool = QThreadPool.globalInstance()
@@ -300,10 +280,6 @@ class FloatingWidget(QWidget):
         self._ball_size_save_timer.setSingleShot(True)
         self._ball_size_save_timer.setInterval(BALL_SIZE_SAVE_DELAY_MS)
         self._ball_size_save_timer.timeout.connect(self._save_ball_size)
-        self._panel_width_save_timer = QTimer(self)
-        self._panel_width_save_timer.setSingleShot(True)
-        self._panel_width_save_timer.setInterval(300)
-        self._panel_width_save_timer.timeout.connect(self._save_panel_width)
         self._pending_ball_position: QPoint | None = None
         # 吸附、隐藏和唤出共用一个位置动画，避免多个动画同时争抢窗口坐标。
         self._edge_animation = QPropertyAnimation(self, b"pos", self)
@@ -336,12 +312,6 @@ class FloatingWidget(QWidget):
         # 图表面板会加载 pyqtgraph/NumPy；悬浮球常驻时延迟创建可显著降低基线内存。
         self.panel: MainPanel | None = None
         self._layout.addWidget(self.ball, 0, Qt.AlignmentFlag.AlignTop)
-        self._panel_resize_handles = (QWidget(self), QWidget(self))
-        for handle in self._panel_resize_handles:
-            handle.setCursor(Qt.CursorShape.SizeHorCursor)
-            handle.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
-            handle.installEventFilter(self)
-            handle.hide()
         controller = theme_controller()
         controller.changed.connect(self._on_theme_state_changed)
         self._sync_theme_controls(controller.mode, controller.resolved)
@@ -591,30 +561,36 @@ class FloatingWidget(QWidget):
             rail.refresh_requested.connect(lambda: self._refresh_light_ring(automatic=False))
             rail.auto_refresh_requested.connect(self._refresh_light_ring)
             rail.auto_refresh_stopped.connect(self._stop_overview_auto_refresh)
-        selected = config_manager.get("BACKGROUND_PROVIDER_IDS", [])
+        # 收起面板时直接读取完整收藏，避免标题栏的临时平台和显示上限改变细环来源。
+        ids = pinned_provider_ids()
         disabled = config_manager.get("DISABLED_PROVIDER_IDS", [])
-        ids = [pid for pid in selected if pid in PROVIDERS and pid not in disabled]
         self._update_vpet_source_options()
         entries, labels = {}, {}
         for profile_id in config_manager.get("BACKGROUND_PROFILE_IDS", []):
             profile = self._vpet_profiles.get(profile_id)
-            if profile is not None:
+            # 档案没有独立收藏入口，仅保留已收藏平台下选中的多账户。
+            if profile is not None and profile["provider"] in ids:
                 key = "profile:" + profile_id
                 ids.append(key)
                 entries[key] = profile["provider"]
                 labels[key] = profile["name"]
-        # 新 API 来源默认追加在既有平台和账户之后；持久化拖动顺序仍由细环优先恢复。
-        if "openai" in ids:
-            ids.remove("openai")
-            ids.append("openai")
         active = str(config_manager.get("ACTIVE_PROVIDER", ""))
-        if not ids and active in PROVIDERS and active not in config_manager.get("DISABLED_PROVIDER_IDS", []):
+        if not ids and active in PROVIDERS and active not in disabled:
             ids = [active]
+        # 只随默认 Codex 展示已连接组织的独立余额，不把它归到某个多账户档案，也不改写采集勾选。
+        if ("codex" in ids and "openai" not in ids and "openai" not in disabled
+                and self._openai_connection_key):
+            codex = self._data if active == "codex" else self._provider_results.get("codex")
+            if (codex and is_codex_pro(codex.account_plan) and codex.account_key
+                    and codex.account_key == TokenData.account_key_for_config(
+                        {**config_manager.all_config(), "ACTIVE_PROVIDER": "codex"}
+                    )):
+                ids.append("openai")
         rail.set_sources(ids, providers=entries, labels=labels)
         active_hosts = [host for host in self._pet_hosts() if host.active]
         visible = not active_hosts or (bool(config_manager.get("VPET_SHOW_BALL", False))
                                        and any(host.visible for host in active_hosts))
-        rail.setVisible(bool(ids) and visible and not self.__dict__.get("_ring_hidden_by_tray", False))
+        rail.setVisible(bool(ids) and visible and not self._expanded and not self.__dict__.get("_ring_hidden_by_tray", False))
         monitor = self.__dict__.get("_codex_reset_news")
         if monitor is not None:
             self._update_reset_news(monitor.payload)
@@ -675,7 +651,9 @@ class FloatingWidget(QWidget):
         if not self._expanded:
             # 主面板从细环所在屏幕展开，避免多屏用户在另一个屏幕寻找详情。
             self.move(rail.pos())
-        self._open_compact_provider(provider_id)
+        self._ensure_panel().show_overview()
+        self._switch_provider(provider_id)
+        self.expand_panel()
 
     def _add_vpet_instance(self, character: str) -> None:
         if (self._closed or self._vpet_updating or not config_manager.get("VPET_ENABLED", False)
@@ -827,15 +805,13 @@ class FloatingWidget(QWidget):
         panel.header.released.connect(self._end_drag)
         panel.settings_requested.connect(self.open_settings)
         panel.connection_requested.connect(self.open_settings)
+        panel.api_connection_requested.connect(self._open_api_connection)
         panel.content_stack.currentChanged.connect(self._on_panel_page_changed)
         panel.refresh_requested.connect(self._refresh_from_panel)
-        panel.overview_requested.connect(self._open_provider_overview)
-        panel.compact_requested.connect(self._open_compact_overview)
         panel.provider_selected.connect(self._switch_provider)
         panel.provider_configuration_changed.connect(self._on_provider_configuration_changed)
         panel.close_requested.connect(self.collapse_panel)
         panel.pin_toggled.connect(self._set_panel_pinned)
-        panel.activity_height_changed.connect(self._resize_expanded_panel)
         self.panel = panel
         controller = theme_controller()
         panel.set_theme_mode(controller.mode, controller.resolved)
@@ -944,6 +920,29 @@ class FloatingWidget(QWidget):
         self._sync_vpet_usage()
         self._reapply_glass()
 
+    @Slot(str, int)
+    def _preview_basic_transparency(self, theme_name: str, percent: int) -> None:
+        theme_controller().set_basic_transparency(theme_name, percent)
+
+    @Slot(str, int)
+    def _save_basic_transparency(self, theme_name: str, percent: int) -> None:
+        controller = theme_controller()
+        # 拖动预览已改变内存中的值。写盘失败时从已保存配置还原，而非读回预览值。
+        previous = config_manager.get(
+            f"UI_{theme_name.upper()}_BASIC_TRANSPARENCY", 12 if theme_name == "light" else 16
+        )
+        try:
+            saved = config_manager.save_ui_basic_transparency(theme_name, percent)
+        except (OSError, ValueError, RuntimeError):
+            config_manager.logger().exception("Basic panel transparency could not be saved")
+            controller.set_basic_transparency(theme_name, previous)
+            if self._settings_window is not None:
+                self._settings_window.set_basic_transparency_value(theme_name, previous)
+            self._set_theme_feedback("主题外观保存失败，已恢复原设置。", "danger")
+            return
+        controller.set_basic_transparency(theme_name, saved)
+        self._set_theme_feedback("主题外观已保存。", "success")
+
     def _sync_theme_controls(self, mode: str, resolved: str) -> None:
         sync_panel = getattr(self.panel, "set_theme_mode", None)
         if callable(sync_panel):
@@ -977,8 +976,29 @@ class FloatingWidget(QWidget):
         return self._ball_size
 
     def _compact_dims(self) -> tuple[int, int]:
-        # 悬浮球是正方形，胶囊是固定尺寸的横条；收起态窗口始终与当前形态同尺寸。
+        # 收起态跟随球径或胶囊的实际文字宽度。
         return self.ball.width(), self.ball.height()
+
+    def _fit_compact_pill(self, pill: FloatingUsagePill) -> None:
+        width = pill.reading_width()
+        if width == pill.width():
+            return
+        work = self._work_area()
+        pill.setFixedWidth(width)
+        if self._expanded:
+            return
+        self.setFixedWidth(width)
+        if self._edge_snapped:
+            # 更新读数时保留吸附/半隐藏状态，旧动画的终点不能再按旧胶囊宽度移动窗口。
+            self._edge_animation.stop()
+            x = work.left if self._edge_direction == "left" else work.right - width
+            if self._edge_hidden:
+                delta = width - self._edge_visible_extent()
+                x += -delta if self._edge_direction == "left" else delta
+            self.move(x, self.y())
+        else:
+            self.move(*clamp_window(self.x(), self.y(), width, pill.height(), work))
+        self._apply_native_window_shape(compact=True)
 
     def _on_panel_page_changed(self, _index: int) -> None:
         self._refresh_openai_balance(dict(config_manager.all_config()))
@@ -994,99 +1014,6 @@ class FloatingWidget(QWidget):
                     not bool(config_manager.get("PANEL_AUTO_COLLAPSE_ON_DEACTIVATE", True))
                 )
             return
-        if self._settings_window is not None:
-            blocker = QSignalBlocker(self._settings_window.panel_auto_collapse_check)
-            self._settings_window.panel_auto_collapse_check.setChecked(auto_collapse)
-            del blocker
-
-    def _expanded_size(self) -> tuple[int, int]:
-        panel = self._ensure_panel()
-        if not hasattr(self, "_panel_width"):
-            saved = config_manager.load_panel_width()
-            size = config_manager.get("WIDGET_EXPANDED_SIZE", (DEF_PANEL_W, DEF_PANEL_H))
-            raw_width = int(size[0]) if saved is None else int(saved)
-            self._panel_width = (
-                raw_width
-                if PANEL_MIN_WIDTH <= raw_width <= PANEL_MAX_WIDTH
-                else PANEL_MIN_WIDTH
-            )
-        width = (
-            self._panel_width
-            if PANEL_MIN_WIDTH <= self._panel_width <= PANEL_MAX_WIDTH
-            else PANEL_MIN_WIDTH
-        )
-        return width, panel.preferred_height()
-
-    def _set_panel_width(self, width: int, right_edge: int | None = None) -> None:
-        if not self._expanded:
-            return
-        panel = self._ensure_panel()
-        work = self._work_area()
-        width = min(max(PANEL_MIN_WIDTH, min(PANEL_MAX_WIDTH, width)), max(1, work.width - 16))
-        panel.setMinimumWidth(min(PANEL_MIN_WIDTH, width))
-        self.setFixedWidth(width)
-        if right_edge is not None:
-            self.move(right_edge - width, self.y())
-        self._clamp_to_work_area()
-        if self._panel_width != width:
-            self._panel_width = width
-            # 连续拖动只在停顿后落盘，退出前再冲刷最后一次修改。
-            self._panel_width_save_timer.start()
-
-    def _save_panel_width(self) -> None:
-        config_manager.save_panel_width(self._panel_width)
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        if not hasattr(self, "_panel_resize_handles"):
-            return
-        for index, handle in enumerate(self._panel_resize_handles):
-            # 只覆盖边缘留白，避免截获标题栏按钮、图表和内嵌设置的操作。
-            handle.setGeometry(
-                0 if index == 0 else self.width() - 6, 8, 6,
-                max(1, self.height() - 16),
-            )
-            handle.setVisible(self._expanded)
-            handle.raise_()
-
-    def eventFilter(self, watched, event) -> bool:
-        if watched in self._panel_resize_handles and self._expanded:
-            kind = event.type()
-            if (
-                kind == QEvent.Type.MouseButtonPress
-                and event.button() == Qt.MouseButton.LeftButton
-            ):
-                self._panel_resize_origin = (
-                    event.globalPosition().toPoint(), self.x(), self.width(),
-                    watched is self._panel_resize_handles[0],
-                )
-                return True
-            if kind == QEvent.Type.MouseMove and self._panel_resize_origin is not None:
-                origin, x, width, left = self._panel_resize_origin
-                delta = event.globalPosition().toPoint().x() - origin.x()
-                self._set_panel_width(
-                    width - delta if left else width + delta,
-                    x + width if left else None,
-                )
-                return True
-            if (
-                kind == QEvent.Type.MouseButtonRelease
-                and event.button() == Qt.MouseButton.LeftButton
-            ):
-                self._panel_resize_origin = None
-                return True
-        return super().eventFilter(watched, event)
-
-    def _resize_expanded_panel(self, height: int) -> None:
-        if not self._expanded:
-            return
-        work = self._work_area()
-        height = min(height, max(1, work.height - 16))
-        panel = self._ensure_panel()
-        panel.setFixedHeight(height)
-        # 视图切换发生在展开态；外层窗口必须同步尺寸，否则缩短的面板会在底部留下透明占位。
-        self.setFixedHeight(height)
-        self._clamp_to_work_area()
 
     def _show_compact_at_saved_position(self) -> None:
         width, height = self._compact_dims()
@@ -1117,13 +1044,21 @@ class FloatingWidget(QWidget):
         else:
             self.clearMask()
         blur_active = False
-        if acrylic_supported():
-            if not compact and bool(config_manager.get("UI_GLASS_EFFECT", True)) and transparency_allowed():
-                blur_active = set_window_acrylic(int(self.winId()), True, current_theme().glass_tint)
+        supported = acrylic_supported()
+        available = supported and not compact and transparency_allowed()
+        if supported:
+            if available and bool(config_manager.get("UI_GLASS_EFFECT", True)):
+                blur_active = set_window_acrylic(int(self.winId()), True)
+                # 系统版本支持仍可能合成失败；同一结果必须驱动面板材质和外观页控件。
+                available = blur_active
             else:
                 set_window_acrylic(int(self.winId()), False)
+        if not compact:
+            self._material_available = available
+            if self._settings_window is not None:
+                self._settings_window.set_material_available(available)
         if self.panel is not None:
-            self.panel.set_glass_blur(blur_active)
+            self.panel.set_glass_blur(blur_active, available=self._material_available)
 
     def _reapply_glass(self) -> None:
         if self._expanded:
@@ -1154,19 +1089,22 @@ class FloatingWidget(QWidget):
         try:
             panel = self._ensure_panel()
             work = self._work_area()
+            # 与独立样窗共用固定尺寸；工作区较小时仍保留窗口内的滚动。
             geometry = expanded_panel_geometry(
-                (self.x(), self.y(), width, height), self._expanded_size(), work
+                (self.x(), self.y(), width, height), (PANEL_DEFAULT_WIDTH, panel.preferred_height()), work
             )
             x, y, width, height, horizontal, vertical = geometry
             self._expanded = True
+            # 细环是独立的置顶窗口；从任何入口展开都要同步收起，否则会盖住标题栏。
+            if self.__dict__.get("_light_ring") is not None:
+                self._light_ring.hide()
             self._expand_horizontal = horizontal
             self._expand_vertical = vertical
             self.clearMask()
             self.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, False)
             self._arrange_expanded()
             panel.show()
-            panel.setMinimumWidth(min(PANEL_MIN_WIDTH, width))
-            panel.setFixedHeight(height)
+            panel.setFixedSize(width, height)
             self.setFixedSize(width, height)
             self.move(x, y)
             self.show()
@@ -1196,7 +1134,6 @@ class FloatingWidget(QWidget):
                 work,
             )
             self._expanded = False
-            self._panel_resize_origin = None
             if self.panel is not None:
                 self.panel.hide()
             self.setFixedSize(*size)
@@ -1252,7 +1189,6 @@ class FloatingWidget(QWidget):
             and self._expanded
             and not self._transitioning
             and not self._drag_started
-            and self._panel_resize_origin is None
             and QApplication.activeModalWidget() is None
             and QApplication.activePopupWidget() is None
             and not self.isActiveWindow()
@@ -1279,7 +1215,8 @@ class FloatingWidget(QWidget):
                 self._clamp_to_work_area()
             elif self._expanded:
                 if self._has_settings_child():
-                    self._settings_window.reject()
+                    if not self._settings_window.navigate_back():
+                        self._settings_window.reject()
                 elif self.panel is not None and self.panel.content_stack.currentIndex() != 0:
                     self.panel.show_overview()
                 else:
@@ -1605,13 +1542,15 @@ class FloatingWidget(QWidget):
                 update_controller=self._update_controller,
                 embedded=True,
                 profile_monitor=self,
+                request_api_balance=self._check_api_balance,
             )
-            self._settings_window.finished.connect(panel.show_overview)
+            self._settings_window.finished.connect(panel.return_from_settings)
             self._settings_window.profile_quota_observed.connect(self._notify_profile_quota)
             self._settings_window.profile_list_changed.connect(self._on_vpet_profiles_changed)
             self._settings_window.pet_update_started.connect(self._pause_vpet_update)
             self._settings_window.pet_update_finished.connect(self._resume_vpet_update)
             self._settings_window.save_state_changed.connect(panel.set_settings_save_status)
+            self._settings_window.navigation_changed.connect(panel.settings_page_title.setText)
             self._settings_window.theme_requested.connect(self._request_theme_change)
             self._settings_window.appearance_preview_requested.connect(
                 self._preview_appearance_change
@@ -1619,8 +1558,15 @@ class FloatingWidget(QWidget):
             self._settings_window.appearance_requested.connect(
                 self._request_appearance_change
             )
+            self._settings_window.fallback_transparency_preview_requested.connect(
+                self._preview_basic_transparency
+            )
+            self._settings_window.fallback_transparency_requested.connect(self._save_basic_transparency)
             controller = theme_controller()
             self._settings_window.set_theme_mode(controller.mode, controller.resolved)
+        if self._material_available is not None:
+            self._settings_window.set_material_available(self._material_available)
+        self._settings_window.show_home()
         panel.show_settings(self._settings_window)
         self.expand_panel()
         self.show()
@@ -1673,18 +1619,9 @@ class FloatingWidget(QWidget):
             self._apply_update()
         if self.panel is not None:
             self.panel.provider_shortcuts.refresh()
-        compact = self.__dict__.get("_compact_overview")
-        if compact is not None:
-            compact.set_sources(configured_provider_ids())
-            self._update_provider_overview()
-        if self.__dict__.get("_overview_opened", False):
-            self._overview_ids = configured_provider_ids()
-            self._update_provider_overview()
         self._sync_vpet()
-        # 设置保存后允许所有失效 Provider 各验证一次；验证成功后恢复定时采集，
-        # 仍然失效则只重新进入一次通知周期。
+        # 保存后可以重验，但改主题等无关设置不应让同一次失效重复通知。
         self._auth_expired_providers.clear()
-        self._auth_notified_providers.clear()
         self._sync_pricing_state(notify_transition=False)
         self._update_controller.reload_cached_release()
         self._update_controller.schedule_startup_check()
@@ -1692,6 +1629,12 @@ class FloatingWidget(QWidget):
         self.refresh()
 
     def _on_provider_configuration_changed(self, provider_id: str, removed: bool) -> None:
+        if removed:
+            self._auth_notified_providers.discard(provider_id)
+            self._auth_expired_providers.discard(provider_id)
+            self._remember_auth_notice(provider_id, "")
+            if self._auth_expired_provider_id == provider_id:
+                self._auth_expired_provider_id = None
         self._provider_results.pop(provider_id, None)
         self._pending_refreshes.pop(provider_id, None)
         if self._settings_window is not None:
@@ -1736,7 +1679,8 @@ class FloatingWidget(QWidget):
         provider_cls = PROVIDERS[provider_id]
         account_key = TokenData.account_key_for_config(config_snapshot)
         cached = self._provider_results.get(provider_id)
-        if cached is not None and cached.account_key != account_key:
+        # agy 的实时结果没有账号标识，切回面板时须重新查询，不能回放上次的登录。
+        if cached is not None and (cached.account_key != account_key or (provider_id == "antigravity" and not account_key)):
             cached = None
         if cached is None:
             cached = TokenData.cached_snapshot(provider_id, account_key)
@@ -1766,66 +1710,30 @@ class FloatingWidget(QWidget):
         # 旧 Provider 继续后台完成；回调按最新 ACTIVE_PROVIDER 决定是否更新界面。
         self.refresh(force=True, config_snapshot=config_snapshot)
 
-    def _open_provider_overview(self) -> None:
-        panel = self._ensure_panel()
-        created = panel.provider_overview is None
-        overview = panel.show_provider_overview()
-        if created:
-            overview.refresh_requested.connect(self._refresh_overview)
-            overview.auto_refresh_requested.connect(lambda: self._refresh_overview(automatic=True))
-            overview.auto_refresh_stopped.connect(self._stop_overview_auto_refresh)
-            overview.provider_selected.connect(self._overview_select_provider)
-            overview.connection_requested.connect(self.open_settings)
-        self._overview_ids = configured_provider_ids()
-        self._overview_opened = True
-        self._update_provider_overview()
-
-    def _overview_select_provider(self, provider_id: str) -> None:
-        self.panel.show_overview()
-        self._switch_provider(provider_id)
-
-    def _open_compact_overview(self) -> None:
-        if self.__dict__.get("_compact_overview") is None:
-            from ui.compact_overview import CompactOverview
-
-            self._compact_overview = CompactOverview(self)
-            compact = self._compact_overview
-            compact.auto_refresh_requested.connect(lambda: self._refresh_overview(automatic=True, provider_ids=compact.selected_providers()))
-            compact.refresh_requested.connect(lambda: self._refresh_overview(provider_ids=compact.selected_providers()))
-            compact.sources_changed.connect(self._compact_sources_changed)
-            compact.auto_refresh_stopped.connect(self._stop_overview_auto_refresh)
-            compact.provider_selected.connect(self._open_compact_provider)
-            compact.settings_requested.connect(self.open_settings)
-        self._compact_overview.set_sources(configured_provider_ids())
-        self._compact_overview.show()
-        self._compact_overview.raise_()
-        modal = QApplication.activeModalWidget()
-        if modal is not None:
-            # 看板可能在模态提示显示期间被异步唤出；重新置前提示，避免遮住无法操作的窗口。
-            modal.raise_()
-            modal.activateWindow()
-        self._update_provider_overview()
-
-    def _compact_sources_changed(self) -> None:
-        self._update_provider_overview()
-        self._stop_overview_auto_refresh()
-        self._refresh_overview(automatic=True, provider_ids=self._compact_overview.selected_providers())
-
-    def _open_compact_provider(self, provider_id: str) -> None:
-        self._ensure_panel().show_overview()
-        self._switch_provider(provider_id)
-        self.expand_panel()
-
     def _refresh_from_panel(self) -> None:
         settings = self.__dict__.get("_settings_window")
         if settings is not None and settings.isVisible() and settings.account_profiles_page is not None and settings.tabs.currentIndex() == settings._profiles_tab_index:
             settings.account_profiles_page.refresh_profiles()
         elif self.panel._local_analytics_dialog is not None and self.panel.content_stack.currentWidget() is self.panel._local_analytics_dialog:
             self.panel._local_analytics_dialog.scan()
-        elif self.panel.provider_overview is not None and self.panel.content_stack.currentWidget() is self.panel.provider_overview:
-            self._refresh_overview()
         else:
             self.refresh()
+
+    def _open_api_connection(self) -> None:
+        # 卡片只进入面板内的连接页。已授权时复用余额刷新任务，不能自动发起网页登录。
+        self.open_settings("openai")
+        self._check_api_balance()
+
+    def _check_api_balance(self) -> None:
+        captured = {**config_manager.all_config(), "ACTIVE_PROVIDER": "openai"}
+        if ("openai" in captured.get("DISABLED_PROVIDER_IDS", [])
+                or not TokenData.account_key_for_config(captured)):
+            return
+        self._start_provider_refresh(
+            "openai", captured, lightweight=True, queue_if_busy=False, reason="manual",
+        )
+        if "openai" in self._in_flight_requests and self._settings_window is not None:
+            self._settings_window.show_api_balance(None, pending=True)
 
     def _sync_openai_balance(self) -> None:
         if self.panel is None:
@@ -1841,6 +1749,9 @@ class FloatingWidget(QWidget):
         self.panel.set_openai_balance(
             data if account_key else None, connected=bool(account_key), organization=organization,
         )
+        settings = self.__dict__.get("_settings_window")
+        if settings is not None and "openai" not in self._in_flight_requests:
+            settings.show_api_balance(data if account_key else None, pending=False)
 
     def _refresh_openai_balance(self, captured_config: dict[str, object]) -> None:
         # 只把可见 Codex 详情需要的辅助余额加入已有调度，不改来源或后台勾选。
@@ -1859,23 +1770,12 @@ class FloatingWidget(QWidget):
 
     def _update_provider_overview(self) -> None:
         self._sync_openai_balance()
-        overview = self.panel.provider_overview if self.panel is not None and self.__dict__.get("_overview_opened", False) else None
-        if overview is not None and not overview.isVisible():
-            overview = None
-        compact = self.__dict__.get("_compact_overview")
-        compact_visible = compact is not None and compact.isVisible()
         rail = self.__dict__.get("_light_ring")
-        rail_visible = rail is not None and rail.isVisible()
-        if overview is None and not compact_visible and not rail_visible:
+        if rail is None or not rail.isVisible():
             return
         captured = dict(config_manager.all_config())
         snapshots = {}
-        provider_ids = list(self._overview_ids) if overview is not None else []
-        if compact_visible:
-            provider_ids = list(dict.fromkeys([*provider_ids, *compact.selected_providers()]))
-        if rail_visible:
-            provider_ids = list(dict.fromkeys([*provider_ids, *rail.selected_providers()]))
-        for provider_id in provider_ids:
+        for provider_id in dict.fromkeys(rail.selected_providers()):
             if provider_id in captured.get("DISABLED_PROVIDER_IDS", []):
                 continue
             captured["ACTIVE_PROVIDER"] = provider_id
@@ -1890,11 +1790,11 @@ class FloatingWidget(QWidget):
             data = self._provider_results.get(provider_id)
             if self._data.per_provider and self._data.per_provider[0].provider_id == provider_id:
                 data = self._data
-            # 外部 CLI 可直接换号；总览也必须校验身份，不能仅凭平台 ID 复用历史。
+            # 外部 CLI 可直接换号；细环也必须按账号校验缓存，避免串号。
             if data is not None and data.account_key != account_key:
                 data = None
             if data is None:
-                # 首次打开总览或细环时先恢复同账号历史读数，避免等网络请求完成才有数据显示。
+                # 首次打开就复用同账号读数，等待采集期间仍有数据可看。
                 data = TokenData.cached_snapshot(provider_id, account_key)
                 if data is None:
                     data = TokenData.persisted_snapshot(captured)
@@ -1903,34 +1803,27 @@ class FloatingWidget(QWidget):
                 else:
                     data = None
             snapshots[provider_id] = data
-        if overview is not None:
-            overview.set_data({pid: data for pid, data in snapshots.items() if pid in self._overview_ids})
-            overview.set_refreshing(bool(self._overview_refresh_queue or self._overview_refresh_active))
-        if compact_visible:
-            compact.board.set_data({pid: snapshots.get(pid) for pid in compact.selected_providers() if pid in snapshots})
-        if rail_visible:
-            ring_snapshots = {pid: snapshots.get(pid) for pid in rail.selected_providers() if pid in snapshots}
-            for key in rail.selected_sources():
-                if not key.startswith("profile:"):
-                    continue
-                profile_id = key.partition(":")[2]
-                profile = self._vpet_profiles.get(profile_id)
-                cached = self._vpet_profile_results.get(profile_id)
-                data = None
-                try:
-                    if (profile is not None and cached is not None and cached[0] == profile["revision"]
-                            and cached[1].account_key == TokenData.account_key_for_config(profile_store.profile_config(profile))):
-                        data = cached[1]
-                except (OSError, ValueError):
-                    pass
-                ring_snapshots[key] = data
-            rail.set_data(ring_snapshots)
+        for key in rail.selected_sources():
+            if not key.startswith("profile:"):
+                continue
+            profile_id = key.partition(":")[2]
+            profile = self._vpet_profiles.get(profile_id)
+            cached = self._vpet_profile_results.get(profile_id)
+            data = None
+            try:
+                if (profile is not None and cached is not None and cached[0] == profile["revision"]
+                        and cached[1].account_key == TokenData.account_key_for_config(profile_store.profile_config(profile))):
+                    data = cached[1]
+            except (OSError, ValueError):
+                pass
+            snapshots[key] = data
+        rail.set_data(snapshots)
 
-    def _refresh_overview(self, *, automatic: bool = False, provider_ids: list[str] | None = None) -> None:
+    def _refresh_overview(self, *, provider_ids: list[str], automatic: bool = False) -> None:
         if self._closed or self._overview_refresh_queue or self._overview_refresh_active:
             return
-        self._overview_ids = configured_provider_ids()
-        targets = self._overview_ids if provider_ids is None else [pid for pid in provider_ids if pid in self._overview_ids]
+        configured = set(configured_provider_ids())
+        targets = [pid for pid in provider_ids if pid in configured]
         self._overview_batch_automatic = automatic
         now = time.monotonic()
         # 页面切换和定时器可同时触发；自动采集跳过一分钟内已开始的请求，避免重复轮询。
@@ -1942,16 +1835,9 @@ class FloatingWidget(QWidget):
 
     def _stop_overview_auto_refresh(self) -> None:
         if self.__dict__.get("_overview_batch_automatic", False):
-            # 各展示面共享同一队列；只保留仍可见的看板所需请求，已发出的任务正常收尾。
-            remaining = set()
-            if self.panel is not None and self.__dict__.get("_overview_opened", False) and self.panel.provider_overview is not None and self.panel.provider_overview.isVisible():
-                remaining.update(self._overview_ids)
-            compact = self.__dict__.get("_compact_overview")
-            if compact is not None and compact.isVisible():
-                remaining.update(compact.selected_providers())
+            # 细环隐藏时取消待发的自动采集，已发出的任务正常收尾。
             rail = self.__dict__.get("_light_ring")
-            if rail is not None and rail.isVisible():
-                remaining.update(rail.selected_providers())
+            remaining = set(rail.selected_providers()) if rail is not None and rail.isVisible() else set()
             self._overview_refresh_queue[:] = [pid for pid in self._overview_refresh_queue if pid in remaining]
 
     def _advance_overview_refresh(self) -> None:
@@ -2131,6 +2017,10 @@ class FloatingWidget(QWidget):
             TokenData.account_key_for_config(current_config) if result.account_key else ""
         )
         stale_account = bool(result.account_key) and result.account_key != current_account_key
+        live_agy = provider_id == "antigravity" and result.quota_source == "interface" and not result.account_key
+        if live_agy and (current_config.get("ANTIGRAVITY_STATUSLINE_FILE") or current_config.get("ANTIGRAVITY_MAGPIE_USER")):
+            # 查询期间用户可能已改用另一个账号的快照，丢弃晚到的 CLI 结果。
+            stale_account = True
         with self._refresh_lock:
             if self._closed:
                 return
@@ -2155,8 +2045,9 @@ class FloatingWidget(QWidget):
             # provider switch cache can safely share them instead of retaining a
             # second copy of all daily and minute history rows.
             if not stale_account:
-                # 未指定账号 scope 的 statusline 只展示当前结果，不跨平台切换复用。
-                if provider_id in {"claude", "antigravity"} and not result.account_key:
+                result = self._confirm_auth_failure(provider_id, result)
+                # 细环和桌宠需要刚完成的后台读数。无身份的 agy 结果只留在本轮展示中，不写入历史。
+                if provider_id in {"claude", "antigravity"} and not result.account_key and not live_agy:
                     self._provider_results.pop(provider_id, None)
                 else:
                     self._provider_results[provider_id] = result
@@ -2198,7 +2089,21 @@ class FloatingWidget(QWidget):
             self._apply_update()
         else:
             self._sync_vpet_usage()
-        self._update_provider_overview()
+        rail = self.__dict__.get("_light_ring")
+        if provider_id == "codex" and rail is not None and rail.isVisible():
+            # 首轮采集才可能知道套餐。新出现的 API 环立即复用当前刷新批次，不再等一分钟。
+            had_api = "openai" in rail.selected_providers()
+            self._sync_light_ring()
+            if not had_api and "openai" in rail.selected_providers():
+                if self._overview_refresh_queue:
+                    if "openai" not in self._overview_refresh_queue:
+                        self._overview_refresh_queue.append("openai")
+                elif time.monotonic() - self._provider_last_started.get("openai", float("-inf")) >= 60:
+                    self._start_provider_refresh(
+                        "openai", current_config, lightweight=True, queue_if_busy=False, reason="overview",
+                    )
+        else:
+            self._update_provider_overview()
         if pending is not None:
             QTimer.singleShot(
                 0,
@@ -2314,30 +2219,63 @@ class FloatingWidget(QWidget):
             10_000,
         )
 
+    def _confirm_auth_failure(self, provider_id: str, result: TokenData) -> TokenData:
+        # 同一轮的多个接口可能同时被拒绝，只算一次。等下一轮重新读取本机登录，
+        # 让客户端有机会自行续期；不同账户的失败不能合并确认。
+        if "AUTH_EXPIRED" not in result.refresh_error_codes and not any(
+            error.code == "AUTH_EXPIRED" for error in result.errors
+        ):
+            return result
+        previous = self._provider_results.get(provider_id)
+        if (
+            previous is not None and previous.account_key == result.account_key
+            and ("AUTH_PENDING" in previous.refresh_error_codes or provider_id in self._auth_expired_providers)
+        ):
+            return result
+        errors = [error for error in result.errors if error.code != "AUTH_EXPIRED"]
+        errors.append(FetchError("AUTH_PENDING", "账户连接", "正在复核登录状态"))
+        codes = tuple(dict.fromkeys([
+            *(code for code in result.refresh_error_codes if code != "AUTH_EXPIRED"),
+            *(error.code for error in errors),
+        ]))
+        return replace(result, errors=errors, refresh_error_codes=codes, is_stale=True)
+
+    def _remember_auth_notice(self, provider_id: str, account_key: str) -> bool:
+        # 只记录已提醒账户的不可逆摘要。重启后同一失效周期不打扰，真实恢复或删除后重新开放提醒。
+        path = config_manager.CONFIG_DIR / "auth-notices.json"
+        if "_auth_notices" not in self.__dict__:
+            self._auth_notices = state.load_dict(path)
+        notices = self._auth_notices
+        if account_key:
+            scope = hashlib.sha256(account_key.encode()).hexdigest()
+            if notices.get(provider_id) == scope:
+                return True
+            notices[provider_id] = scope
+        elif notices.pop(provider_id, None) is None:
+            return False
+        try:
+            state.write_json(path, notices)
+        except OSError:
+            # 只影响跨重启去重，不能因可选状态文件不可写而中断采集。
+            pass
+        return False
+
     def _notify_auth_expired(
         self, result: TokenData, provider_id: str, *, is_current: bool
     ) -> None:
-        auth_error = next(
-            (error for error in result.errors if error.code == "AUTH_EXPIRED"), None
-        )
-        if auth_error is None:
-            remote_failures = {
-                "NETWORK_ERROR",
-                "NETWORK_TIMEOUT",
-                "SERVER_ERROR",
-                "RATE_LIMITED",
-                "UNKNOWN_ERROR",
-            }
+        auth_error = next((error for error in result.errors if error.code == "AUTH_EXPIRED"), None)
+        if auth_error is None and "AUTH_EXPIRED" not in result.refresh_error_codes:
             codes = {error.code for error in result.errors} | set(result.refresh_error_codes)
             if (
                 result.status in {"ok", "partial"}
                 and not result.is_stale
-                and not codes & remote_failures
+                and not codes & _REFRESH_BACKOFF_ERROR_CODES
             ):
                 # 只有该 Provider 实际恢复成功后才解除熔断并重新开放通知。
                 # 静默保留缓存仍会标记 ok；必须同时检查本轮错误，不能把离线读数当作恢复。
                 self._auth_expired_providers.discard(provider_id)
                 self._auth_notified_providers.discard(provider_id)
+                self._remember_auth_notice(provider_id, "")
                 if self._auth_expired_provider_id == provider_id:
                     self._auth_expired_provider_id = None
                 if provider_id == "mimo":
@@ -2355,22 +2293,26 @@ class FloatingWidget(QWidget):
             self._start_mimo_cookie_renewal()
             return
 
-        if provider_id in self._auth_notified_providers:
+        # 换组织时旧读数可能已被清除。身份可用时按账户摘要去重，不能让上一账号屏蔽新账号。
+        if not result.account_key and provider_id in self._auth_notified_providers:
             return
         tray = getattr(self, "tray", None)
         if tray is None:
             return
         self._auth_notified_providers.add(provider_id)
+        if result.account_key and self._remember_auth_notice(provider_id, result.account_key):
+            return
         self._auth_expired_provider_id = provider_id
         self._quota_notification_provider_id = None
         self._quota_notification_profile = None
+        description = auth_error.message if auth_error else tr("登录已失效，请重新连接")
         if provider_id == "mimo":
             message = (
-                f"{auth_error.message}\n请切换到小米 MiMo 或打开设置重新登录；"
+                f"{description}\n请切换到小米 MiMo 或打开设置重新登录；"
                 "后台不会自动打开浏览器窗口。"
             )
         else:
-            message = f"{auth_error.message}\n点击此通知可打开对应平台设置。"
+            message = f"{description}\n点击此通知可打开对应平台设置。"
         tray.showMessage(
             tr(f"{APP_DISPLAY_NAME}：登录凭据已失效"),
             tr(message),
@@ -2406,6 +2348,13 @@ class FloatingWidget(QWidget):
                 # 浏览器续期可能持续数分钟；手动换凭据后旧结果不能覆盖配置或报告新账号失效。
                 self._mimo_renewal_attempted = False
                 return
+            if cookie_text:
+                # 专用浏览器可能停留在另一个账号，静默续期不能替用户切换账号。
+                saved = MiMoProvider.normalize_cookie(str(current_config.get("MIMO_COOKIE") or ""))
+                user_id = MiMoProvider.extract_cookie_value(saved, "userId")
+                if not user_id or MiMoProvider.extract_cookie_value(cookie_text, "userId") != user_id:
+                    self._show_mimo_renewal_failure("AUTH_EXPIRED")
+                    return
         if cookie_text and error_code != "BROWSER_CONTEXT_ONLY":
             values = MiMoProvider.acquired_cookie_values(cookie_text)
             try:
@@ -2428,40 +2377,35 @@ class FloatingWidget(QWidget):
                 return
 
         if cookie_text and error_code == "BROWSER_CONTEXT_ONLY":
-            # The browser session itself was verified, but its authentication
-            # cannot be safely replayed by requests. Keep existing stored
-            # credentials unchanged; normal refresh will use browser fallback.
+            # 会话仍有效但不能直连时保留原配置，静默恢复，不打断用户或覆盖其他平台通知。
             if self._auth_expired_provider_id == "mimo":
                 self._auth_expired_provider_id = None
-            tray = getattr(self, "tray", None)
-            if tray is not None:
-                # 当前显示的是会话验证结果，点击时不应打开其他平台遗留的认证入口。
-                self._auth_expired_provider_id = None
-                tray.showMessage(
-                    tr(f"{APP_DISPLAY_NAME}：MiMo 浏览器会话已验证"),
-                    tr("网页会话仍有效；TokenMeter 将在 Cookie 直连失败时使用专用浏览器查询。"),
-                    QSystemTrayIcon.MessageIcon.Information,
-                    10_000,
-                )
             self._refresh_mimo_after_renewal()
             return
 
+        if error_code not in {"AUTH_EXPIRED", "MIMO_COOKIE_EMPTY"}:
+            # 本地保存失败或暂时无法校验时留给下一轮低频重试，不能直接推断为会话已注销。
+            self._mimo_renewal_attempted = False
+            return
         self._show_mimo_renewal_failure(error_code)
 
     def _show_mimo_renewal_failure(self, error_code: str) -> None:
         self._auth_expired_providers.add("mimo")
-        if "mimo" in self._auth_notified_providers:
+        snapshot = self._provider_results.get("mimo")
+        if not (snapshot and snapshot.account_key) and "mimo" in self._auth_notified_providers:
             return
-        self._auth_expired_provider_id = "mimo"
         message = MiMoProvider.describe_acquire_error(
             RuntimeError(error_code or "ACQUIRE_UNEXPECTED")
         )
         tray = getattr(self, "tray", None)
         if tray is not None:
             self._auth_notified_providers.add("mimo")
+            if snapshot and snapshot.account_key and self._remember_auth_notice("mimo", snapshot.account_key):
+                return
+            self._auth_expired_provider_id = "mimo"
             tray.showMessage(
                 tr(f"{APP_DISPLAY_NAME}：MiMo 自动续期失败"),
-                tr(f"{message}\n点击此通知可手动重新获取 Cookie。"),
+                tr(f"{message}\n点击此通知可打开对应平台设置。"),
                 QSystemTrayIcon.MessageIcon.Warning,
                 10_000,
             )
@@ -2501,7 +2445,8 @@ class FloatingWidget(QWidget):
             return
         # A tray click applies only to the notification that supplied this provider.
         self._auth_expired_provider_id = None
-        self.open_settings(provider_id=provider_id, start_cookie_acquisition=True)
+        # 通知只定位平台，是否启动网页登录由用户在连接页明确选择。
+        self.open_settings(provider_id=provider_id)
 
     def _sync_vpet_usage(self) -> None:
         active_hosts = [host for host in self._pet_hosts() if host.active]
@@ -2568,6 +2513,7 @@ class FloatingWidget(QWidget):
     def _apply_update(self) -> None:
         self._sync_vpet_usage()
         loading = self._refreshing and self._data.last_success_at is None
+        reset_hint = ""
         provider_id = (
             self._data.per_provider[0].provider_id if self._data.per_provider else ""
         )
@@ -2585,23 +2531,12 @@ class FloatingWidget(QWidget):
             or (provider_cls and provider_cls.supports_subscription_quota)
         )
         if self._data.quota_windows:
-            primary = self._data.quota_windows[0]
-            secondary = None
-            if provider_id in {"codex", "claude"}:
-                # 短期窗口直接决定当前是否还能继续使用；即使接口先返回周额度，悬浮球也应提示 5 小时窗口。
-                primary = next(
-                    (window for window in self._data.quota_windows if window.window_minutes == 300),
-                    primary,
-                )
-                secondary = next(
-                    (
-                        window
-                        for window in self._data.quota_windows
-                        if window is not primary and window.window_minutes == 10_080
-                    ),
-                    None,
-                )
+            from ui.provider_overview import provider_status_message
+
+            primary, secondary = compact_quota_windows(provider_id, self._data.quota_windows)
             used = quota_used_percent(primary.used_percent)
+            if isinstance(self.ball, FloatingUsagePill) and primary.resets_at and not loading:
+                reset_hint = format_reset_countdown(primary.resets_at, compact=True)
             reset_clock = (
                 primary.resets_at.astimezone().strftime("%H:%M")
                 if primary.resets_at is not None and primary.resets_at.tzinfo is not None
@@ -2647,13 +2582,16 @@ class FloatingWidget(QWidget):
                 ),
                 secondary_title=secondary.title if secondary is not None else "",
                 secondary_reset_text=secondary_reset_text,
+                stale=bool(provider_status_message(self._data, provider_id=provider_id)),
+                resets_at=primary.resets_at,
+                secondary_resets_at=secondary.resets_at if secondary else None,
             )
         elif quota_mode:
             # 订阅额度暂不可用时也不能回退成金额视图，否则会显示虚假的金额。
             metric = next(
                 # 旧缓存没有 value_kind，仍兼容两种已发布的不限额文案。
                 (metric for metric in self._data.quota_metrics
-                 if metric.value_kind in {"unlimited", "credits"} or metric.value in {"不限量", "不限额"}), None
+                 if metric.value_kind in {"unlimited", "credits", "remaining_amount"} or metric.value in {"不限量", "不限额"}), None
             )
             if metric is not None:
                 self.ball.set_quota_state(
@@ -2687,6 +2625,18 @@ class FloatingWidget(QWidget):
                     else format_money(self._data.balance_cny, self._data.currency)
                 ),
             )
+        if isinstance(self.ball, FloatingUsagePill):
+            self.ball.reset_hint = reset_hint
+            if loading or self._data.status in {"idle", "loading"}:
+                self.ball.status_role = "muted"
+            elif self._data.is_stale or self._data.status in {"not_configured", "partial"}:
+                self.ball.status_role = "warning"
+            elif self._data.errors or self._data.status == "error":
+                self.ball.status_role = "danger"
+            else:
+                self.ball.status_role = "success" if self._data.status == "ok" else "muted"
+            self._fit_compact_pill(self.ball)
+            self.ball.update()
         if self.panel is not None:
             self.panel.set_refreshing(self._refreshing)
             if self._expanded:
@@ -2817,8 +2767,8 @@ class FloatingWidget(QWidget):
             return
         rail = self.__dict__.get("_light_ring")
         if rail is not None and config_manager.get("FLOATING_STYLE", "ball") == "light_ring":
-            self._ring_hidden_by_tray = rail.isVisible()
-            rail.setVisible(not self._ring_hidden_by_tray)
+            self._ring_hidden_by_tray = self.isVisible() if self._expanded else rail.isVisible()
+            rail.setVisible(not self._expanded and not self._ring_hidden_by_tray)
             if self._ring_hidden_by_tray:
                 self.hide()
             elif self._expanded:
@@ -2842,9 +2792,6 @@ class FloatingWidget(QWidget):
         if self._ball_size_save_timer.isActive():
             self._ball_size_save_timer.stop()
             self._save_ball_size()
-        if self._panel_width_save_timer.isActive():
-            self._panel_width_save_timer.stop()
-            self._save_panel_width()
         width, height = self._compact_dims()
         if self._expanded:
             x, y = compact_geometry(
@@ -2876,9 +2823,6 @@ class FloatingWidget(QWidget):
         rail = self.__dict__.get("_light_ring")
         if rail is not None:
             rail.close()
-        compact = self.__dict__.get("_compact_overview")
-        if compact is not None:
-            compact.close()
         for host in self._pet_hosts():
             host.stop()
         self._refresh_timer.stop()

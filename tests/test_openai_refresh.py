@@ -9,10 +9,11 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from api.providers.base import FetchError, ProviderBalance
 from api.providers.openai import OpenAIProvider
+from config import runtime as config_manager
 from config.defaults import DEFAULT_CONFIG
 from data.store import PerProviderData, TokenData
 from ui.qt_widget import FloatingWidget
@@ -21,7 +22,8 @@ APP = QApplication.instance() or QApplication([])
 
 
 @pytest.fixture
-def configured(monkeypatch):
+def configured(monkeypatch, tmp_path):
+    monkeypatch.setattr(config_manager, "PANEL_LAYOUT_PATH", tmp_path / "layout.json")
     values = {**DEFAULT_CONFIG, "ACTIVE_PROVIDER": "codex", "OPENAI_AUTH": "Bearer synthetic-test",
               "OPENAI_ORGANIZATION": "org-test-alpha"}
     monkeypatch.setattr("ui.qt_widget.config_manager.all_config", lambda: dict(values))
@@ -81,6 +83,129 @@ def test_unconnected_balance_hides_footer_and_does_not_schedule(configured):
     assert widget.panel.set_openai_balance.call_args.kwargs["connected"] is False
     assert widget.panel.set_openai_balance.call_args.args == (None,)
     widget._start_provider_refresh.assert_not_called()
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_codex_card_click_uses_embedded_settings_and_only_saved_balance(configured, monkeypatch, saved):
+    from ui import qt_settings
+
+    if not saved:
+        configured.update(OPENAI_AUTH="", OPENAI_ORGANIZATION="")
+    monkeypatch.setattr(config_manager, "load_config", lambda: configured.copy())
+    monkeypatch.setattr(qt_settings.SettingsWindow, "_refresh_pet_controls", Mock())
+    monkeypatch.setattr(qt_settings._CookieAcquireWorker, "start", Mock())
+    monkeypatch.setattr(qt_settings.ConnectionWorker, "start", Mock())
+    monkeypatch.setattr(qt_settings.SettingsWindow, "_open_external_url", Mock())
+    widget = controller()
+    QWidget.__init__(widget)
+    widget.panel = None
+    widget._pricing_state = None
+    widget._material_available = None
+    widget._update_controller = None
+    widget.expand_panel = Mock()
+    widget.show = Mock()
+    widget._on_panel_page_changed = Mock()
+    panel = widget._ensure_panel()
+    try:
+        panel.update_data(TokenData(account_plan="prolite", status="ok",
+                                    per_provider=[PerProviderData("codex", "Codex")]))
+        if saved:
+            panel.set_openai_balance(TokenData(refresh_error_codes=("AUTH_EXPIRED",)), connected=True)
+        assert not panel.codex_api_connect.isHidden()
+        panel.codex_api_connect.click()
+        APP.processEvents()
+        settings = widget._settings_window
+        assert settings._rendered_provider_id == "openai"
+        assert settings._cookie_acquire_worker is None
+        assert settings._cookie_acquire_button.text() == "浏览器授权…"
+        if saved:
+            assert not settings.test_button.isEnabled()
+            assert "查询余额" in settings.connection_feedback.text()
+            widget._check_api_balance()
+            widget._thread_pool.start.assert_called_once()
+            assert not widget._pending_refreshes
+            request = widget._in_flight_requests["openai"]
+            widget._finish_refresh(request, "openai", snapshot(configured))
+            assert settings._api_balance_value.text() == "$24.85"
+            assert panel.codex_api_value.displayed_text() == "$24.85"
+            assert settings.test_button.isEnabled()
+        else:
+            assert "尚未授权" in settings._cookie_acquire_status.text()
+            widget._thread_pool.start.assert_not_called()
+        qt_settings._CookieAcquireWorker.start.assert_not_called()
+        qt_settings.ConnectionWorker.start.assert_not_called()
+        qt_settings.SettingsWindow._open_external_url.assert_not_called()
+        assert configured["ACTIVE_PROVIDER"] == "codex"
+        assert configured["BACKGROUND_PROVIDER_IDS"] == []
+    finally:
+        panel.deleteLater()
+        widget.deleteLater()
+
+
+@pytest.mark.parametrize("selected", [[], ["codex", "deepseek"]])
+def test_confirmed_pro_auto_adds_api_ring_and_reuses_the_existing_organization(configured, monkeypatch, selected):
+    from ui.light_ring import LightRingWidget
+
+    config_manager.save_panel_layout_state({"pinned_providers": selected})
+    configured.update(FLOATING_STYLE="light_ring")
+    widget = controller()
+    widget._expanded = False
+    widget._openai_connection_key = identity(configured)
+    widget._overview_refresh_queue = []
+    widget._light_ring = rail = LightRingWidget()
+    widget._update_vpet_source_options = Mock()
+    widget._pet_hosts = Mock(return_value=[])
+    widget._sync_codex_reset_news = Mock()
+    widget._start_provider_refresh = Mock(return_value=True)
+    widget._update_provider_overview = lambda: FloatingWidget._update_provider_overview(widget)
+    monkeypatch.setattr("api.providers.codex.CodexProvider.snapshot_identity", lambda self: "codex-account")
+    widget._sync_light_ring()
+    assert rail.selected_providers() == (selected or ["codex"])
+    widget._in_flight_requests["codex"] = 7
+    result = TokenData(account_key="codex-account", account_plan="prolite", status="ok",
+                       last_success_at=datetime.now(), per_provider=[PerProviderData("codex", "Codex")])
+    widget._finish_refresh(7, "codex", result)
+    assert rail.selected_providers() == [*(selected or ["codex"]), "openai"]
+    assert configured["BACKGROUND_PROVIDER_IDS"] == []
+    widget._start_provider_refresh.assert_called_once()
+    assert widget._start_provider_refresh.call_args.args[0] == "openai"
+    org = snapshot(configured)
+    widget._in_flight_requests["openai"] = 8
+    widget._finish_refresh(8, "openai", org)
+    assert rail.items["openai"].value == "$24.85"
+    assert widget.panel.set_openai_balance.call_args.args[0] is org
+    assert widget._data is result
+    config_manager.save_panel_layout_state({"pinned_providers": ["codex", "openai"]})
+    widget._sync_light_ring()
+    assert rail.selected_providers().count("openai") == 1
+    configured["DISABLED_PROVIDER_IDS"] = ["openai"]
+    widget._sync_light_ring()
+    assert rail.selected_providers() == ["codex"]
+    assert widget.panel.set_openai_balance.call_args.kwargs["connected"] is False
+    rail.close()
+
+
+@pytest.mark.parametrize("plan,account,connected", [
+    ("prolite", "codex-account", False), ("plus", "codex-account", True), ("pro", "old-account", True),
+])
+def test_automatic_api_ring_requires_a_matching_pro_session_and_api_connection(
+    configured, monkeypatch, plan, account, connected,
+):
+    config_manager.save_panel_layout_state({"pinned_providers": ["codex"]})
+    configured.update(FLOATING_STYLE="light_ring")
+    widget = controller()
+    widget._expanded = False
+    widget._data.account_plan = plan
+    widget._data.account_key = account
+    widget._openai_connection_key = identity(configured) if connected else ""
+    widget._light_ring = Mock()
+    widget._update_vpet_source_options = Mock()
+    widget._pet_hosts = Mock(return_value=[])
+    widget._sync_codex_reset_news = Mock()
+    monkeypatch.setattr("api.providers.codex.CodexProvider.snapshot_identity", lambda self: "codex-account")
+    widget._sync_light_ring()
+    assert widget._light_ring.set_sources.call_args.args[0] == ["codex"]
+    widget._thread_pool.start.assert_not_called()
 
 
 def test_no_success_record_passes_unknown_not_zero(configured):

@@ -55,13 +55,24 @@ def reset_news(payload, now=None):
     }
     if reference is not None and reference <= now:
         active = False
+    # 浮窗只突出有效预告。独立保留原公告时刻与社区预测区间，避免把历史记录或过期缓存当成下次重置。
+    estimated = (assessment.get("mode") == "estimated" and estimated_start is not None
+                 and estimated_end is not None and estimated_start < estimated_end
+                 and estimated_end > now and not assessment.get("stale"))
+    upcoming = []
+    if active and fresh:
+        if reference is not None:
+            upcoming.append(("重置预告", reference.astimezone().strftime("%m/%d %H:%M")))
+        if estimated:
+            start, end = estimated_start.astimezone(), estimated_end.astimezone()
+            end_text = end.strftime("%H:%M" if start.date() == end.date() else "%m/%d %H:%M")
+            upcoming.append(("社区预测", f"{start:%m/%d %H:%M} – {end_text}"))
     lines = []
     if active:
         if reference is not None and reference > now:
             lines = ["重置预告 · 参考时间", reference.astimezone().strftime("%m-%d %H:%M")]
             countdown = reference
-        elif (assessment.get("mode") == "estimated" and estimated_start is not None
-              and estimated_end is not None and estimated_end > now and not assessment.get("stale")):
+        elif estimated:
             lines = ["预计重置窗口（社区预测）",
                      estimated_start.astimezone().strftime("%m-%d %H:%M") + " — " + estimated_end.astimezone().strftime("%m-%d %H:%M")]
             countdown = estimated_start if estimated_start > now else None
@@ -85,7 +96,7 @@ def reset_news(payload, now=None):
         lines.append("数据待更新")
     record = scheduled if active else latest
     source_url = (record.get("source") or {}).get("url")
-    return {"lines": lines, "fresh": fresh, "active": active,
+    return {"lines": lines, "fresh": fresh, "active": active, "upcoming": upcoming,
             "notice_key": "notice:" + notice_id + ":" + str(scheduled.get("scheduled_for") or assessment.get("window_end") or "") if active and notice_id else "",
             "record_key": "reset:" + record_id if record_id and announced is not None and announced <= now else "",
             "source_url": source_url if isinstance(source_url, str) and source_url.startswith("https://") else ""}

@@ -56,7 +56,8 @@ class ZaiProvider(Provider):
         messages = {
             "NOT_CONFIGURED": "尚未配置 GLM Coding Plan API Key",
             "INVALID_CONFIG": "GLM API 根地址须为不含路径和查询参数的 HTTPS 地址",
-            "AUTH_EXPIRED": "GLM API Key 无效或无权查询此套餐，请检查凭据与站点",
+            "AUTH_EXPIRED": "GLM API Key 无效，请检查凭据",
+            "PERMISSION_DENIED": "GLM API Key 无权查询此数据，请检查权限与站点",
             "RATE_LIMITED": "GLM 额度查询过于频繁，请稍后重试",
             "NETWORK_TIMEOUT": "连接 GLM 额度服务超时",
             "NETWORK_ERROR": "无法连接 GLM 额度服务",
@@ -93,7 +94,7 @@ class ZaiProvider(Provider):
             return None, self._error("NETWORK_ERROR")
         status = response.status_code
         if status != 200:
-            code = {401: "AUTH_EXPIRED", 403: "AUTH_EXPIRED", 429: "RATE_LIMITED"}.get(
+            code = {401: "AUTH_EXPIRED", 403: "PERMISSION_DENIED", 429: "RATE_LIMITED"}.get(
                 status, "SERVER_ERROR" if status >= 500 else "INVALID_RESPONSE"
             )
             return None, self._error(code)

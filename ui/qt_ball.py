@@ -4,9 +4,20 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import datetime
 from functools import lru_cache
 
-from PySide6.QtCore import QElapsedTimer, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QElapsedTimer,
+    QPoint,
+    QPointF,
+    QRectF,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -20,8 +31,19 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
+from config import runtime as config_manager
+from ui.formatting import WEEKLY_QUOTA_ALERTS, quota_tone
 from ui.i18n import bind_text, tr
-from ui.qt_theme import DARK_THEME, LIGHT_THEME, current_theme, theme_controller
+from ui.panel_card import CompactBackdrop, sync_panel_material
+from ui.qt_backdrop import acrylic_supported, transparency_allowed
+from ui.qt_theme import (
+    DARK_THEME,
+    LIGHT_THEME,
+    current_theme,
+    paint_compact_glass,
+    paint_panel_surface,
+    theme_controller,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -347,6 +369,8 @@ class FloatingUsageBall(QWidget):
         self._quota_secondary_title = ""
         self._quota_secondary_reset_text = ""
         self._quota_secondary_counterclockwise = False
+        self._quota_tone = "normal"
+        self._quota_secondary_tone = "normal"
         self._wave_phase = 0.0
         self._liquid_surface = LiquidSurfaceState()
         self._pointer_last_local: QPointF | None = None
@@ -397,12 +421,39 @@ class FloatingUsageBall(QWidget):
         self._peak_highlight = False
         self._hovered = False
         self._active = False
+        self._blur = False
+        self._available = False
+        self._backdrop: CompactBackdrop | None = None
+        self._press = QVariantAnimation(self)
+        self._press.setStartValue(0.0)
+        self._press.setEndValue(1.0)
+        self._press.valueChanged.connect(lambda _: self.update())
         theme_controller().changed.connect(self._on_theme_changed)
+        theme_controller().opacity_preview_changed.connect(self._refresh_surface)
 
     def _on_theme_changed(self, _mode: str, _resolved: str) -> None:
         self._water_gradient_cache.clear()
         self._refresh_deep_flow_gradient()
+        self._refresh_surface()
+
+    def _refresh_surface(self) -> None:
+        sync_panel_material(self, blur=self._blur, available=self._available)
         self.update()
+
+    def _backdrop_rect(self):
+        # 只在圆内的读数区域启用矩形系统磨砂，外圈用径向渐变过渡到玻璃边缘。
+        inset = math.ceil(self.width() * (0.21 if self._peak_highlight else 0.18))
+        return self.rect().adjusted(inset, inset, -inset, -inset)
+
+    def _animate_press(self, pressed: bool) -> None:
+        # 只缩放绘制内容，鼠标命中区域和拖拽锚点始终跟随真实窗口。
+        start = self._press.currentValue()
+        self._press.stop()
+        self._press.setStartValue(start)
+        self._press.setEndValue(1.0 if pressed else 0.0)
+        self._press.setDuration(100 if pressed else 175)
+        self._press.setEasingCurve(QEasingCurve.Type.OutCubic if pressed else QEasingCurve.Type.OutBack)
+        self._press.start()
 
     @staticmethod
     def _water_top_color(theme) -> QColor:
@@ -628,6 +679,9 @@ class FloatingUsageBall(QWidget):
         secondary_remaining_percent: float | None = None,
         secondary_title: str = "",
         secondary_reset_text: str = "",
+        stale: bool = False,
+        resets_at: datetime | None = None,
+        secondary_resets_at: datetime | None = None,
     ) -> None:
         try:
             raw_remaining = float(remaining_percent) if remaining_percent is not None else float("nan")
@@ -660,6 +714,11 @@ class FloatingUsageBall(QWidget):
         secondary_reset_text = str(secondary_reset_text).strip()
         # 文本额度仅在没有百分比时显示，保持液面为空，避免把“不限量”伪装成满额。
         quota_text = str(value_text).strip() if remaining is None else ""
+        # 阈值和缓存状态可能变化，即使读数相同也要重算颜色。绘制动画帧时不再访问配置。
+        tone = quota_tone(remaining, stale=stale, resets_at=resets_at)
+        secondary_tone = quota_tone(
+            secondary_remaining, stale=tone == "stale", resets_at=secondary_resets_at
+        )
         state = (
             remaining,
             compact_reset,
@@ -669,6 +728,8 @@ class FloatingUsageBall(QWidget):
             secondary_remaining,
             compact_secondary_title,
             secondary_reset_text,
+            tone,
+            secondary_tone,
         )
         if self._quota_mode and state == (
             self._quota_remaining,
@@ -679,6 +740,8 @@ class FloatingUsageBall(QWidget):
             self._quota_secondary_remaining,
             self._quota_secondary_title,
             self._quota_secondary_reset_text,
+            self._quota_tone,
+            self._quota_secondary_tone,
         ):
             # 相同读数仍可能出现在动画被中断后；可见时恢复定时器，不重复重置物理状态。
             if self.isVisible() and remaining is not None and remaining > 0:
@@ -694,6 +757,8 @@ class FloatingUsageBall(QWidget):
             self._quota_secondary_remaining,
             self._quota_secondary_title,
             self._quota_secondary_reset_text,
+            self._quota_tone,
+            self._quota_secondary_tone,
         ) = state
         if remaining is None or remaining <= 0:
             # 空额度停止动画并清掉动量，避免下次恢复额度时复活旧余波。
@@ -709,6 +774,7 @@ class FloatingUsageBall(QWidget):
         )
         remaining_text = quota_text or ("未知" if remaining is None else f"{remaining:.0f}%")
         bind_text(self, compact_title, method='setAccessibleName')
+        secondary_label = WEEKLY_QUOTA_ALERTS.get(secondary_tone, compact_secondary_title)
 
         def accessible_description() -> str:
             primary_status = tr(remaining_text)
@@ -719,7 +785,7 @@ class FloatingUsageBall(QWidget):
                 if secondary_remaining is None
                 else f"{secondary_remaining:g}%"
             )
-            return f"{primary_status} · {tr(compact_secondary_title)} {secondary_status}"
+            return f"{primary_status} · {tr(secondary_label)} {secondary_status}"
 
         bind_text(self, accessible_description, method='setAccessibleDescription')
         # 球面空间只保留百分比；完整窗口名称和重置时间放进悬浮提示，避免短周期信息被截断。
@@ -744,7 +810,7 @@ class FloatingUsageBall(QWidget):
                 filter(
                     None,
                     (
-                        tr(compact_secondary_title),
+                        tr(secondary_label),
                         secondary_status,
                         tr(secondary_reset_text),
                     ),
@@ -771,6 +837,8 @@ class FloatingUsageBall(QWidget):
         self._quota_secondary_remaining = None
         self._quota_secondary_title = ""
         self._quota_secondary_reset_text = ""
+        self._quota_tone = "normal"
+        self._quota_secondary_tone = "normal"
         self._wave_timer.stop()
         self._liquid_surface.reset()
         self._pointer_last_local = None
@@ -909,11 +977,31 @@ class FloatingUsageBall(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self._available = acrylic_supported() and transparency_allowed()
+        self._blur = False
+        if self._available and config_manager.get("UI_GLASS_EFFECT", True):
+            if self._backdrop is None:
+                self._backdrop = CompactBackdrop(self.window())
+                self.destroyed.connect(self._backdrop.deleteLater)
+            self._blur = self._backdrop.show_behind(self.window(), self._backdrop_rect())
+            self._available = self._blur
+        self._refresh_surface()
         if self._quota_mode and self._quota_remaining is not None and self._quota_remaining > 0:
             self._ensure_animation()
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._backdrop is not None:
+            self._backdrop.place(self.window(), self._backdrop_rect())
+
     def hideEvent(self, event) -> None:
         self._wave_timer.stop()
+        if self._backdrop is not None:
+            self._backdrop.hide()
+        self._press.stop()
+        self._press.setStartValue(0.0)
+        self._press.setEndValue(0.0)
+        self._active = False
         if self.realistic_motion_enabled:
             self._reset_container_motion()
             self._liquid_surface.clear_motion()
@@ -929,6 +1017,8 @@ class FloatingUsageBall(QWidget):
         if self._peak_highlight == enabled:
             return
         self._peak_highlight = enabled
+        if self._backdrop is not None:
+            self._backdrop.place(self.window(), self._backdrop_rect())
         self.update()
 
     def set_secondary_quota_counterclockwise(self, enabled: bool) -> None:
@@ -1079,6 +1169,7 @@ class FloatingUsageBall(QWidget):
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._active = True
+            self._animate_press(True)
             self._drag_last_global = QPointF(event.globalPosition())
             self._drag_last_velocity = QPointF()
             self._drag_clock.restart()
@@ -1118,6 +1209,7 @@ class FloatingUsageBall(QWidget):
                 )
                 self._ensure_animation()
             self._active = False
+            self._animate_press(False)
             self._drag_last_global = None
             self._drag_last_velocity = QPointF()
             self.setCursor(Qt.CursorShape.OpenHandCursor)
@@ -1584,8 +1676,13 @@ class FloatingUsageBall(QWidget):
             channel_radius * 2,
             channel_radius * 2,
         )
-        track = QColor(theme.accent)
-        track.setAlpha(48 if theme.name == "light" else 64)
+        tone = self._quota_secondary_tone
+        color = (theme.warning if tone == "low" else theme.danger if tone == "empty"
+                 else theme.muted if tone == "stale" else theme.accent)
+        track = QColor(color)
+        # 0% 无弧长可画，用整圈危险色轨道提示耗尽；余量低时仍保留真实进度。
+        if tone != "empty":
+            track.setAlpha(80 if tone == "low" else 48 if theme.name == "light" else 64)
         painter.save()
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(
@@ -1599,8 +1696,8 @@ class FloatingUsageBall(QWidget):
         painter.drawEllipse(ring_rect)
 
         progress = QLinearGradient(ring_rect.topLeft(), ring_rect.bottomRight())
-        progress.setColorAt(0.0, QColor(theme.accent_hover))
-        progress.setColorAt(1.0, QColor(theme.accent))
+        progress.setColorAt(0.0, QColor(theme.accent_hover if tone == "normal" else color))
+        progress.setColorAt(1.0, QColor(color))
         painter.setPen(
             QPen(
                 progress,
@@ -1762,6 +1859,10 @@ class FloatingUsageBall(QWidget):
         painter.scale(side / DESIGN_SIZE, side / DESIGN_SIZE)
         side = DESIGN_SIZE
         center = QPointF(side / 2, side / 2)
+        pressure = self._press.currentValue()
+        painter.translate(center)
+        painter.scale(1 - 0.045 * pressure, 1 - 0.045 * pressure)
+        painter.translate(-center)
         has_secondary_quota = self._quota_mode and self._quota_secondary_remaining is not None
 
         # The light warning token is tuned for text contrast and looks brown as
@@ -1798,10 +1899,19 @@ class FloatingUsageBall(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(center, side / 2 - 3, side / 2 - 3)
 
+        shell = QPainterPath()
+        shell.addEllipse(center, ball_radius, ball_radius)
+        paint_panel_surface(
+            painter, shell, blur=self._blur, basic_transparency=self.property("basicPanelTransparency")
+        )
         outer = QRadialGradient(center, ball_radius)
-        outer.setColorAt(0.0, QColor(theme.elevated))
-        outer.setColorAt(0.72, QColor(theme.surface))
-        outer.setColorAt(1.0, QColor(theme.window))
+        rim = QColor(theme.glass_tint)
+        rim.setAlpha(0)
+        outer.setColorAt(0.44, rim)
+        rim.setAlpha(222)
+        outer.setColorAt(0.72, rim)
+        rim.setAlpha(245)
+        outer.setColorAt(1.0, rim)
         painter.setBrush(outer)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(center, ball_radius, ball_radius)
@@ -1841,7 +1951,7 @@ class FloatingUsageBall(QWidget):
             painter.setBrush(highlight)
             painter.drawEllipse(QRectF(16, 12, side - 32, side * 0.42))
 
-            painter.setPen(QColor(theme.subtext))
+            painter.setPen(QColor(theme.text))
             painter.setFont(QFont("Microsoft YaHei UI", 9))
             painter.drawText(
                 QRectF(10, 18, side - 20, 18),
@@ -1860,14 +1970,14 @@ class FloatingUsageBall(QWidget):
 
             painter.setPen(QPen(QColor(theme.border), 1))
             painter.drawLine(QPointF(side * 0.25, 64), QPointF(side * 0.75, 64))
-            painter.setPen(QColor(theme.subtext))
+            painter.setPen(QColor(theme.text))
             painter.setFont(QFont("Microsoft YaHei UI", 8))
             painter.drawText(
                 QRectF(10, 65, side - 20, 15),
                 Qt.AlignmentFlag.AlignCenter,
                 tr(self._secondary_label),
             )
-            painter.setPen(QColor(theme.accent_hover))
+            painter.setPen(QColor(theme.accent_text))
             balance_size = 11 if len(self._balance) <= 8 else 9
             painter.setFont(
                 QFont("Microsoft YaHei UI", balance_size, QFont.Weight.DemiBold)
@@ -1887,14 +1997,19 @@ class FloatingUsagePill(FloatingUsageBall):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(PILL_HEIGHT, parent)
-        self.setFixedSize(PILL_WIDTH, PILL_HEIGHT)
+        self.reset_hint = ""
+        self.status_role = "muted"
+        self.setFixedSize(self.reading_width(), PILL_HEIGHT)
 
     def _ensure_animation(self) -> None:
         # 胶囊没有液面，不需要动画帧。
         return
 
+    def _backdrop_rect(self):
+        return self.rect().adjusted(5, 4, -5, -4)
+
     def wheelEvent(self, event) -> None:
-        # 胶囊尺寸固定，滚轮不改变大小。
+        # 胶囊随读数取宽，滚轮不改变用户保存的球体大小。
         event.ignore()
 
     def mask_region(self) -> QRegion:
@@ -1905,75 +2020,97 @@ class FloatingUsagePill(FloatingUsageBall):
     def _text_parts(self) -> tuple[str, str, str]:
         if not self._quota_mode:
             return (
-                tr(self._primary_label),
+                tr("今日" if self._primary_label == "今日使用" else self._primary_label),
                 tr(self._today),
                 f"{tr(self._secondary_label)} {tr(self._balance)}",
             )
         percentage = tr(self._quota_value_text) if self._quota_value_text else (
             "--" if self._quota_remaining is None else f"{self._quota_remaining:.0f}%"
         )
-        # 短周期窗口显示重置时刻；读数未知时显示状态说明。其他重置时间留在悬停提示里。
-        detail = self._quota_reset_clock or (
+        detail = self.reset_hint or self._quota_reset_clock or (
             tr(self._quota_reset_text) if self._quota_remaining is None else ""
         )
-        return tr(self._quota_title), percentage, detail
+        label = "5小时" if self._quota_title == "5 小时额度" else self._quota_title
+        return tr(label), percentage, tr(detail)
+
+    def _reading_fonts(self) -> tuple[QFont, QFont]:
+        small = QFont(self.font())
+        small.setPixelSize(12)
+        strong = QFont(self.font())
+        strong.setPixelSize(14)
+        strong.setWeight(QFont.Weight.Bold)
+        return small, strong
+
+    def reading_width(self) -> int:
+        label, value, detail = self._text_parts()
+        small, strong = self._reading_fonts()
+        metrics = QFontMetrics(small)
+        left = 38 if self._quota_mode and not self._quota_value_text else 32
+        text_width = metrics.horizontalAdvance(label) + QFontMetrics(strong).horizontalAdvance(value)
+        if detail:
+            text_width += 8 + metrics.horizontalAdvance(detail)
+        return min(PILL_WIDTH, left + text_width + 8 + 16)
 
     def paintEvent(self, _event) -> None:
         theme = current_theme()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        # 与轻底细环一致：内缩 2px 画软边和半透明底，抗锯齿留在遮罩以内。
+        # 按下时收紧外沿，不缩放横排数字，避免小字号抖动。
         path = QPainterPath()
-        body = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        inset = 2 + self._press.currentValue()
+        body = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
         path.addRoundedRect(body, body.height() / 2, body.height() / 2)
-        shadow = QColor(theme.shadow)
-        for width, alpha in ((5, 16), (3, 28)):
-            shadow.setAlpha(alpha)
-            painter.strokePath(path, QPen(shadow, width))
-        painter.fillPath(path, QColor(theme.rail_fill))
+        paint_compact_glass(
+            painter, path, theme, blur=self._blur, basic_transparency=self.property("basicPanelTransparency")
+        )
         peak_color = QColor("#FFB000" if theme.name == "light" else theme.warning)
         if self._peak_highlight:
             painter.strokePath(path, QPen(peak_color, 1.5))
-        else:
-            border = QColor(theme.accent_hover if self._hovered else theme.border)
-            border.setAlpha(200 if self._hovered else 130)
-            painter.strokePath(path, QPen(border, 1))
+        elif self._hovered:
+            painter.strokePath(path, QPen(QColor(theme.accent_hover), 1))
 
         center_y = self.height() / 2
-        if self._quota_mode:
+        if self._quota_mode and not self._quota_value_text:
             ring = QRectF(12, center_y - 9, 18, 18)
-            track = QColor(theme.border)
-            track.setAlpha(95)
+            track = QColor(theme.glass_fill_active)
+            if self._quota_tone == "empty":
+                # 耗尽时没有可画的弧长，用危险色轨道与未知额度区分。
+                track = QColor(theme.danger)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(track, 2.6))
             painter.drawEllipse(ring)
             if self._quota_remaining is not None and self._quota_remaining > 0:
-                # 与主面板额度进度条一致：剩余不超过 10% 时改用危险色。
-                color = theme.danger if self._quota_remaining <= 10 else theme.accent
+                color = (theme.muted if self._quota_tone == "stale" else
+                         theme.warning if self._quota_tone == "low" else theme.success)
                 pen = QPen(QColor(color), 2.6)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 painter.setPen(pen)
                 painter.drawArc(ring, 90 * 16, -round(self._quota_remaining * 3.6 * 16))
+            if self._quota_secondary_tone in WEEKLY_QUOTA_ALERTS:
+                # 环内留白承载周额度提示，不改变 5 小时弧长、数字和胶囊宽度。
+                color = theme.danger if self._quota_secondary_tone == "empty" else theme.warning
+                pen = QPen(QColor(color), 2)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.setPen(pen)
+                center = ring.center()
+                painter.drawLine(center - QPointF(0, 4), center + QPointF(0, 1))
+                painter.drawPoint(center + QPointF(0, 4))
             x = ring.right() + 8
         else:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(peak_color if self._peak_highlight else QColor(theme.success))
+            painter.setBrush(QColor(getattr(theme, self.status_role)))
             painter.drawEllipse(QRectF(16, center_y - 4, 8, 8))
             x = 32.0
 
         label, value, detail = self._text_parts()
-        small = QFont(self.font())
-        small.setPixelSize(12)
-        strong = QFont(self.font())
-        strong.setPixelSize(14)
-        strong.setWeight(QFont.Weight.DemiBold)
+        small, strong = self._reading_fonts()
         small_metrics, strong_metrics = QFontMetrics(small), QFontMetrics(strong)
-        gap = 6
+        gap = 8
         right = self.width() - 14
-        value_width = strong_metrics.horizontalAdvance(value)
+        value_width = min(strong_metrics.horizontalAdvance(value), max(0, right - x))
         detail_width = small_metrics.horizontalAdvance(detail) if detail else 0
-        detail_gap = 12 if detail else 0
+        detail_gap = 8 if detail else 0
         # 读数优先：短标题放不下就不显示，长标题（如模型名）至少留 64px 才截断；再截断右侧说明。
         label_space = right - x - value_width - gap - detail_gap - detail_width
         full_label_width = small_metrics.horizontalAdvance(label) if label else 0

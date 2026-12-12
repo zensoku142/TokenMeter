@@ -16,7 +16,6 @@ from PySide6.QtCore import (
     QEvent,
     QPoint,
     QPointF,
-    QRect,
     QRectF,
     QSignalBlocker,
     QSize,
@@ -39,6 +38,7 @@ from PySide6.QtGui import (
     QTextCharFormat,
 )
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QButtonGroup,
     QCalendarWidget,
@@ -57,16 +57,20 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QStyle,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
 from api.providers import PROVIDERS, list_providers
+from api.providers.base import QuotaMetric, QuotaWindow
 from config import runtime as config_manager
 from core.identity import APP_DISPLAY_NAME
 from data.store import TokenData
 from ui.activity import compact_tokens
 from ui.formatting import (
+    compact_quota_windows,
+    forecast_seconds_left,
     format_codex_reset_time,
     format_codex_tokens,
     format_minute_money,
@@ -75,49 +79,52 @@ from ui.formatting import (
     format_openai_balance,
     format_plan_active_until,
     format_quota_metric,
+    format_quota_reset_day,
     format_reset_countdown,
     format_token_axis,
     is_codex_spark_quota,
+    is_codex_pro,
+    quota_forecast_available,
+    quota_tone,
     quota_used_percent,
 )
-from ui.geometry import PANEL_MAX_WIDTH, PANEL_MIN_WIDTH
+from ui.geometry import PANEL_DEFAULT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH
 from ui.i18n import add_item, bind_text, current_language, tr, ui_locale
+from ui.panel_card import PanelCard, sync_panel_material
 from ui.qt_heatmap import TokenActivityHeatmap
-from ui.quota_details import QuotaDetailsDialog
 from ui.provider_picker import (
     ProviderChipScroll,
     ProviderManagerButton,
     ProviderPicker as ProviderQuickCombo,
     ProviderShortcuts,
 )
-from ui.provider_overview import openai_balance_details, openai_status_message
+from ui.provider_overview import openai_balance_details, openai_status_message, set_quota_tone
+from ui.provider_branding import provider_icon
 from ui.qt_theme import (
-    chart_bar_colors,
     chart_color,
     current_theme,
     fluent_icon,
     model_usage_color,
-    paint_glass_panel,
-    panel_background,
+    paint_panel_surface,
     theme_controller,
 )
 
-PANEL_PADDING_X = 14
-PANEL_PADDING_Y = 12
+PANEL_PADDING_X = 13
+PANEL_PADDING_Y = 13
 SECTION_SPACING = 10
-HEADER_ROW_HEIGHT = 28
+HEADER_ROW_HEIGHT = 32
 CHIP_ROW_HEIGHT = 30
-TOP_SECTION_HEIGHT = 190
-TREND_SECTION_HEIGHT = 104
-ANNUAL_ACTIVITY_SECTION_HEIGHT = 160
-ACTIVITY_SECTION_HEIGHT = 244
+TOP_SECTION_HEIGHT = 194
+TREND_SECTION_HEIGHT = 90
+ACTIVITY_SECTION_HEIGHT = 165
+CALENDAR_SECTION_HEIGHT = 152
 STATUS_SECTION_HEIGHT = 30
-ANNUAL_PANEL_HEIGHT = (
-    2 * PANEL_PADDING_Y + HEADER_ROW_HEIGHT + CHIP_ROW_HEIGHT + TOP_SECTION_HEIGHT
-    + TREND_SECTION_HEIGHT + ANNUAL_ACTIVITY_SECTION_HEIGHT + STATUS_SECTION_HEIGHT
-    + 5 * SECTION_SPACING
-)  # 616
-PANEL_HEIGHT = ANNUAL_PANEL_HEIGHT + ACTIVITY_SECTION_HEIGHT - ANNUAL_ACTIVITY_SECTION_HEIGHT  # 700
+# 七天概览缩短后同步收紧整个展开窗口，避免留下同等高度的空白。
+PANEL_HEIGHT = (
+    2 * PANEL_PADDING_Y + HEADER_ROW_HEIGHT + TOP_SECTION_HEIGHT
+    + TREND_SECTION_HEIGHT + ACTIVITY_SECTION_HEIGHT + STATUS_SECTION_HEIGHT
+    + 4 * SECTION_SPACING
+)
 USAGE_AXIS_WIDTH = 60
 
 
@@ -125,7 +132,8 @@ def _make_plot_background_transparent(plot: pg.PlotWidget) -> None:
     """Let the shared translucent panel surface show through pyqtgraph views."""
     plot.setBackground(None)
     # Windows 11 样式下仅清空调色板不够：屏幕上仍会画出不透明窗口色，必须用样式表声明透明背景。
-    plot.setStyleSheet("border: 0; background: transparent;")
+    # 透明规则只作用在图表视图，避免覆盖明细卡的实色底板。
+    plot.setStyleSheet("QGraphicsView { border: 0; background: transparent; }")
     palette = plot.palette()
     transparent = QColor(0, 0, 0, 0)
     # QGraphicsView 会在场景画刷之外继续填充 Base/Window；两层都清空才能避免
@@ -296,11 +304,73 @@ class DraggableHeader(QFrame):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._drag_active = False
+        self._sorting_shortcuts: ProviderShortcuts | None = None
+        self._surface_origin: QPoint | None = None
+        self._pressed_surface: QWidget | None = None
+
+    def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind == QEvent.Type.ChildAdded and isinstance(watched, ProviderShortcuts):
+            # 重新收藏平台时胶囊会重建，新按钮也走同一套点击和拖动判定。
+            child = event.child()
+            if isinstance(child, QAbstractButton):
+                child.installEventFilter(self)
+        elif kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            if watched is self.parentWidget() and event.position().y() >= self.y():
+                return False
+            self._surface_origin = event.globalPosition().toPoint()
+            self._pressed_surface = watched
+            self._drag_active = False
+            # 保留按钮原生按下/点击行为，越过系统拖动阈值后才接管这次手势。
+            return not isinstance(watched, QAbstractButton)
+        elif watched is self._pressed_surface and self._surface_origin is not None:
+            if kind == QEvent.Type.MouseMove and event.buttons() & Qt.MouseButton.LeftButton:
+                point = event.globalPosition().toPoint()
+                if self._sorting_shortcuts is not None:
+                    self._sorting_shortcuts.move_reorder(point)
+                    return True
+                if not self._drag_active:
+                    delta = point - self._surface_origin
+                    if delta.manhattanLength() < QApplication.startDragDistance():
+                        return False
+                    strip = watched.parentWidget() if isinstance(watched, QPushButton) else None
+                    # 一次手势只选一个用途：标签行内横拖排序，向行外拖仍沿用窗口移动。
+                    if (
+                        isinstance(watched, QPushButton) and isinstance(strip, ProviderShortcuts)
+                        and abs(delta.x()) > abs(delta.y()) and strip.start_reorder(watched, point)
+                    ):
+                        self._sorting_shortcuts = strip
+                        return True
+                    self._drag_active = True
+                    if isinstance(watched, QAbstractButton):
+                        watched.setDown(False)
+                    self.pressed.emit(self._surface_origin)
+                self.dragged.emit(point)
+                return True
+            if kind == QEvent.Type.Hide or (
+                kind == QEvent.Type.UngrabMouse and self._sorting_shortcuts is not None
+            ) or (
+                kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton
+            ):
+                dragging = self._drag_active
+                sorting = self._sorting_shortcuts
+                origin = self._surface_origin
+                self._surface_origin = self._pressed_surface = None
+                self._drag_active = False
+                self._sorting_shortcuts = None
+                if sorting is not None:
+                    released = kind == QEvent.Type.MouseButtonRelease
+                    sorting.finish_reorder(event.globalPosition().toPoint() if released else None)
+                    return released
+                if dragging:
+                    self.released.emit(origin if kind == QEvent.Type.Hide else event.globalPosition().toPoint())
+                return dragging and kind == QEvent.Type.MouseButtonRelease
+        return False
 
     def _blocks_drag_at(self, point: QPoint) -> bool:
         child = self.childAt(point)
         while child is not None and child is not self:
-            if isinstance(child, (QComboBox, QToolButton)):
+            if isinstance(child, (QComboBox, QAbstractButton)):
                 return True
             child = child.parentWidget()
         return False
@@ -544,7 +614,7 @@ class MinuteDateEdit(QWidget):
         super().__init__(parent)
         self.setObjectName("minuteDateEdit")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedSize(118, 26)
+        self.setFixedSize(100, 24)
         self._minimum_date = QDate(1752, 9, 14)
         self._maximum_date = QDate(9999, 12, 31)
         self._date = QDate.currentDate()
@@ -553,9 +623,9 @@ class MinuteDateEdit(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
-        self.previous_button = self._button("‹", "前一天", "minuteDatePreviousButton", 20)
-        self.date_button = self._button("", "选择分时日期", "minuteDateTextButton", 76)
-        self.next_button = self._button("›", "后一天", "minuteDateNextButton", 20)
+        self.previous_button = self._button("‹", "前一天", "minuteDatePreviousButton", 24)
+        self.date_button = self._button("", "选择分时日期", "minuteDateTextButton", 50)
+        self.next_button = self._button("›", "后一天", "minuteDateNextButton", 24)
         layout.addWidget(self.previous_button)
         layout.addWidget(self.date_button)
         layout.addWidget(self.next_button)
@@ -573,7 +643,7 @@ class MinuteDateEdit(QWidget):
         bind_text(button, text)
         bind_text(button, tooltip, method='setToolTip')
         bind_text(button, tooltip, method='setAccessibleName')
-        button.setFixedSize(width, 24)
+        button.setFixedSize(width, 22)
         return button
 
     def date(self) -> QDate:
@@ -621,7 +691,8 @@ class MinuteDateEdit(QWidget):
             self.dateChanged.emit(bounded)
 
     def _sync_display(self) -> None:
-        bind_text(self.date_button, self._date.toString("yyyy-MM-dd"))
+        bind_text(self.date_button, self._date.toString("MM-dd"))
+        bind_text(self.date_button, self._date.toString("yyyy-MM-dd"), method="setToolTip")
         self.popup.setDate(self._date)
         self._update_button_states()
 
@@ -725,41 +796,70 @@ class StatusDot(QWidget):
         painter.end()
 
 
-class PanelCard(QFrame):
-    """玻璃上的浮起卡片：一层很薄的白色，深色主题比玻璃略亮，浅色主题比玻璃更白。"""
+class AccountArt(QLabel):
+    """平台和套餐来自当前账户；装饰卡面不占用额外的数据槽。"""
 
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        *,
-        margins: tuple[int, int, int, int] = (14, 12, 14, 12),
-        spacing: int = 8,
-    ):
-        super().__init__(parent)
-        self.setObjectName("panelCard")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(*margins)
-        layout.setSpacing(spacing)
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(42)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setTextFormat(Qt.TextFormat.PlainText)
 
     def paintEvent(self, event) -> None:
-        tokens = current_theme()
+        light = current_theme().name == "light"
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        paint_glass_panel(
-            painter,
-            QRectF(self.rect()),
-            8,
-            QColor(tokens.card_fill),
-            tokens,
-            highlight=QColor(tokens.card_highlight),
-            border=QColor(tokens.card_border),
-        )
-        painter.end()
-        super().paintEvent(event)
+        gradient = QLinearGradient(0, 0, self.width(), self.height())
+        gradient.setColorAt(0, QColor(255, 255, 255, 242 if light else 217))
+        gradient.setColorAt(1, QColor(214, 218, 226, 217) if light else QColor(200, 204, 212, 191))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(gradient)
+        painter.drawRoundedRect(QRectF(self.rect()), 6, 6)
+        painter.setBrush(QColor("#C9A94E"))
+        painter.drawRoundedRect(QRectF(self.width() - 28, 22, 18, 12), 3, 3)
+        font = self.font()
+        font.setPixelSize(10)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1)
+        painter.setFont(font)
+        painter.setPen(QColor("#535A66" if light else "#3F434B"))
+        area = self.rect().adjusted(10, 0, -34, -8)
+        if painter.fontMetrics().horizontalAdvance(self.text()) > area.width():
+            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0)
+            painter.setFont(font)
+        painter.drawText(area, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
+                         painter.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width()))
+
+
+class ElidedLabel(QLabel):
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def displayed_text(self) -> str:
+        return self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.contentsRect().width())
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.ToolTip and self.displayed_text() != self.text():
+            # 保留来源说明，窄宽下的统计名称或错误文字也可完整读取。
+            details = self.toolTip()
+            full = self.text() if not details or details == self.text() else f"{self.text()}\n{details}"
+            QToolTip.showText(event.globalPos(), "<qt>" + escape(full).replace("\n", "<br>") + "</qt>", self)
+            return True
+        return super().event(event)
+
+    def paintEvent(self, event) -> None:
+        # 仅省略绘制文字，读屏和业务绑定仍能取到完整文本。
+        area = self.contentsRect()
+        text = self.displayed_text()
+        if text == self.text():
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(area, self.alignment(), text)
 
 
 class MetricCard(QFrame):
-    """One logical metric in the flat top summary area."""
+    """单项指标，主值与账户明细共用同一套数据绑定。"""
 
     def __init__(self, title: str, icon_name: str, parent: QWidget | None = None):
         super().__init__(parent)
@@ -785,19 +885,31 @@ class MetricCard(QFrame):
         # 套餐/模型名称与额度值可来自服务商，按原文展示而非解释为 HTML。
         for label in (self.title_label, self.value, self.detail, self.footer):
             label.setTextFormat(Qt.TextFormat.PlainText)
-        # The third visual direction intentionally keeps the summary sparse.
-        # Detail values remain populated for compatibility and accessibility.
         self.detail.hide()
         self.footer.hide()
 
         layout.addLayout(self.title_row)
-        layout.addWidget(self.value)
+        self.value_row = QHBoxLayout()
+        self.value_row.setSpacing(6)
+        self.value_row.addWidget(self.value)
+        layout.addLayout(self.value_row)
         layout.addWidget(self.detail)
         layout.addWidget(self.footer)
-        layout.addStretch(1)
 
     def set_variant(self, variant: str) -> None:
         self.value.setObjectName("heroValue" if variant == "hero" else "metricValue")
+        if variant == "hero":
+            # 样窗的大数字使用紧字距和独立行高，让读数与旁边的单位沿基线对齐。
+            font = self.value.font()
+            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, -0.5)
+            self.value.setFont(font)
+            self.value.setContentsMargins(0, 0, 0, 2)
+            self.value.setMinimumHeight(38)
+        if variant == "row":
+            self.value_row.removeWidget(self.value)
+            self.title_row.addWidget(self.value)
+            self.value.setObjectName("accountRowValue")
+            self.title_label.setWordWrap(True)
         self.setProperty("variant", variant)
 
     def set_values(self, value: str, detail: str = "", footer: str = "") -> None:
@@ -817,24 +929,24 @@ def quota_progress_bar(name: str, height: int) -> QProgressBar:
     bar.setRange(0, 100)
     bar.setTextVisible(False)
     bar.setFixedHeight(height)
+    # Qt 默认按带百分比文字的进度条预留宽度，会把并排的账户卡挤窄。
+    bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
     bar.setProperty("tone", "normal")
     return bar
 
 
-def set_quota_progress(bar: QProgressBar, remaining: float | None) -> None:
-    """进度条显示剩余比例；剩余不超过 10% 时与总览页一样改用危险色。"""
+def set_quota_progress(
+    bar: QProgressBar, remaining: float | None, *, value: QLabel | None = None,
+    stale: bool = False, resets_at: datetime | None = None,
+) -> None:
     bar.setValue(0 if remaining is None else round(remaining))
-    tone = "low" if remaining is not None and remaining <= 10 else "normal"
-    if bar.property("tone") != tone:
-        bar.setProperty("tone", tone)
-        bar.style().unpolish(bar)
-        bar.style().polish(bar)
+    set_quota_tone(bar, value, quota_tone(remaining, stale=stale, resets_at=resets_at))
 
 
 class QuotaRow(QWidget):
-    """主卡里的次要额度窗口：标题、细进度条和剩余比例排成一行，重置时间放在悬停提示。"""
+    """次要额度在同一行显示剩余量与重置日期，完整时间保留在悬停提示。"""
 
-    TITLE_WIDTH = 84
+    TITLE_WIDTH = 66
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -851,23 +963,69 @@ class QuotaRow(QWidget):
         self.value.setTextFormat(Qt.TextFormat.PlainText)
         self.value.setFixedWidth(34)
         self.value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.reset = QLabel()
+        self.reset.setObjectName("metricDetail")
         layout.addWidget(self.title_label)
         layout.addWidget(self.bar, 1, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.value)
+        layout.addWidget(self.reset)
         self.hide()
 
     def _elided_title(self, title: str) -> str:
         # 模型名等长标题按实际字体截断，避免把进度条挤没；完整标题在悬停提示里。
         self.title_label.ensurePolished()
-        return self.title_label.fontMetrics().elidedText(
-            tr(title), Qt.TextElideMode.ElideRight, self.TITLE_WIDTH
-        )
+        metrics = self.title_label.fontMetrics()
+        label = tr(title)
+        # 两个模型组都带周期，直接截断会把 5 小时和周额度显示成同一个名称。
+        if title == "Gemini · 周额度":
+            label = "Gemini 7d"
+        elif title == "Claude/GPT · 5 小时额度":
+            label = "C/G 5h"
+        elif title == "Claude/GPT · 周额度":
+            label = "C/G 7d"
+        elif title.startswith("gemini-"):
+            label = label.removeprefix("gemini-")
+        if title == "每周额度" and metrics.horizontalAdvance(label) > self.TITLE_WIDTH:
+            label = tr("周额度")
+        return metrics.elidedText(label, Qt.TextElideMode.ElideRight, self.TITLE_WIDTH)
 
-    def set_window(self, title: str, remaining: float | None, tooltip: str) -> None:
+    def set_window(
+        self, title: str, remaining: float | None, tooltip: str, reset: str = "",
+        *, stale: bool = False, resets_at: datetime | None = None,
+    ) -> None:
+        self.title_label.setFixedWidth(self.TITLE_WIDTH)
+        self.value.setFixedWidth(34)
+        self.bar.show()
         bind_text(self.title_label, lambda: self._elided_title(title))
         bind_text(self.value, "--" if remaining is None else f"{remaining:.0f}%")
         bind_text(self, lambda: f"{tr(title)} · {tr(tooltip)}", method="setToolTip")
-        set_quota_progress(self.bar, remaining)
+        bind_text(self.reset, f"{reset} 重置" if reset else "")
+        self.reset.setVisible(bool(reset))
+        set_quota_progress(self.bar, remaining, value=self.value, stale=stale, resets_at=resets_at)
+        self.show()
+
+    def set_credits(self, metric: QuotaMetric) -> None:
+        # 已保存的快照仅有剩余量及原始总额说明；分母未知时只展示读数。
+        total = _TOTAL_CREDITS.search(metric.detail)
+        remaining = str(metric.value)
+        try:
+            capacity = Decimal(total[1].replace(",", "")) if total else 0
+        except InvalidOperation:
+            capacity = 0
+        text = f"{remaining} / {total[1]}" if capacity else remaining
+        bind_text(self.title_label, metric.title.removesuffix("积分"))
+        self.title_label.setFixedWidth(self.title_label.sizeHint().width())
+        bind_text(self.value, text)
+        self.value.setFixedWidth(self.value.sizeHint().width() + 2)
+        bind_text(self, lambda: f"{tr(metric.title)} · {tr(metric.detail) or metric.value}", method="setToolTip")
+        self.reset.hide()
+        try:
+            ratio = Decimal(remaining.replace(",", "")) / capacity if capacity else None
+        except (InvalidOperation, ValueError):
+            ratio = None
+        self.bar.show()
+        percentage = float(min(1, max(0, ratio))) * 100 if ratio is not None and ratio.is_finite() else None
+        set_quota_progress(self.bar, percentage, value=self.value)
         self.show()
 
 
@@ -952,11 +1110,11 @@ class TrendUsageTooltip(QFrame):
         rate_row.addWidget(self.rate_label)
         footer_layout.addLayout(rate_row)
         cost_row = QHBoxLayout()
-        cost_name = bind_text(QLabel(), "当日消耗金额")
-        cost_name.setObjectName("minuteTooltipMuted")
+        self.cost_name = bind_text(QLabel(), "当日消耗金额")
+        self.cost_name.setObjectName("minuteTooltipMuted")
         self.cost_label = bind_text(QLabel(), "--")
         self.cost_label.setObjectName("minuteTooltipCost")
-        cost_row.addWidget(cost_name)
+        cost_row.addWidget(self.cost_name)
         cost_row.addStretch(1)
         cost_row.addWidget(self.cost_label)
         footer_layout.addLayout(cost_row)
@@ -979,14 +1137,16 @@ class TrendUsageTooltip(QFrame):
         hit = int(row.get("cache_hit_tokens", 0) or 0)
         miss = int(row.get("cache_miss_tokens", 0) or 0)
         output = int(row.get("output_tokens", 0) or 0)
-        total = hit + miss + output
+        total = int(row["total_tokens"]) if "local_detail" in row else hit + miss + output
         bind_text(self.date_label, usage_date.strftime("%m/%d"))
         bind_text(self.total_label, f"总计 {compact_tokens(total)}")
         self.model_label.setText(str(row.get("model") or "unknown"))
         for label, value in zip(self.value_labels, (hit, miss, output)):
             bind_text(label, compact_tokens(value))
         bind_text(self.rate_label, "--" if hit + miss == 0 else f"{hit / (hit + miss) * 100:.1f}%")
-        bind_text(self.cost_label, format_minute_money(row.get("cost_cny"), currency))
+        local = row.get("local_detail")
+        bind_text(self.cost_name, "本机日志" if local else "当日消耗金额")
+        bind_text(self.cost_label, local or format_minute_money(row.get("cost_cny"), currency))
         self.model_row.show()
         self.token_rows.show()
         self.footer.show()
@@ -996,10 +1156,70 @@ class TrendUsageTooltip(QFrame):
             swatch.setStyleSheet(f"background: {color.name()}; border-radius: 2px;")
 
 
+def activity_mode_button(text: str, checked: bool = False) -> QPushButton:
+    button = QPushButton()
+    button.setObjectName("activityModeButton")
+    bind_text(button, text)
+    button.setCheckable(True)
+    button.setChecked(checked)
+    button.setAutoDefault(False)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    button.setFixedHeight(20)
+    return button
+
+
+def trend_summary_column(total: QLabel, caption: QLabel, latest: QLabel) -> QWidget:
+    column = QWidget()
+    column.setFixedWidth(104)
+    layout = QVBoxLayout(column)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(0)
+    layout.addStretch(1)
+    for label in (total, caption, latest):
+        label.setObjectName("metricValue" if label is total else "metricDetail")
+        label.setMinimumHeight(24 if label is total else 16)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(label)
+    layout.addStretch(1)
+    return column
+
+
+class RoundedTrendBars(pg.BarGraphItem):
+    def set_highlights(self, today: int | None, hovered: int | None) -> None:
+        # 月图的最后一条可能是缓存日期，只有真实的今天使用强调色。
+        tokens = current_theme()
+        ink = QColor("#111318" if tokens.name == "light" else "#FFFFFF")
+        ink.setAlphaF(0.22 if tokens.name == "light" else 0.32)
+        colors = [ink] * len(self.opts["x"])
+        if today is not None:
+            colors[today] = QColor(tokens.accent)
+        if hovered is not None:
+            colors[hovered] = QColor(tokens.accent_hover) if hovered == today else chart_color(tokens, 0.55)
+        self.setOpts(pens=None, pen=pg.mkPen(None), brushes=[pg.mkBrush(color) for color in colors])
+
+    def paint(self, painter, *args) -> None:
+        # 画布纵轴是金额/Token，横轴是天；分别把 4px 圆角换算为图表坐标，避免随数值拉伸。
+        transform = painter.worldTransform()
+        rx = 4 / max(abs(transform.m11()), 1e-12)
+        ry = 4 / max(abs(transform.m22()), 1e-12)
+        width = self.opts["width"]
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        colors = self.opts["brushes"]
+        for index, (x, height) in enumerate(zip(self.opts["x"], self.opts["height"])):
+            if height > 0:
+                painter.setBrush(colors[index] if colors is not None else self.opts["brush"])
+                painter.drawRoundedRect(QRectF(x - width / 2, 0, width, height),
+                                        min(rx, width / 2), min(ry, height / 2))
+        painter.restore()
+
+
 class TrendCard(QFrame):
     """Seven-day amount/token trend with an optional per-model grouped view."""
 
-    BAR_WIDTH = 0.36
+    day_requested = Signal(str, object)
+    BAR_WIDTH = 0.74
     MODEL_GROUP_WIDTH = 0.76
 
     def __init__(self, parent: QWidget | None = None):
@@ -1007,12 +1227,13 @@ class TrendCard(QFrame):
         self.setObjectName("trendSection")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
+        layout.setSpacing(0)
 
         heading = QHBoxLayout()
         heading.setContentsMargins(0, 0, 0, 0)
         self.title = bind_text(QLabel(), "近 7 天使用金额")
         self.title.setObjectName("cardTitle")
+        self.title.setFixedHeight(18)
         heading.addWidget(self.title)
         heading.addStretch(1)
         self.view_segment = QFrame()
@@ -1039,21 +1260,10 @@ class TrendCard(QFrame):
         columns.setContentsMargins(0, 0, 0, 0)
         columns.setSpacing(12)
 
-        left_col = QWidget()
-        left_col.setFixedWidth(96)
-        left_layout = QVBoxLayout(left_col)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(1)
         self.total_value = bind_text(QLabel(), "--")
-        self.total_value.setObjectName("metricValue")
-        self.total_value.setTextFormat(Qt.TextFormat.PlainText)
         self.total_caption = QLabel()
-        self.total_caption.setObjectName("metricDetail")
-        self.total_caption.setTextFormat(Qt.TextFormat.PlainText)
-        left_layout.addWidget(self.total_value)
-        left_layout.addWidget(self.total_caption)
-        left_layout.addStretch(1)
-        columns.addWidget(left_col)
+        self.latest_value = QLabel()
+        columns.addWidget(trend_summary_column(self.total_value, self.total_caption, self.latest_value))
 
         center_col = QWidget()
         center_layout = QVBoxLayout(center_col)
@@ -1071,6 +1281,8 @@ class TrendCard(QFrame):
         self.legend_layout.setContentsMargins(0, 0, 0, 0)
         self.legend_layout.setSpacing(10)
         self.legend_scroll.setWidget(self.legend_widget)
+        self.legend_widget.setAutoFillBackground(False)
+        self.legend_scroll.viewport().setAutoFillBackground(False)
         self.legend_scroll.hide()
         center_layout.addWidget(self.legend_scroll)
 
@@ -1087,7 +1299,8 @@ class TrendCard(QFrame):
         self.empty_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.empty_label.hide()
 
-        axis_font = QFont("Microsoft YaHei UI", 8)
+        axis_font = QFont("Microsoft YaHei UI")
+        axis_font.setPixelSize(10)
         left_axis = self.plot.getAxis("left")
         bottom_axis = self.plot.getAxis("bottom")
         left_axis.setTickFont(axis_font)
@@ -1096,9 +1309,10 @@ class TrendCard(QFrame):
         left_axis.setStyle(hideOverlappingLabels=False)
         left_axis.setWidth(44)
         left_axis.enableAutoSIPrefix(False)
-        bottom_axis.setHeight(22)
+        bottom_axis.setHeight(16)
+        bottom_axis.setStyle(tickLength=0, tickTextOffset=2)
         self.plot.hideAxis("left")
-        self.plot.hideAxis("bottom")
+        self.plot.showAxis("bottom")
         self.plot.getViewBox().setLimits(xMin=-0.5, xMax=6.5, yMin=0)
 
         self._dates: list[date] = []
@@ -1125,31 +1339,9 @@ class TrendCard(QFrame):
         self._mouse_proxy = pg.SignalProxy(
             self.plot.scene().sigMouseMoved, rateLimit=60, slot=self._on_mouse_moved
         )
+        self.plot.scene().sigMouseClicked.connect(self._on_bar_clicked)
         center_layout.addWidget(self.plot, 1)
         columns.addWidget(center_col, 1)
-
-        right_col = QWidget()
-        right_col.setFixedWidth(64)
-        right_layout = QVBoxLayout(right_col)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(0)
-        self.latest_caption = bind_text(QLabel(), "最近一天")
-        self.latest_caption.setObjectName("metricDetail")
-        self.latest_caption.setTextFormat(Qt.TextFormat.PlainText)
-        self.latest_caption.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.latest_value = bind_text(QLabel(), "--")
-        self.latest_value.setObjectName("metricValue")
-        self.latest_value.setTextFormat(Qt.TextFormat.PlainText)
-        self.latest_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.latest_detail = QLabel()
-        self.latest_detail.setObjectName("metricDetail")
-        self.latest_detail.setTextFormat(Qt.TextFormat.PlainText)
-        self.latest_detail.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        right_layout.addWidget(self.latest_caption)
-        right_layout.addWidget(self.latest_value)
-        right_layout.addWidget(self.latest_detail)
-        right_layout.addStretch(1)
-        columns.addWidget(right_col)
 
         layout.addLayout(columns, 1)
         self._connect_theme_changes()
@@ -1194,6 +1386,12 @@ class TrendCard(QFrame):
         self._daily_model_rows = list(model_rows or [])
         current = today or date.today()
         self._dates = [current - timedelta(days=offset) for offset in range(6, -1, -1)]
+        # 日志按设备统计，只有支持本机日志的订阅平台允许从日柱跳转。
+        self._allow_local_details = token_mode and provider_id in {"codex", "claude", "gemini", "antigravity"}
+        bind_text(self.amount_button, "用量趋势" if token_mode else "金额趋势")
+        bind_text(self.plot, "点击柱形查看当天的本机用量，账户归属未知" if self._allow_local_details else "",
+                  method="setAccessibleDescription")
+        self.plot.viewport().unsetCursor()
         self.view_segment.setVisible(model_usage_enabled)
         self._view = (
             self._view_by_provider.get(self._provider_id, "amount")
@@ -1279,7 +1477,8 @@ class TrendCard(QFrame):
                 bind_text(self.empty_label, "平台未提供历史明细")
                 self.empty_label.show()
         tokens = current_theme()
-        self._series = pg.BarGraphItem(
+        bar_type = pg.BarGraphItem if model_mode else RoundedTrendBars
+        self._series = bar_type(
             x=self._bar_positions,
             height=self._values,
             width=self._bar_width,
@@ -1330,7 +1529,7 @@ class TrendCard(QFrame):
         if not has_data:
             bind_text(self.total_value, "--")
             bind_text(self.total_caption, "")
-            bind_text(self.latest_value, "--")
+            bind_text(self.latest_value, "")
         else:
             total = sum(self._values)
             if model_mode:
@@ -1347,9 +1546,17 @@ class TrendCard(QFrame):
             latest_text = self._format_summary_value(latest, model_mode=model_mode)
             bind_text(self.total_value, total_text)
             bind_text(self.total_caption, lambda text=avg_text: tr("日均 {value}", value=text))
-            bind_text(self.latest_value, latest_text)
-        latest_date = self._dates[-1].strftime("%m/%d") if self._dates else ""
-        bind_text(self.latest_detail, latest_date)
+            day = self._dates[-1]
+            # 金额卡的第三行展示同一七天窗口的 Token 总数；只提供金额的来源继续显示最近一天。
+            daily_tokens = {}
+            if not (self._token_mode or self._credit_mode or model_mode):
+                daily_tokens = {row["date"]: row["tokens"] for row in self._standard_rows
+                                if row.get("date") and row.get("tokens") is not None}
+            totals = [daily_tokens[d.isoformat()] for d in self._dates if d.isoformat() in daily_tokens]
+            if totals:
+                bind_text(self.latest_value, f"{compact_tokens(sum(int(value) for value in totals))} Token")
+            else:
+                bind_text(self.latest_value, lambda: f"{tr('今日') if day == date.today() else day.strftime('%m/%d')} {tr(latest_text)}")
 
     def _prepare_model_bars(self) -> None:
         rows_by_date = {
@@ -1435,7 +1642,7 @@ class TrendCard(QFrame):
         axis_color = QColor(tokens.border)
         axis_color.setAlpha(96)
         left_axis.setPen(pg.mkPen(axis_color))
-        bottom_axis.setPen(pg.mkPen(axis_color))
+        bottom_axis.setPen(pg.mkPen(None))
         model_mode = self._view == "model" and not self.view_segment.isHidden()
         if self._series is not None and model_mode:
             colors = [self._model_color(model) for model in self._bar_models]
@@ -1452,22 +1659,8 @@ class TrendCard(QFrame):
                 )
             for model, label in self._legend_labels.items():
                 label.setStyleSheet(f"color: {self._model_color(model).name()};")
-        elif self._series is not None and self._values:
-            # 前几天用同一档浅墨色（浅色主题更淡），最后一天（今日）用强调色；悬停的柱子加深。
-            ink = 0.22 if tokens.name == "light" else 0.3
-            colors = [chart_color(tokens, ink) for _ in self._values]
-            colors[-1] = QColor(tokens.accent)
-            if self._hover_index is not None:
-                colors[self._hover_index] = (
-                    QColor(tokens.accent_hover)
-                    if self._hover_index == len(colors) - 1
-                    else chart_color(tokens, 0.55)
-                )
-            self._series.setOpts(
-                pens=None,
-                pen=pg.mkPen(None),
-                brushes=[pg.mkBrush(color) for color in colors],
-            )
+        elif isinstance(self._series, RoundedTrendBars) and self._values:
+            self._series.set_highlights(len(self._values) - 1, self._hover_index)
         self.hover_tooltip.refresh_colors(self._token_colors())
 
     def _on_theme_changed(self, _mode: str, _resolved: str) -> None:
@@ -1484,16 +1677,11 @@ class TrendCard(QFrame):
             max(0, (self.plot.height() - self.empty_label.height()) // 2),
         )
 
-    def _on_mouse_moved(self, event) -> None:
-        scene_pos = event[0]
+    def _bar_at(self, scene_pos: QPointF) -> int | None:
         view_box = self.plot.getViewBox()
-        if not view_box.sceneBoundingRect().contains(scene_pos):
-            self._hide_hover()
-            return
+        if not self._bar_positions or not view_box.sceneBoundingRect().contains(scene_pos):
+            return None
         point = view_box.mapSceneToView(scene_pos)
-        if not self._bar_positions:
-            self._hide_hover()
-            return
         index = min(
             range(len(self._bar_positions)),
             key=lambda candidate: abs(point.x() - self._bar_positions[candidate]),
@@ -1504,10 +1692,33 @@ class TrendCard(QFrame):
             or height <= 0
             or not 0 <= point.y() <= height
         ):
+            return None
+        return index
+
+    def _on_bar_clicked(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton or not self._allow_local_details:
+            return
+        # 点击坐标独立命中，避免快速移动后误用限帧悬停事件中的日期。
+        index = self._bar_at(event.scenePos())
+        if index is not None and self._view == "model":
+            # 分组柱按日期和模型展开，切回本机统计时先还原日期下标。
+            index //= max(1, len(self._model_order))
+        if index is not None and index < len(self._dates):
+            self._hide_hover()
+            self.day_requested.emit(self._provider_id, self._dates[index])
+
+    def _on_mouse_moved(self, event) -> None:
+        scene_pos = event[0]
+        index = self._bar_at(scene_pos)
+        if index is None:
             self._hide_hover()
             return
-        self._hover_index = index
-        self.refresh_theme()
+        if self._hover_index != index:
+            self._hover_index = index
+            if self._allow_local_details:
+                self.plot.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+            # 鼠标在同一柱内移动只需跟随提示位置，避免反复重绘整组柱子。
+            self.refresh_theme()
         local = self.plot.mapFromScene(scene_pos)
         self._show_tooltip(index, local)
 
@@ -1545,6 +1756,7 @@ class TrendCard(QFrame):
         self._hover_index = None
         self.hover_tooltip.hide()
         if had_hover:
+            self.plot.viewport().unsetCursor()
             self.refresh_theme()
 
     def tooltip_text(self, index: int) -> str:
@@ -1554,7 +1766,8 @@ class TrendCard(QFrame):
             hit = int(row.get("cache_hit_tokens", 0) or 0)
             miss = int(row.get("cache_miss_tokens", 0) or 0)
             output = int(row.get("output_tokens", 0) or 0)
-            total = hit + miss + output
+            total = int(row["total_tokens"]) if "local_detail" in row else hit + miss + output
+            cost = row.get("local_detail") or f"当日消耗金额　{format_minute_money(row.get('cost_cny'), self._currency)}"
             rate = "--" if hit + miss == 0 else f"{hit / (hit + miss) * 100:.1f}%"
             return (
                 f"{self._dates[day_index].strftime('%m/%d')}　总计 {compact_tokens(total)}\n"
@@ -1563,7 +1776,7 @@ class TrendCard(QFrame):
                 f"输入（未命中缓存）　{compact_tokens(miss)}\n"
                 f"输出　{compact_tokens(output)}\n"
                 f"缓存命中率　{rate}\n"
-                f"当日消耗金额　{format_minute_money(row.get('cost_cny'), self._currency)}"
+                f"{cost}"
             )
         if self._token_mode:
             return (
@@ -1586,35 +1799,37 @@ class MonthlyCreditChart(QWidget):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setSpacing(12)
+        self.total_value = QLabel()
+        self.total_caption = QLabel()
+        self.latest_value = QLabel()
+        self.summary = trend_summary_column(self.total_value, self.total_caption, self.latest_value)
+        self.summary.hide()
+        layout.addWidget(self.summary)
         self.plot = pg.PlotWidget(axisItems={"left": MoneyAxis(orientation="left")})
         self.plot.setStyleSheet("border: 0;")
-        self.plot.setMinimumHeight(96)
+        self.plot.setMinimumHeight(40)
         self.plot.setMouseEnabled(x=False, y=False)
         self.plot.hideButtons()
         self.plot.setMenuEnabled(False)
         bind_text(self.plot, "", method="setToolTip")
-        self.plot.showGrid(x=False, y=True, alpha=0.14)
-
-        axis_font = QFont("Microsoft YaHei UI", 8)
-        left_axis = self.plot.getAxis("left")
+        self.plot.hideAxis("left")
+        axis_font = QFont("Microsoft YaHei UI")
+        axis_font.setPixelSize(10)
         bottom_axis = self.plot.getAxis("bottom")
-        left_axis.setTickFont(axis_font)
         bottom_axis.setTickFont(axis_font)
-        left_axis.setStyle(hideOverlappingLabels=False)
-        bottom_axis.setStyle(hideOverlappingLabels=False)
-        left_axis.setWidth(44)
-        left_axis.enableAutoSIPrefix(False)
-        left_axis.credit_mode = True
-        bottom_axis.setHeight(22)
+        bottom_axis.setHeight(16)
+        bottom_axis.setStyle(hideOverlappingLabels=False, tickLength=0, tickTextOffset=2)
 
-        self.empty_label = bind_text(QLabel(self.plot), "本月暂无积分统计")
+        self.empty_label = bind_text(QLabel(), "本月暂无积分统计")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_label.setObjectName("muted")
         self.empty_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.empty_label.hide()
         layout.addWidget(self.plot, 1)
+        layout.addWidget(self.empty_label, 1)
 
         self.hover_tooltip = TrendUsageTooltip(self)
         self._days = 30
@@ -1624,7 +1839,7 @@ class MonthlyCreditChart(QWidget):
         self._message = ""
         self._values: dict[int, float] = {}
         self._day_ticks: list[tuple[float, str]] = []
-        self._series: pg.BarGraphItem | None = None
+        self._series: RoundedTrendBars | None = None
         self._today_band: QGraphicsRectItem | None = None
         self._hover_day: int | None = None
         self._mouse_proxy = pg.SignalProxy(
@@ -1649,6 +1864,7 @@ class MonthlyCreditChart(QWidget):
         year: int = 0,
         month: int = 0,
         message: str = "",
+        month_total: Decimal | None = None,
     ) -> None:
         self._values = {
             int(day): max(0.0, float(value))
@@ -1660,6 +1876,14 @@ class MonthlyCreditChart(QWidget):
         self._year = int(year)
         self._month = int(month)
         self._message = message
+        # 缓存可能只包含部分日期，不能用它推算本月合计和日均。
+        self.summary.setVisible(month_total is not None and today > 0)
+        if month_total is not None and today > 0:
+            total = float(month_total)
+            latest = format_credit_number(self._values.get(today, 0))
+            bind_text(self.total_value, format_credit_number(total))
+            bind_text(self.total_caption, lambda: tr("日均 {value}", value=format_credit_number(total / today)))
+            bind_text(self.latest_value, lambda: f"{tr('今日')} {latest}")
         self._render()
 
     def _render(self) -> None:
@@ -1682,7 +1906,7 @@ class MonthlyCreditChart(QWidget):
             self.plot.addItem(band)
         if days:
             # 空序列不创建 BarGraphItem：pyqtgraph 会对空 pens 列表取上次循环变量。
-            self._series = pg.BarGraphItem(
+            self._series = RoundedTrendBars(
                 x=days,
                 height=[self._values[day] for day in days],
                 width=0.62,
@@ -1698,7 +1922,7 @@ class MonthlyCreditChart(QWidget):
         self._apply_day_ticks()
         bind_text(self.empty_label, self._message)
         self.empty_label.setVisible(bool(self._message))
-        self._position_empty_label()
+        self.plot.setVisible(not self._message)
         self.refresh_theme()
 
     DAY_TICK_MIN_PX = 22
@@ -1715,8 +1939,10 @@ class MonthlyCreditChart(QWidget):
                 day for day in days
                 if day == self._today or abs(day - self._today) >= step
             }
-        # 月末给一个刻度，避免疏化后看不出这个月有几天。
-        days.add(self._days)
+        # 补月末时也要留出一段间距；今天紧挨月末时优先保留今天。
+        if not 0 < self._days - self._today < step:
+            days = {day for day in days if self._days - day >= step}
+            days.add(self._days)
         ticks = [(float(day), str(day)) for day in sorted(days)]
         self._day_ticks = ticks
         self.plot.getAxis("bottom").setTicks([ticks])
@@ -1727,29 +1953,19 @@ class MonthlyCreditChart(QWidget):
     def refresh_theme(self) -> None:
         tokens = current_theme()
         _make_plot_background_transparent(self.plot)
-        left_axis = self.plot.getAxis("left")
         bottom_axis = self.plot.getAxis("bottom")
-        left_axis.setTextPen(pg.mkPen(tokens.subtext))
         bottom_axis.setTextPen(pg.mkPen(tokens.subtext))
-        axis_color = QColor(tokens.border)
-        axis_color.setAlpha(96)
-        left_axis.setPen(pg.mkPen(axis_color))
-        bottom_axis.setPen(pg.mkPen(axis_color))
+        bottom_axis.setPen(pg.mkPen(None))
         if self._today_band is not None:
             # 外框只有几个像素宽，透明度要比整列底纹稍高才看得出是“今天”。
-            band_color = QColor(tokens.chart)
+            band_color = QColor(tokens.accent)
             band_color.setAlpha(62 if tokens.name == "dark" else 52)
             self._today_band.setBrush(pg.mkBrush(band_color))
         if self._series is not None:
-            # 柱子按数值深浅，悬停的柱子不透明；今天仍靠背景底纹区分。
             days = sorted(self._values)
+            today = days.index(self._today) if self._today in days else None
             highlight = days.index(self._hover_day) if self._hover_day in days else None
-            colors = chart_bar_colors([self._values[day] for day in days], tokens, highlight)
-            self._series.setOpts(
-                pens=None,
-                pen=pg.mkPen(None),
-                brushes=[pg.mkBrush(color) for color in colors],
-            )
+            self._series.set_highlights(today, highlight)
         self.hover_tooltip.refresh_colors(TrendCard._token_colors())
 
     def _on_theme_changed(self, _mode: str, _resolved: str) -> None:
@@ -1758,14 +1974,6 @@ class MonthlyCreditChart(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._apply_day_ticks()
-        self._position_empty_label()
-
-    def _position_empty_label(self) -> None:
-        self.empty_label.adjustSize()
-        self.empty_label.move(
-            max(0, (self.plot.width() - self.empty_label.width()) // 2),
-            max(0, (self.plot.height() - self.empty_label.height()) // 2),
-        )
 
     def _on_mouse_moved(self, event) -> None:
         scene_pos = event[0]
@@ -1896,7 +2104,7 @@ class ModelCreditRow(QWidget):
 
 
 class ModelCreditPanel(QFrame):
-    """Right column of the credit activity section: per-model ranking and period switch."""
+    """Full-width model credit ranking with independent period selection."""
 
     range_changed = Signal(str)
 
@@ -1912,17 +2120,17 @@ class ModelCreditPanel(QFrame):
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(6)
+        header.setSpacing(8)
         self.title = bind_text(QLabel(), "模型积分消耗")
-        self.title.setObjectName("sectionTitle")
+        self.title.setObjectName("cardTitle")
         self.title.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.count = QLabel()
-        self.count.setObjectName("modelCreditCount")
+        self.count.setObjectName("activitySummary")
         self.count.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.count.hide()
 
         self.range_segment = QFrame()
-        self.range_segment.setObjectName("modelRangeSegment")
+        self.range_segment.setObjectName("activityModeSegment")
         self.range_segment.setFixedHeight(24)
         range_layout = QHBoxLayout(self.range_segment)
         range_layout.setContentsMargins(1, 1, 1, 1)
@@ -1936,9 +2144,9 @@ class ModelCreditPanel(QFrame):
             range_layout.addWidget(button)
 
         header.addWidget(self.title)
-        header.addWidget(self.count)
-        header.addStretch(1)
         header.addWidget(self.range_segment)
+        header.addStretch(1)
+        header.addWidget(self.count)
         layout.addLayout(header)
 
         self.scroll = QScrollArea()
@@ -1948,9 +2156,13 @@ class ModelCreditPanel(QFrame):
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.list_widget = QWidget()
         self.rows_layout = QVBoxLayout(self.list_widget)
-        self.rows_layout.setContentsMargins(0, 0, 6, 0)
+        self.rows_layout.setContentsMargins(0, 0, 0, 0)
         self.rows_layout.setSpacing(7)
         self.scroll.setWidget(self.list_widget)
+        # QScrollArea 安装内容后会启用自动填充，白色视口会遮住玻璃卡片。
+        self.list_widget.setAutoFillBackground(False)
+        self.scroll.viewport().setAutoFillBackground(False)
+        self.scroll.setStyleSheet("QScrollArea { background: transparent; border: 0; }")
         layout.addWidget(self.scroll, 1)
 
         self.empty_label = QLabel(self.list_widget)
@@ -1959,14 +2171,8 @@ class ModelCreditPanel(QFrame):
         self.empty_label.setWordWrap(True)
         self.empty_label.hide()
 
-    def _range_button(self, text: str, key: str, checked: bool = False) -> QToolButton:
-        button = QToolButton()
-        button.setObjectName("modelRangeButton")
-        bind_text(button, text)
-        button.setCheckable(True)
-        button.setChecked(checked)
-        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        button.setFixedSize(36, 20)
+    def _range_button(self, text: str, key: str, checked: bool = False) -> QPushButton:
+        button = activity_mode_button(text, checked)
         bind_text(button, text, method="setAccessibleName")
         button.clicked.connect(lambda _checked=False, value=key: self.select_range(value))
         return button
@@ -2065,13 +2271,9 @@ class ModelCreditPanel(QFrame):
 
     def refresh_language_widths(self) -> None:
         # 外语短标签的字宽不同；切换后按实际文字收窄两个时段按钮。
-        chinese = current_language() == "zh-cn"
         for button in (self.month_button, self.today_button):
             button.ensurePolished()
-            width = 36 if chinese else max(
-                34, button.fontMetrics().horizontalAdvance(button.text()) + 16
-            )
-            button.setFixedSize(width, 20)
+            button.setFixedWidth(max(42, button.fontMetrics().horizontalAdvance(button.text()) + 16))
         self.range_segment.setFixedWidth(
             sum(button.width() for button in (self.month_button, self.today_button)) + 4
         )
@@ -2079,12 +2281,19 @@ class ModelCreditPanel(QFrame):
 
 
 class MinuteUsageTooltip(QFrame):
-    """图内悬停明细，避免系统提示框遮挡或离开图表。"""
+    """跟随图表悬停的窗口内明细卡。"""
 
-    def __init__(self, parent: QWidget, *, speed_mode: bool = False):
+    def __init__(self, parent: pg.PlotWidget, *, speed_mode: bool = False):
         super().__init__(parent)
         self.setObjectName("minuteTooltip")
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self._plot = parent
+        self._plot_viewport = parent.viewport()
+        parent.installEventFilter(self)
+        self._plot_viewport.installEventFilter(self)
+        # 悬停时明细卡会移到顶层窗口，仍随原图表销毁。
+        parent.destroyed.connect(self.deleteLater)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(9, 7, 9, 7)
         layout.setSpacing(4)
@@ -2126,7 +2335,7 @@ class MinuteUsageTooltip(QFrame):
         self.swatches: list[QLabel] = []
         self.value_labels: list[QLabel] = []
         if speed_mode:
-            # 速度页沿用分时卡片的样式，但把模型与速度放在同一行以保持三行布局。
+            # 速度页把模型与读数放在同一行；五段均值只在有足够样本时显示。
             header.removeWidget(self.total_label)
             model_layout.removeWidget(model_name)
             model_name.hide()
@@ -2149,6 +2358,10 @@ class MinuteUsageTooltip(QFrame):
             first_row.addStretch(1)
             first_row.addWidget(self.first_token_label)
             layout.addLayout(first_row)
+            self.speed_average_label = QLabel()
+            self.speed_average_label.setObjectName("minuteTooltipMuted")
+            self.speed_average_label.hide()
+            layout.addWidget(self.speed_average_label, 0, Qt.AlignmentFlag.AlignRight)
             self.hide()
             return
 
@@ -2205,8 +2418,14 @@ class MinuteUsageTooltip(QFrame):
         layout.addLayout(cost_footer)
         self.hide()
 
+    def eventFilter(self, watched, event) -> bool:
+        if ((watched is self._plot and event.type() == QEvent.Type.Hide)
+                or (watched is self._plot_viewport and event.type() == QEvent.Type.Leave)):
+            self.hide()
+        return super().eventFilter(watched, event)
+
     def set_speed_values(self, start_minute: int, end_minute: int, model: str,
-                         speed: float, first_token_ms: float | None) -> None:
+                         speed: float, first_token_ms: float | None, *, average_5: float | None = None) -> None:
         time = f"{start_minute // 60:02d}:{start_minute % 60:02d}"
         if end_minute != start_minute:
             time += f"–{end_minute // 60:02d}:{end_minute % 60:02d}"
@@ -2215,6 +2434,9 @@ class MinuteUsageTooltip(QFrame):
         self.model_label.setText(model)
         self.model_row.setVisible(bool(model))
         bind_text(self.first_token_label, "--" if first_token_ms is None else f"≈{first_token_ms / 1000:.2f}s")
+        self.speed_average_label.setVisible(average_5 is not None)
+        if average_5 is not None:
+            self.speed_average_label.setText(f"MA5  ≈{average_5:.1f} token/s")
 
     def set_values(
         self,
@@ -2250,7 +2472,7 @@ class MinuteUsageTooltip(QFrame):
             swatch.setStyleSheet(f"background: {color.name()}; border-radius: 2px;")
 
 
-def create_usage_plot(*, y_axis: pg.AxisItem | None = None) -> pg.PlotWidget:
+def create_usage_plot(*, y_axis: pg.AxisItem | None = None, compact: bool = False) -> pg.PlotWidget:
     """分时与本机统计共用坐标、字体和基础交互，避免各自维护一套图表外观。"""
     # 此处始终禁用右键菜单，构造时直接关闭可避免创建不使用的原生菜单。
     plot = pg.PlotWidget(viewBox=pg.ViewBox(enableMenu=False), axisItems={"left": y_axis if y_axis is not None else TokenAxis(orientation="left")})
@@ -2258,13 +2480,16 @@ def create_usage_plot(*, y_axis: pg.AxisItem | None = None) -> pg.PlotWidget:
     plot.setMouseEnabled(x=True, y=False)
     plot.hideButtons()
     plot.setMenuEnabled(False)
-    plot.showGrid(x=False, y=True, alpha=0.14)
-    plot.setMinimumHeight(118)
+    plot.showGrid(x=False, y=True, alpha=0.10 if compact else 0.14)
+    plot.setMinimumHeight(70 if compact else 118)
     # 较大的“万/亿”刻度也需完整显示；分时和本机图表使用同一轴宽。
-    plot.getAxis("left").setWidth(USAGE_AXIS_WIDTH)
-    plot.getAxis("left").setTickFont(QFont("Microsoft YaHei UI", 8))
+    left = plot.getAxis("left")
+    left.setWidth(None if compact else USAGE_AXIS_WIDTH)
+    tick_font = QFont("Microsoft YaHei UI")
+    tick_font.setPixelSize(10)
+    left.setTickFont(tick_font)
     plot.getAxis("bottom").setHeight(18)
-    plot.getAxis("bottom").setTickFont(QFont("Microsoft YaHei UI", 8))
+    plot.getAxis("bottom").setTickFont(tick_font)
     return plot
 
 
@@ -2279,19 +2504,35 @@ def refresh_usage_plot_theme(plot: pg.PlotWidget) -> None:
         axis.setPen(pg.mkPen(border))
 
 
-def create_usage_navigator() -> tuple[pg.PlotWidget, pg.LinearRegionItem]:
+def create_usage_navigator(*, compact: bool = False) -> tuple[pg.PlotWidget, pg.LinearRegionItem]:
     navigator = pg.PlotWidget(viewBox=pg.ViewBox(enableMenu=False))
     navigator.setStyleSheet("border: 0;")
-    navigator.setFixedHeight(34)
+    navigator.setFixedHeight(14 if compact else 34)
     navigator.setMouseEnabled(x=False, y=False)
     navigator.hideButtons()
     navigator.setMenuEnabled(False)
     navigator.getAxis("left").hide()
     navigator.getAxis("bottom").setHeight(15)
     navigator.getAxis("bottom").setTickFont(QFont("Microsoft YaHei UI", 7))
+    if compact:
+        # 主图已有时间刻度，窄卡片里只保留可拖动的范围选择。
+        navigator.hideAxis("bottom")
     region = pg.LinearRegionItem(values=(0, 1), movable=True)
     navigator.addItem(region)
     return navigator, region
+
+
+def refresh_compact_usage_range(region: pg.LinearRegionItem) -> None:
+    # 选区和手柄用半透明主色，避免导航条在磨砂卡片里变成一整块深色。
+    color = QColor(current_theme().accent)
+    color.setAlpha(32)
+    region.setBrush(pg.mkBrush(color))
+    color.setAlpha(52)
+    region.setHoverBrush(pg.mkBrush(color))
+    color.setAlpha(168)
+    for line in region.lines:
+        line.setPen(pg.mkPen(color, width=1))
+        line.setHoverPen(pg.mkPen(current_theme().accent, width=1.5))
 
 
 def adaptive_usage_bar_width(low: float, high: float, view_width: float, slot_width: float = 1.0) -> float:
@@ -2301,17 +2542,27 @@ def adaptive_usage_bar_width(low: float, high: float, view_width: float, slot_wi
     return min(0.84 * slot_width, target_pixels * units_per_pixel)
 
 
-def show_usage_tooltip(plot: pg.PlotWidget, tooltip: QFrame, local: QPoint, *, refresh_layout: bool = True) -> None:
+def show_usage_tooltip(plot: pg.PlotWidget, tooltip: MinuteUsageTooltip, local: QPoint, *, refresh_layout: bool = True) -> None:
+    if not plot.isVisible():
+        tooltip.hide()
+        return
+    window = plot.window()
+    if tooltip.parentWidget() is not window:
+        # 分时图的绘图区比明细卡矮。放到窗口层，可在鼠标上方显示完整数据。
+        tooltip.setParent(window)
+        refresh_layout = True
     if refresh_layout:
+        tooltip.ensurePolished()
         tooltip.layout().activate()
         tooltip.resize(tooltip.sizeHint())
-    x = local.x() + 10
-    if x + tooltip.width() > plot.width() - 6:
-        x = local.x() - tooltip.width() - 10
-    view_left = plot.mapFromScene(plot.getViewBox().sceneBoundingRect().topLeft()).x() + 6
-    right_limit = plot.width() - tooltip.width() - 6
-    x = max(view_left, min(x, max(view_left, right_limit)))
-    y = max(6, min(local.y() + 8, plot.height() - tooltip.height() - 6))
+    anchor = plot.mapTo(window, local)
+    width, height = tooltip.width(), tooltip.height()
+    right = window.width() - 6
+    bottom = window.height() - 6
+    x = anchor.x() + 10 if anchor.x() + 10 + width <= right else anchor.x() - width - 10
+    y = anchor.y() + 10 if anchor.y() + 10 + height <= bottom else anchor.y() - height - 10
+    x = max(6, min(x, right - width))
+    y = max(6, min(y, bottom - height))
     tooltip.move(x, y)
     if not tooltip.isVisible():
         tooltip.raise_()
@@ -2375,7 +2626,7 @@ class MinuteUsageChart(QWidget):
         chart_layout = QVBoxLayout(self.chart_container)
         chart_layout.setContentsMargins(0, 0, 0, 0)
         chart_layout.setSpacing(1)
-        self.plot = create_usage_plot()
+        self.plot = create_usage_plot(compact=True)
         self.plot.getViewBox().setLimits(
             xMin=-0.5, xMax=1439.5, yMin=0, minXRange=1, maxXRange=1440
         )
@@ -2384,7 +2635,7 @@ class MinuteUsageChart(QWidget):
         )
         chart_layout.addWidget(self.plot, 1)
 
-        self.navigator, self.region = create_usage_navigator()
+        self.navigator, self.region = create_usage_navigator(compact=True)
         self.navigator.getAxis("bottom").setTicks(
             [[(minute, f"{minute // 60:02d}:00") for minute in range(0, 1441, 240)]]
         )
@@ -2406,10 +2657,11 @@ class MinuteUsageChart(QWidget):
 
     @staticmethod
     def _colors() -> tuple[QColor, QColor, QColor]:
-        tokens = current_theme()
-        hit = QColor(tokens.accent).lighter(145)
-        miss = QColor(tokens.accent)
-        output = QColor(tokens.accent).darker(130)
+        accent = current_theme().accent
+        hit, miss, output = QColor(accent), QColor(accent), QColor(accent)
+        # 和独立样窗相同，三层统一主色，按亮度区分缓存命中、未命中与输出。
+        hit.setAlpha(102)
+        miss.setAlpha(179)
         return hit, miss, output
 
     def legend_color(self, token_type: str) -> QColor:
@@ -2673,7 +2925,7 @@ class MinuteUsageChart(QWidget):
             self.navigator.addItem(self._nav_line)
         self.region.setZValue(1)
         self.navigator.addItem(self.region)
-        self._nav_handles = pg.ScatterPlotItem(size=9, symbol="s")
+        self._nav_handles = pg.ScatterPlotItem(size=6, symbol="s")
         self._nav_handles.setZValue(3)
         self.navigator.addItem(self._nav_handles)
         self._hover_line = pg.InfiniteLine(angle=90, movable=False)
@@ -2691,6 +2943,7 @@ class MinuteUsageChart(QWidget):
         self.plot.setYRange(0, max(1, maximum * 1.08), padding=0)
         self.navigator.setYRange(0, max(1, maximum * 1.08), padding=0)
         self._apply_x_range(active_indexes)
+        self.navigator.setVisible(len(active_indexes) > self.DEFAULT_VISIBLE_BUCKETS)
         self._has_initial_range = True
         self._update_bar_width(*self.plot.getViewBox().viewRange()[0])
         self._update_nav_handles()
@@ -2764,11 +3017,7 @@ class MinuteUsageChart(QWidget):
         for ((token_type, _label), color) in zip(self.SERIES, colors):
             bars = self._bars.get(token_type)
             if bars is not None:
-                brush = QColor(color)
-                brush.setAlpha(232 if tokens.name == "dark" else 240)
-                border = QColor(color).darker(112)
-                border.setAlpha(230)
-                bars.setOpts(brush=pg.mkBrush(brush), pen=pg.mkPen(border, width=0.8))
+                bars.setOpts(brush=pg.mkBrush(color), pen=None)
             line = self._lines.get(token_type)
             if line is not None:
                 pen = pg.mkPen(color, width=2.0)
@@ -2781,7 +3030,7 @@ class MinuteUsageChart(QWidget):
                 points.setBrush(pg.mkBrush(color))
         if self._nav_bars is not None:
             nav_brush = QColor(tokens.accent)
-            nav_brush.setAlpha(190)
+            nav_brush.setAlpha(96)
             self._nav_bars.setOpts(brush=pg.mkBrush(nav_brush), pen=None)
         if self._nav_line is not None:
             nav_pen = pg.mkPen(tokens.accent, width=1.6)
@@ -2789,7 +3038,7 @@ class MinuteUsageChart(QWidget):
             nav_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             self._nav_line.setPen(nav_pen)
         if self._nav_handles is not None:
-            self._nav_handles.setPen(pg.mkPen(tokens.accent_hover, width=1.0))
+            self._nav_handles.setPen(pg.mkPen(None))
             self._nav_handles.setBrush(pg.mkBrush(tokens.accent))
         if self._hover_line is not None:
             hover_pen = QColor(tokens.subtext)
@@ -2801,9 +3050,7 @@ class MinuteUsageChart(QWidget):
             self._hover_bar.setOpts(
                 brush=pg.mkBrush(hover_fill), pen=pg.mkPen(tokens.value, width=1.2)
             )
-        self.region.setBrush(pg.mkBrush(QColor(tokens.accent_soft)))
-        for line in self.region.lines:
-            line.setPen(pg.mkPen(tokens.accent, width=1.4))
+        refresh_compact_usage_range(self.region)
         self.hover_tooltip.refresh_colors(colors)
 
     def set_series_visible(self, token_type: str, visible: bool) -> None:
@@ -3034,11 +3281,14 @@ class MinuteUsageChart(QWidget):
             f"{cost_name}　{format_minute_money(self._cost_values[bucket_index], self._currency)}"
         )
 
-    def summary_text(self) -> str:
+    def summary_text(self, *, compact: bool = False) -> str:
         hit = sum(self._values["PROMPT_CACHE_HIT_TOKEN"])
         miss = sum(self._values["PROMPT_CACHE_MISS_TOKEN"])
         output = sum(self._values["RESPONSE_TOKEN"])
         total = hit + miss + output
+        rate = "--" if hit + miss == 0 else f"{hit / (hit + miss) * 100:.1f}%"
+        if compact:
+            return f"{compact_tokens(total)} · 命中 {rate}" if total else ""
         if not total:
             return "今日 0 · 缓存命中 -- · 峰值 --"
         peak_index = max(
@@ -3047,7 +3297,6 @@ class MinuteUsageChart(QWidget):
                 self._values[key][index] for key, _label in self.SERIES
             ),
         )
-        rate = "--" if hit + miss == 0 else f"{hit / (hit + miss) * 100:.1f}%"
         return (
             f"今日 {compact_tokens(total)} · 缓存命中 {rate} · "
             f"峰值 {self._bucket_time_text(peak_index)}"
@@ -3055,15 +3304,23 @@ class MinuteUsageChart(QWidget):
 
 
 class StatisticsCard(QFrame):
-    """Five equal columns matching the selected third-direction mockup."""
+    """从已有统计中选三项显示，保留原始指标下标供切换平台复用。"""
 
     LABELS = (
         "本月使用金额",
         "历史总金额",
         "本月 Token",
         "近 7 天使用金额",
-        "近 7 天 Token",
+        "7日 Token",
     )
+    SHORT_LABELS = {
+        "本月消耗积分": "本月消耗",
+        "今日消耗积分": "今日消耗",
+        "本月调用次数": "本月调用",
+        "累计 Token 数": "累计 Token",
+        "峰值 Token 数": "峰值 Token",
+        "最长任务时长": "最长任务",
+    }
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -3079,40 +3336,37 @@ class StatisticsCard(QFrame):
 
         columns = QHBoxLayout()
         columns.setContentsMargins(0, 0, 0, 0)
-        columns.setSpacing(0)
+        columns.setSpacing(8)
         self._values: list[QLabel] = []
         self._names: list[QLabel] = []
         self._columns: list[QWidget] = []
-        self._separators: list[QFrame] = []
-        for index, label in enumerate(self.LABELS):
+        for label in self.LABELS:
             column = QWidget()
             column_layout = QVBoxLayout(column)
             column_layout.setContentsMargins(0, 0, 0, 0)
-            column_layout.setSpacing(1)
-            name = bind_text(QLabel(), label)
+            column_layout.setSpacing(2)
+            name = bind_text(ElidedLabel(), label)
             name.setObjectName("statLabel")
+            name.setFixedHeight(18)
+            name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             name.setTextFormat(Qt.TextFormat.PlainText)
-            name.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
+            name.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             if label == "历史总金额":
                 # The provider has no lifetime total; this value is the local cache scope.
                 bind_text(name, "按本机已缓存账单累计，未同步的早期账单不计入", method='setToolTip')
             value = bind_text(QLabel(), "--")
             value.setObjectName("statValue")
+            value.setMinimumHeight(21)
+            value.setContentsMargins(0, 0, 0, 2)
+            value.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
             value.setTextFormat(Qt.TextFormat.PlainText)
-            value.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
+            value.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             column_layout.addWidget(name)
             column_layout.addWidget(value)
             columns.addWidget(column, 1)
             self._columns.append(column)
             self._names.append(name)
             self._values.append(value)
-            if index < len(self.LABELS) - 1:
-                separator = QFrame()
-                separator.setObjectName("divider")
-                separator.setFrameShape(QFrame.Shape.VLine)
-                separator.setFixedSize(1, 32)
-                columns.addWidget(separator, 0, Qt.AlignmentFlag.AlignVCenter)
-                self._separators.append(separator)
         layout.addLayout(columns, 1)
         self.set_visible_columns((1, 2, 4))
 
@@ -3120,10 +3374,6 @@ class StatisticsCard(QFrame):
         visible = {index for index in indexes if 0 <= index < len(self._columns)}
         for index, column in enumerate(self._columns):
             column.setVisible(index in visible)
-        ordered = sorted(visible)
-        visible_separators = set(ordered[:-1])
-        for index, separator in enumerate(self._separators):
-            separator.setVisible(index in visible_separators)
 
     def set_data(self, data: TokenData) -> None:
         bind_text(self.title, "使用统计")
@@ -3169,7 +3419,26 @@ class StatisticsCard(QFrame):
         )
         bind_text(self.title, f"{provider_name} 使用统计")
         bind_text(self, f"{provider_name} 使用统计", method="setAccessibleName")
-        items = [(metric.title, metric.value, metric.detail) for metric in data.quota_statistics]
+        metrics = data.quota_statistics
+        if data.statistics_source == "device" and data.daily_usage and len(metrics) >= 4 and metrics[2].raw_value is None:
+            # 仅有早期会话时仍给出可核对的历史信息，不把旧记录放进近 7 天。
+            last = data.daily_usage[-1]["date"]
+            metrics = [
+                metrics[3], QuotaMetric("活跃天数", str(len(data.daily_usage))),
+                QuotaMetric("最近活动", last[5:].replace("-", "/"), last),
+            ]
+        if not metrics and data.per_provider and data.per_provider[0].provider_id in {"gemini", "gemini_web", "antigravity"}:
+            # Google 只返回额度，不提供 Token 明细。三列直接汇总已知百分比，不能相加或当作调用次数。
+            limits = [(used, w.title) for w in data.quota_windows if (used := quota_used_percent(w.used_percent)) is not None]
+            default_names = ("额度项", "已用尽", "最低剩余")
+            if limits:
+                highest, title = max(limits)
+                metrics = [
+                    QuotaMetric(default_names[0], str(len(limits))),
+                    QuotaMetric(default_names[1], str(sum(used >= 100 for used, _ in limits))),
+                    QuotaMetric(default_names[2], f"{max(0.0, 100 - highest):.0f}%", title),
+                ]
+        items = [(metric.title, metric.value, metric.detail) for metric in metrics]
         source_tooltip = {
             "interface": f"来自 {provider_name} 账号统计",
             "cache": f"当前显示最近一次缓存的 {provider_name} 账号统计",
@@ -3178,13 +3447,19 @@ class StatisticsCard(QFrame):
             if index < len(items):
                 title, text, tooltip = items[index]
                 tooltip = source_tooltip or tooltip
-                bind_text(name, title)
-                bind_text(name, tooltip, method='setToolTip')
-                metric = data.quota_statistics[index]
-                bind_text(value, lambda metric=metric: format_quota_metric(metric))
+                short_label = self.SHORT_LABELS.get(title, title)
+                bind_text(name, short_label)
+                bind_text(name, "\n".join(filter(None, (title, tooltip))) if short_label != title else tooltip,
+                          method='setToolTip')
+                metric = metrics[index]
+                bind_text(value, lambda metric=metric: (
+                    tr(compact_tokens(metric.raw_value)) if metric.value_kind == "local_tokens"
+                    and metric.raw_value is not None and metric.raw_value >= 10_000 else format_quota_metric(metric)
+                ))
                 bind_text(value, tooltip or text, method='setToolTip')
             else:
-                bind_text(name, default_names[index] if index < len(default_names) else "--")
+                title = default_names[index] if index < len(default_names) else "--"
+                bind_text(name, self.SHORT_LABELS.get(title, title))
                 bind_text(name, "", method='setToolTip')
                 bind_text(value, "--")
                 bind_text(value, "", method='setToolTip')
@@ -3198,10 +3473,8 @@ class MainPanel(QFrame):
     pin_toggled = Signal(bool)
     provider_selected = Signal(str)
     connection_requested = Signal(str)
-    overview_requested = Signal()
-    compact_requested = Signal()
+    api_connection_requested = Signal()
     provider_configuration_changed = Signal(str, bool)
-    activity_height_changed = Signal(int)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -3212,10 +3485,11 @@ class MainPanel(QFrame):
         self._theme_mode = "dark"
         self._resolved_theme = current_theme().name
         self._glass_blur = False
+        self._glass_available: bool | None = None
         self._button_specs: list[tuple[QToolButton, str, QStyle.StandardPixmap, str]] = []
         self._minute_provider_id = ""
         self._quota_data: TokenData | None = None
-        self._quota_details_dialog: QuotaDetailsDialog | None = None
+        self._api_on_account = False
         self._minute_current_date = ""
         self._minute_current_rows: list[dict] = []
         self._minute_current_cost_rows: list[dict] = []
@@ -3256,8 +3530,7 @@ class MainPanel(QFrame):
         header_row_layout.setContentsMargins(0, 0, 0, 0)
         header_row_layout.setSpacing(6)
 
-        self._title_label = bind_text(QLabel(), "用量统计")
-        self._title_label.setObjectName("panelTitle")
+        bind_text(self.header, APP_DISPLAY_NAME, method="setAccessibleName")
         provider_id = str(config_manager.get("ACTIVE_PROVIDER", "deepseek"))
         # 保留选择模型和设置页复用的搜索面板，顶部仅通过胶囊入口访问。
         self.provider_quick_combo = ProviderQuickCombo(self.header)
@@ -3271,9 +3544,7 @@ class MainPanel(QFrame):
             max(0, self.provider_quick_combo.findData(provider_id))
         )
         self.provider_quick_combo.activated.connect(
-            lambda _index: self.provider_selected.emit(
-                str(self.provider_quick_combo.currentData() or "")
-            )
+            lambda _index: self.provider_selected.emit(str(self.provider_quick_combo.currentData() or ""))
         )
         self.provider_quick_combo.hide()
 
@@ -3295,6 +3566,10 @@ class MainPanel(QFrame):
         bind_text(self.settings_back_button, "返回面板", method='setAccessibleName')
         self.settings_back_button.hide()
         self.settings_back_button.clicked.connect(self._back_to_panel)
+        self.settings_page_title = QLabel(tr("设置"))
+        self.settings_page_title.setStyleSheet("font-size: 16px; font-weight: 600;")
+        self.settings_page_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.settings_page_title.hide()
 
         self.settings_save_status = bind_text(QLabel(), "自动保存")
         self.settings_save_status.setObjectName("settingsSaveStatus")
@@ -3305,7 +3580,7 @@ class MainPanel(QFrame):
             "pin", QStyle.StandardPixmap.SP_TitleBarShadeButton, "固定面板"
         )
         self.pin_button.setProperty("variant", "round")
-        self.pin_button.setFixedSize(28, 28)
+        self.pin_button.setFixedSize(30, 30)
         self.pin_button.setIconSize(QSize(16, 16))
         self.pin_button.setCheckable(True)
         self.pin_button.clicked.connect(self._on_pin_clicked)
@@ -3314,15 +3589,11 @@ class MainPanel(QFrame):
         self.close_button = self._round_tool_button(
             "chevron-up", QStyle.StandardPixmap.SP_TitleBarCloseButton, "收起"
         )
+        self.close_button.setFixedSize(30, 30)
         self.close_button.clicked.connect(self.close_requested)
 
-        header_row_layout.addWidget(self._title_label)
-        header_row_layout.addWidget(self.settings_back_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        header_row_layout.addStretch(1)
-        header_row_layout.addWidget(self.settings_save_status)
-        header_row_layout.addWidget(self.pin_button)
-        header_row_layout.addWidget(self.close_button)
-        header_layout.addWidget(self.header_row)
+        header_row_layout.addWidget(self.settings_back_button, 1, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header_row_layout.addWidget(self.settings_page_title)
 
         self.chip_row = QWidget()
         self.chip_row.setFixedHeight(CHIP_ROW_HEIGHT)
@@ -3337,11 +3608,25 @@ class MainPanel(QFrame):
         self.provider_scroll.setWidget(self.provider_shortcuts)
         self.provider_manage_button = ProviderManagerButton()
         self.provider_manage_button.clicked.connect(self.provider_quick_combo.showPopup)
+        # 把快捷键绑定到实际按钮，进入设置或统计页后不抢占输入框的按键。
+        self.provider_manage_button.setShortcut(QKeySequence("Ctrl+K"))
+        bind_text(self.provider_manage_button, lambda: tr("管理平台") + "  Ctrl+K", method="setToolTip")
         self.provider_quick_combo.popup_anchor = self.provider_manage_button
         chip_row_layout.addWidget(self.provider_scroll, 1)
         chip_row_layout.addWidget(self.provider_manage_button)
-        header_layout.addWidget(self.chip_row)
+        header_row_layout.addWidget(self.chip_row, 1)
+        self.settings_save_status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.settings_save_status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        header_row_layout.addWidget(self.settings_save_status)
+        header_row_layout.addWidget(self.pin_button)
+        header_row_layout.addWidget(self.close_button)
+        header_layout.addWidget(self.header_row)
         root.addWidget(self.header)
+        # 单行标题几乎全是控件；直接监听实际命中的按钮、滚动视口和面板顶部留白。
+        for surface in (self, self.provider_scroll.viewport(), self.provider_shortcuts,
+                        *self.provider_shortcuts.buttons.values(), self.provider_manage_button,
+                        self.pin_button, self.close_button, self.settings_back_button):
+            surface.installEventFilter(self.header)
 
         body = QWidget()
         body.setObjectName("panelRoot")
@@ -3349,33 +3634,78 @@ class MainPanel(QFrame):
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(SECTION_SPACING)
 
+        self.connection_card = PanelCard(margins=(24, 24, 24, 24), spacing=12)
+        self.connection_logo = QLabel()
+        self.connection_heading = QLabel()
+        self.connection_heading.setObjectName("metricValue")
+        self.connection_help = QLabel()
+        self.connection_help.setObjectName("metricDetail")
+        for label in (self.connection_logo, self.connection_heading, self.connection_help):
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setWordWrap(True)
+            self.connection_card.layout().addWidget(label)
+        self.connect_button = QPushButton()
+        self.connect_button.setObjectName("primaryButton")
+        self.connect_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.connect_button.clicked.connect(lambda: self.connection_requested.emit(self._display_provider_id))
+        self.connection_card.layout().addWidget(self.connect_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        switch = bind_text(QToolButton(), "切换 AI 平台")
+        switch.setObjectName("analyticsLink")
+        switch.setCursor(Qt.CursorShape.PointingHandCursor)
+        switch.clicked.connect(self.provider_quick_combo.showPopup)
+        self.connection_card.layout().addWidget(switch, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.connection_card.hide()
+        content.addWidget(self.connection_card, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.top_section = QWidget()
         self.top_section.setObjectName("topSection")
-        self.top_section.setFixedHeight(TOP_SECTION_HEIGHT)
+        # 两张卡按可见内容中较高的一张对齐。
+        self.top_section.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         top_layout = QHBoxLayout(self.top_section)
         top_layout.setContentsMargins(0, 0, 0, 0)
         top_layout.setSpacing(SECTION_SPACING)
 
-        self.main_card = PanelCard()
+        self.main_card = PanelCard(margins=(15, 12, 15, 12), spacing=6)
         self.today_card = MetricCard("今日使用金额", "usage")
         self.today_card.set_variant("hero")
+        self.today_card.title_label.setMinimumHeight(19)
+        self.today_card.layout().setSpacing(6)
+        self.quota_remaining_label = bind_text(QLabel(), "剩余")
+        self.quota_remaining_label.setObjectName("metricLabel")
+        self.quota_used_label = QLabel()
+        self.quota_used_label.setObjectName("metricLabel")
+        self.today_card.value_row.addWidget(self.quota_remaining_label, 0, Qt.AlignmentFlag.AlignBaseline)
+        self.today_card.value_row.addStretch(1)
+        self.today_card.value_row.addWidget(self.quota_used_label, 0, Qt.AlignmentFlag.AlignBaseline)
+        self.today_card.value_row.setAlignment(self.today_card.value, Qt.AlignmentFlag.AlignBaseline)
+        self.today_card.layout().removeWidget(self.today_card.detail)
+        self.today_card.value_row.addWidget(self.today_card.detail, 0, Qt.AlignmentFlag.AlignBaseline)
+        self.today_card.detail.setWordWrap(True)
+        self.quota_remaining_label.hide()
+        self.quota_used_label.hide()
         self.pricing_badge.setParent(self.today_card)
         self.today_card.title_row.addWidget(self.pricing_badge, 0, Qt.AlignmentFlag.AlignRight)
         # 主额度窗口的重置时间放在标题行右侧，省出一行给进度条和次要窗口。
         self.quota_reset_label = QLabel()
-        self.quota_reset_label.setObjectName("metricDetail")
+        self.quota_reset_label.setObjectName("metricLabel")
         self.quota_reset_label.setTextFormat(Qt.TextFormat.PlainText)
         self.quota_reset_label.hide()
         self.today_card.title_row.addWidget(self.quota_reset_label)
         self.quota_block = QWidget()
         quota_block_layout = QVBoxLayout(self.quota_block)
         quota_block_layout.setContentsMargins(0, 0, 0, 0)
-        quota_block_layout.setSpacing(6)
+        quota_block_layout.setSpacing(4)
         self.quota_bar = quota_progress_bar("quotaBar", 6)
         quota_block_layout.addWidget(self.quota_bar)
         self.quota_rows = [QuotaRow(), QuotaRow()]
         for row in self.quota_rows:
             quota_block_layout.addWidget(row)
+        self.quota_hint = ElidedLabel()
+        self.quota_hint.setObjectName("quotaHint")
+        self.quota_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.quota_hint.hide()
+        quota_block_layout.addWidget(self.quota_hint)
         self.quota_block.hide()
         main_card_divider = QFrame()
         main_card_divider.setObjectName("divider")
@@ -3384,30 +3714,19 @@ class MainPanel(QFrame):
         self.statistics = StatisticsCard()
         self.main_card.layout().addWidget(self.today_card)
         self.main_card.layout().addWidget(self.quota_block)
-        self.main_card.layout().addStretch(1)
         self.main_card.layout().addWidget(main_card_divider)
         self.main_card.layout().addWidget(self.statistics)
+        self.main_card.layout().addStretch(1)
 
-        self.account_card = PanelCard()
-        self.quota_details_button = bind_text(QToolButton(), "额度明细")
-        self.quota_details_button.setObjectName("quotaDetailsButton")
-        self.quota_details_button.setFixedHeight(24)
-        self.quota_details_button.setAutoRaise(True)
-        self.quota_details_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        bind_text(self.quota_details_button, "查看全部额度窗口和账户指标", method="setToolTip")
-        self.quota_details_button.clicked.connect(self._open_quota_details)
-        self.quota_details_button.hide()
-        self.account_header = QHBoxLayout()
-        self.account_header.setContentsMargins(0, 0, 0, 0)
-        self.account_header.setSpacing(0)
+        self.account_card = PanelCard(margins=(15, 13, 15, 13), spacing=5)
         self.account_title = bind_text(QLabel(), "账户")
         self.account_title.setObjectName("metricLabel")
+        self.account_title.setTextFormat(Qt.TextFormat.PlainText)
+        self.account_title.setFixedHeight(19)
         self.account_title.hide()
-        self.account_header.addWidget(self.account_title)
-        self.account_header.addStretch(1)
-        self.account_header.addWidget(self.quota_details_button)
         self.balance_card = MetricCard("账户余额", "balance")
         self.balance_card.set_variant("compact")
+        self.balance_card.value.setMinimumHeight(26)
         self.balance_card.detail.setWordWrap(True)
         self.openai_connection_button = bind_text(QPushButton(), "连接账户")
         self.openai_connection_button.setObjectName("openaiConnectionButton")
@@ -3415,31 +3734,73 @@ class MainPanel(QFrame):
         self.balance_card.layout().insertWidget(2, self.openai_connection_button)
         self.openai_connection_button.hide()
         self.month_card = MetricCard("本月累计", "month")
-        self.month_card.set_variant("compact")
+        self.month_card.set_variant("row")
         self.month_card.detail.setWordWrap(True)
-        self.account_card.layout().addLayout(self.account_header)
+        self.account_art = AccountArt()
+        self.reconnect_button = bind_text(QPushButton(), "重新连接")
+        self.reconnect_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reconnect_button.clicked.connect(lambda: self.connection_requested.emit(self._display_provider_id))
+        self.reconnect_button.hide()
+        self.account_metric = MetricCard("", "account")
+        self.account_metric.set_variant("row")
+        self.account_metric.hide()
+        self.account_card.layout().addWidget(self.account_title)
         self.account_card.layout().addWidget(self.balance_card)
+        self.account_card.layout().addWidget(self.account_art)
+        self.account_card.layout().addWidget(self.reconnect_button)
         self.account_card.layout().addWidget(self.month_card)
+        self.codex_api_row = QWidget()
+        api_layout = QHBoxLayout(self.codex_api_row)
+        api_layout.setContentsMargins(0, 0, 0, 0)
+        api_layout.setSpacing(2)
+        self.codex_api_title = bind_text(QLabel(), "API 余额")
+        self.codex_api_title.setObjectName("metricLabel")
+        self.codex_api_value = ElidedLabel()
+        self.codex_api_value.setObjectName("accountRowValue")
+        self.codex_api_value.setTextFormat(Qt.TextFormat.PlainText)
+        self.codex_api_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.codex_api_connect = QToolButton()
+        self.codex_api_connect.setObjectName("analyticsLink")
+        self.codex_api_connect.setStyleSheet("padding: 0 2px; min-height: 0;")
+        self.codex_api_connect.setFixedHeight(20)
+        self.codex_api_connect.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.codex_api_connect.clicked.connect(self.api_connection_requested)
+        api_layout.addWidget(self.codex_api_title)
+        api_layout.addWidget(self.codex_api_value, 1)
+        api_layout.addWidget(self.codex_api_connect)
+        self.codex_api_row.hide()
+        self.account_card.layout().addWidget(self.codex_api_row)
+        self.account_card.layout().addWidget(self.account_metric)
+        self._quota_details = None
+        self.all_quotas_button = bind_text(QToolButton(), "全部额度")
+        self.all_quotas_button.setObjectName("analyticsLink")
+        bind_text(self.all_quotas_button, "查看全部额度窗口和账户指标", method="setToolTip")
+        self.all_quotas_button.clicked.connect(self._show_all_quotas)
+        self.all_quotas_button.hide()
+        self.account_card.layout().addWidget(self.all_quotas_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.account_card.layout().addStretch(1)
 
-        top_layout.addWidget(self.main_card, 162)
-        top_layout.addWidget(self.account_card, 100)
+        self.main_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.account_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        top_layout.addWidget(self.main_card, 255)
+        top_layout.addWidget(self.account_card, 169)
         content.addWidget(self.top_section)
 
-        self.trend_card = PanelCard()
-        self.trend_card.setFixedHeight(TREND_SECTION_HEIGHT)
+        self.trend_card = PanelCard(margins=(15, 6, 15, 6))
+        # 图表自带的大尺寸提示会撑出滚动区，实际高度由面板的可用空间分配。
+        self.trend_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
         self.trend = TrendCard()
+        self.trend.day_requested.connect(self._open_local_analytics)
         self.trend_card.layout().addWidget(self.trend)
-        content.addWidget(self.trend_card)
+        content.addWidget(self.trend_card, 1)
 
-        self.activity_card = PanelCard(margins=(12, 12, 12, 10), spacing=6)
-        self.activity_card.setFixedHeight(ANNUAL_ACTIVITY_SECTION_HEIGHT)
+        self.activity_card = PanelCard(margins=(13, 12, 13, 11), spacing=5)
         activity_layout = self.activity_card.layout()
 
         activity_header = QHBoxLayout()
         self.activity_header_layout = activity_header
         activity_header.setContentsMargins(0, 0, 0, 0)
-        activity_header.setSpacing(5)
+        activity_header.setSpacing(8)
         activity_title = bind_text(QLabel(), "Token 活动")
         activity_title.setObjectName("cardTitle")
         self.activity_title = activity_title
@@ -3449,9 +3810,9 @@ class MainPanel(QFrame):
         )
         self.activity_mode_group = QButtonGroup(self)
         self.activity_mode_group.setExclusive(True)
-        self.annual_activity_button = self._activity_mode_button("年度活动", True)
-        self.minute_activity_button = self._activity_mode_button("今日分时", False)
-        self.speed_activity_button = self._activity_mode_button("Token 速度", False)
+        self.annual_activity_button = activity_mode_button("日历", True)
+        self.minute_activity_button = activity_mode_button("今日分时", False)
+        self.speed_activity_button = activity_mode_button("速度", False)
         self.speed_activity_button.hide()
         self.activity_mode_group.addButton(self.annual_activity_button)
         self.activity_mode_group.addButton(self.minute_activity_button)
@@ -3461,9 +3822,9 @@ class MainPanel(QFrame):
         self.speed_activity_button.clicked.connect(lambda: self._set_activity_view("speed"))
         self.activity_mode_segment = QFrame()
         self.activity_mode_segment.setObjectName("activityModeSegment")
-        self.activity_mode_segment.setFixedSize(148, 26)
+        self.activity_mode_segment.setFixedHeight(24)
         mode_layout = QHBoxLayout(self.activity_mode_segment)
-        mode_layout.setContentsMargins(1, 1, 1, 1)
+        mode_layout.setContentsMargins(2, 2, 2, 2)
         mode_layout.setSpacing(0)
         mode_layout.addWidget(self.annual_activity_button)
         mode_layout.addWidget(self.minute_activity_button)
@@ -3551,88 +3912,69 @@ class MainPanel(QFrame):
         self.minute_details_row.hide()
         self._minute_details_wrapped = False
 
-        self.activity_scroll = QScrollArea()
-        self.activity_scroll.setObjectName("activityScroll")
-        self.activity_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.activity_scroll.setWidgetResizable(True)
-        self.activity_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.activity_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.activity_scroll.horizontalScrollBar().rangeChanged.connect(
-            lambda _minimum, maximum: self.activity_scroll.horizontalScrollBar().setValue(maximum)
-        )
-        # Do not style the viewport locally: Qt cascades such rules into the
-        # heatmap tooltip. The application palette supplies the themed surface.
         self.activity = TokenActivityHeatmap()
-        self._fit_activity_heatmap()
-        self.activity_scroll.setWidget(self.activity)
-        # 年度页需要铺满与分时图共用的堆栈，避免固定高度后在底部露出一块背景。
-        self.activity_scroll.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
-        )
-        # 默认年度视图不需要两套分时 PlotWidget；首次切换时再创建，
-        # 避免仅查看额度或年度活动也常驻完整分时图表。
+        self.activity.visible_range_changed.connect(self._refresh_annual_activity_summary)
+        self.activity.day_requested.connect(lambda day: self._open_local_analytics(self._display_provider_id, day))
+        # 日历按卡片宽度显示最近的完整周；分时图表等到首次切换时才创建。
         self._minute_chart: MinuteUsageChart | None = None
         self._speed_chart = None
         self._credit_chart: MonthlyCreditChart | None = None
         self.activity_stack = QStackedWidget()
         self.activity_stack.setObjectName("activityStack")
-        self.activity_stack.addWidget(self.activity_scroll)
+        self.activity_stack.addWidget(self.activity)
 
         self.credits_header = QWidget()
         credits_header_layout = QHBoxLayout(self.credits_header)
         credits_header_layout.setContentsMargins(0, 0, 0, 0)
-        credits_header_layout.setSpacing(6)
+        credits_header_layout.setSpacing(8)
+        self.credits_header.setFixedHeight(24)
         self.credits_title = bind_text(QLabel(), "积分活动")
         self.credits_title.setObjectName("cardTitle")
         self.credits_title.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-        self.credits_details_button = QToolButton()
-        self.credits_details_button.setObjectName("quotaDetailsButton")
-        self.credits_details_button.setFixedHeight(24)
-        self.credits_details_button.setAutoRaise(True)
-        self.credits_details_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        bind_text(self.credits_details_button, "额度明细")
-        bind_text(
-            self.credits_details_button,
-            "查看全部额度窗口和账户指标",
-            method="setToolTip",
-        )
-        self.credits_details_button.clicked.connect(self._open_quota_details)
         credits_header_layout.addWidget(self.credits_title)
-        credits_header_layout.addStretch(1)
-        credits_header_layout.addWidget(self.credits_details_button)
-        self.credits_summary = bind_text(QLabel(), "")
+        self.workbuddy_connect_button = QToolButton()
+        self.workbuddy_connect_button.setObjectName("workbuddyConnectionButton")
+        self.workbuddy_connect_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.workbuddy_connect_button.clicked.connect(lambda: self.connection_requested.emit("workbuddy"))
+        self.workbuddy_connect_button.hide()
+        self.today_card.title_row.addWidget(self.workbuddy_connect_button)
+        self.credit_period_group = QButtonGroup(self)
+        self.credit_period_buttons = []
+        credit_segment = QFrame()
+        credit_segment.setObjectName("activityModeSegment")
+        credit_segment.setFixedHeight(24)
+        credit_segment.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        credit_segment_layout = QHBoxLayout(credit_segment)
+        credit_segment_layout.setContentsMargins(1, 1, 1, 1)
+        credit_segment_layout.setSpacing(0)
+        credits_header_layout.addWidget(credit_segment)
+        for label in ("本月", "近 7 天"):
+            button = activity_mode_button(label)
+            self.credit_period_group.addButton(button)
+            self.credit_period_buttons.append(button)
+            credit_segment_layout.addWidget(button)
+        self.credit_period_buttons[0].setChecked(True)
+        self.credit_period_group.buttonClicked.connect(self._refresh_credit_sections)
+        self.credits_summary = ElidedLabel()
         self.credits_summary.setObjectName("activitySummary")
+        self.credits_summary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        credits_header_layout.addWidget(self.credits_summary, 1)
 
         self.model_panel = ModelCreditPanel()
         self.model_panel.range_changed.connect(self._on_model_range_changed)
 
-        left_column = QWidget()
-        left_layout = QVBoxLayout(left_column)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(3)
-        left_layout.addWidget(self.activity_header_widget)
-        left_layout.addWidget(self.credits_header)
-        left_layout.addWidget(self.credits_summary)
-        left_layout.addWidget(self.minute_details_row)
-        left_layout.addWidget(self.activity_stack, 1)
-
-        self.credits_divider = QFrame()
-        self.credits_divider.setObjectName("divider")
-        self.credits_divider.setFrameShape(QFrame.Shape.VLine)
-        self.credits_divider.setFixedWidth(1)
-
-        self.activity_columns = QWidget()
-        columns_layout = QHBoxLayout(self.activity_columns)
-        columns_layout.setContentsMargins(0, 0, 0, 0)
-        columns_layout.setSpacing(14)
-        columns_layout.addWidget(left_column, 1)
-        columns_layout.addWidget(self.credits_divider)
-        columns_layout.addWidget(self.model_panel, 1)
-        activity_layout.addWidget(self.activity_columns, 1)
-        # 右栏只属于积分视图；隐藏时不占位，其他平台仍是原来的整宽活动区。
+        self.trend_card.layout().insertWidget(0, self.credits_header)
+        self.credit_empty = QLabel()
+        self.credit_empty.setObjectName("muted")
+        self.credit_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.trend_card.layout().addWidget(self.credit_empty)
+        activity_layout.addWidget(self.activity_header_widget)
+        activity_layout.addWidget(self.minute_details_row)
+        activity_layout.addWidget(self.activity_stack, 1)
+        activity_layout.addWidget(self.model_panel, 1)
         self.credits_header.hide()
         self.credits_summary.hide()
-        self.credits_divider.hide()
+        self.credit_empty.hide()
         self.model_panel.hide()
 
         self._model_range = "month"
@@ -3646,20 +3988,23 @@ class MainPanel(QFrame):
         self.body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.body_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.body_scroll.setWidget(body)
-        # 概览和设置共用面板主体，保留顶部拖动、固定和收起入口。
+        body.setAutoFillBackground(False)
+        self.body_scroll.viewport().setAutoFillBackground(False)
+        # 平台详情、设置和本机统计共用一个窗口，保留顶部拖动、固定和收起入口。
         self.content_stack = QStackedWidget()
         self.content_stack.addWidget(self.body_scroll)
-        self.provider_overview = None
+        self.content_stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self._settings_origin = None
         root.addWidget(self.content_stack, 1)
 
         footer_widget = QWidget()
         footer_widget.setObjectName("statusBar")
         footer_widget.setFixedHeight(STATUS_SECTION_HEIGHT)
         footer = QHBoxLayout(footer_widget)
-        footer.setContentsMargins(4, 0, 0, 0)
+        footer.setContentsMargins(4, 0, 2, 0)
         footer.setSpacing(6)
         self.status_dot = StatusDot()
-        self.status_text = bind_text(QLabel(), "等待连接")
+        self.status_text = bind_text(ElidedLabel(), "等待连接")
         self.status_text.setObjectName("statusText")
         self.updated_text = QLabel()
         self.updated_text.setObjectName("statusText")
@@ -3671,20 +4016,13 @@ class MainPanel(QFrame):
         self.view_menu = QMenu(self.view_button)
         self.view_button.setMenu(self.view_menu)
         self.detail_action = bind_text(QAction(self), "平台详情")
-        self.overview_action = bind_text(QAction(self), "平台总览")
         self.analytics_action = bind_text(QAction(self), "本机统计")
-        for action in (self.detail_action, self.overview_action, self.analytics_action):
+        for action in (self.detail_action, self.analytics_action):
             action.setCheckable(True)
             self.view_menu.addAction(action)
         self.detail_action.setChecked(True)
         self.detail_action.triggered.connect(self.show_overview)
-        self.overview_action.triggered.connect(self.overview_requested)
-        self.analytics_action.triggered.connect(self._open_local_analytics)
-        compact = bind_text(QAction(self), "双平台看板")
-        compact.triggered.connect(self.compact_requested)
-        self.view_menu.addSeparator()
-        self.view_menu.addAction(compact)
-
+        self.analytics_action.triggered.connect(lambda: self._open_local_analytics())
         self.refresh_button = self._round_tool_button(
             "refresh", QStyle.StandardPixmap.SP_BrowserReload, "刷新"
         )
@@ -3693,6 +4031,8 @@ class MainPanel(QFrame):
         )
         self.refresh_button.clicked.connect(self.refresh_requested)
         self.settings_button.clicked.connect(self.settings_requested)
+        self.refresh_button.setShortcut(QKeySequence(Qt.Key.Key_F5))
+        self.settings_button.setShortcut(QKeySequence("Ctrl+,"))
 
         footer.addWidget(self.status_dot)
         footer.addWidget(self.status_text)
@@ -3710,13 +4050,14 @@ class MainPanel(QFrame):
         self.openai_balance_text.hide()
         footer_widget.installEventFilter(self)
         self._local_analytics_dialog = None
+        self._provider_refreshing = False
         root.addWidget(footer_widget)
 
         configured_mode = str(config_manager.get("UI_THEME", "dark"))
         self.set_theme_mode(configured_mode, current_theme().name)
         try:
             theme_controller().changed.connect(self._on_theme_changed)
-            theme_controller().opacity_preview_changed.connect(self.update)
+            theme_controller().opacity_preview_changed.connect(self._refresh_panel_surface)
         except RuntimeError:
             # Preserve standalone construction compatibility for callers that do
             # not own application startup; the desktop app configures this first.
@@ -3724,8 +4065,9 @@ class MainPanel(QFrame):
         self._refresh_icons()
         self._set_activity_view("annual")
         self.refresh_language_layout()
-        if self._display_provider_id == "workbuddy":
-            # 首个数据到达前也按积分口径起版，避免面板先显示金额/Token 文案。
+        self.resize(PANEL_DEFAULT_WIDTH, PANEL_HEIGHT)
+        if self._display_provider_id in {"workbuddy", "antigravity", "gemini", "gemini_web"}:
+            # 首次加载就使用对应的积分或额度布局，避免面板先闪现金额文案。
             self.update_data(TokenData(), loading=True)
 
     def set_openai_balance(
@@ -3740,6 +4082,36 @@ class MainPanel(QFrame):
     def _render_openai_balance(self) -> None:
         label = self.openai_balance_text
         data = self._openai_balance_data
+        self.codex_api_row.setVisible(self._api_on_account)
+        self.account_card.layout().setSpacing(3 if self._api_on_account else 5)
+        inset = 10 if self._api_on_account else 13
+        self.account_card.layout().setContentsMargins(15, inset, 15, inset)
+        # Codex Credits 和 API 组织余额各有来源；切换组织或断开时先清空旧值。
+        amount = format_openai_balance(data.balance_cny) if data and data.last_success_at else "--"
+        stale = bool(data and data.last_success_at and openai_status_message(data))
+        if self._api_on_account:
+            expired = bool(data and ("AUTH_EXPIRED" in data.refresh_error_codes
+                                     or any(error.code == "AUTH_EXPIRED" for error in data.errors)))
+            connect = not self._openai_connected or expired
+            self.codex_api_connect.setVisible(connect)
+            bind_text(self.codex_api_connect, "复查" if expired else "设置")
+            bind_text(self.codex_api_connect, "重新查询 API 余额" if expired else "API 连接设置", method="setAccessibleName")
+            bind_text(self.codex_api_connect, "在面板内检查 API 组织连接，不会自动打开浏览器。", method="setToolTip")
+            self.codex_api_value.setVisible(not connect)
+            self.codex_api_value.setText("" if connect else amount)
+            bind_text(self.codex_api_title, "API · 未更新" if stale and not connect else "API 余额")
+            style = f"color: {current_theme().warning};" if stale else ""
+            if self.codex_api_value.styleSheet() != style:
+                self.codex_api_value.setStyleSheet(style)
+            info = openai_balance_details(data, connected=self._openai_connected, organization=self._openai_organization)
+            if self._openai_connected:
+                info += "\n" + tr("已连接组织的总可用余额，可能包含赠金和充值。")
+            self.codex_api_row.setToolTip("<qt>" + escape(info).replace("\n", "<br>") + "</qt>")
+            self.codex_api_value.setAccessibleDescription(info)
+        else:
+            self.codex_api_value.clear()
+            self.codex_api_value.setAccessibleDescription("")
+            self.codex_api_row.setToolTip("")
         if not self._openai_connected:
             bind_text(label, "")
             bind_text(label, "", method="setToolTip")
@@ -3747,8 +4119,6 @@ class MainPanel(QFrame):
             bind_text(label, "", method="setAccessibleDescription")
             label.hide()
             return
-        amount = format_openai_balance(data.balance_cny) if data and data.last_success_at else "--"
-        stale = bool(data and data.last_success_at and openai_status_message(data))
         bind_text(label, lambda: (
             f'<span style="color:{current_theme().muted}">{escape(tr("API 余额"))}</span> '
             f'<span style="color:{current_theme().value};font-weight:600">{amount}</span>'
@@ -3767,7 +4137,8 @@ class MainPanel(QFrame):
         if not hasattr(self, "openai_balance_text"):
             return
         label = self.openai_balance_text
-        if not self._openai_connected or self._display_provider_id != "codex":
+        if (self._api_on_account or not self._openai_connected or self._display_provider_id != "codex"
+                or self.content_stack.currentWidget() is not self.body_scroll):
             label.hide()
             return
         layout = self._status_bar.layout()
@@ -3806,110 +4177,115 @@ class MainPanel(QFrame):
 
     def refresh_language_layout(self) -> None:
         self._render_openai_balance()
+        self.provider_shortcuts.adjustSize()
         # 外语短标签的字宽不同；按实际文字安排固定按钮，避免最小面板宽度下互相覆盖。
         chinese = current_language() == "zh-cn"
-        for button in (self.annual_activity_button, self.minute_activity_button, self.speed_activity_button):
+        activity_buttons = (self.annual_activity_button, self.minute_activity_button, self.speed_activity_button)
+        for button, sample_width in zip(activity_buttons, (42, 64, 42)):
             button.ensurePolished()
-            width = max(42, button.fontMetrics().horizontalAdvance(button.text()) + 20)
+            width = max(sample_width, button.fontMetrics().horizontalAdvance(button.text()) + 16)
             button.setFixedWidth(width)
         self.activity_mode_segment.setFixedWidth(
-            sum(button.width() for button in (self.annual_activity_button, self.minute_activity_button,
-                                             self.speed_activity_button) if not button.isHidden()) + 4
+            sum(button.width() for button in activity_buttons if not button.isHidden()) + 4
         )
         for button, width in zip(self.minute_legend_buttons.values(), (64, 54, 44)):
             button.ensurePolished()
             button.setFixedWidth(
                 width if chinese else max(38, button.fontMetrics().horizontalAdvance(button.text()) + 20)
             )
+        self._refresh_annual_activity_summary()
         if hasattr(self, "model_panel"):
+            for button in self.credit_period_buttons:
+                button.ensurePolished()
+                button.setFixedWidth(max(42, button.fontMetrics().horizontalAdvance(button.text()) + 16))
             self.model_panel.refresh_language_widths()
             if self._model_states:
                 # 时段按钮和列表文字都随语言变化，重建一次右栏即可。
                 self._apply_model_view()
 
     def show_settings(self, settings: QWidget) -> None:
+        current = self.content_stack.currentWidget()
+        if current is not settings:
+            self._settings_origin = current
         self._settings_page = settings
         if self.content_stack.indexOf(settings) < 0:
             self.content_stack.addWidget(settings)
         self.content_stack.setCurrentWidget(settings)
-        self._title_label.hide()
         self.chip_row.hide()
         self.provider_quick_combo.hide()
         self.provider_shortcuts.hide()
         self.provider_manage_button.hide()
         self.pricing_badge.hide()
         self.settings_button.hide()
+        bind_text(self.settings_back_button, "返回")
+        bind_text(self.settings_back_button, "返回", method="setAccessibleName")
+        self.header_row.layout().setStretchFactor(self.settings_back_button, 0)
+        self.settings_page_title.show()
         self.settings_back_button.show()
         self.settings_save_status.show()
         self.view_button.hide()
+        self._status_bar.hide()
+
+    def return_from_settings(self) -> None:
+        origin = self._settings_origin
+        self._settings_origin = None
+        if origin is not None and origin is self._local_analytics_dialog:
+            self._show_data_page(origin)
+        else:
+            self.show_overview()
 
     def show_overview(self) -> None:
-        self.content_stack.setCurrentIndex(0)
-        self._title_label.show()
-        self.chip_row.show()
-        self.settings_back_button.hide()
+        self._show_data_page(self.body_scroll)
+
+    def _show_data_page(self, page: QWidget) -> None:
+        self.content_stack.setCurrentWidget(page)
+        is_detail = page is self.body_scroll
+        is_analytics = page is self._local_analytics_dialog
+        self.settings_page_title.hide()
+        self.header_row.layout().setStretchFactor(self.settings_back_button, 1)
+        bind_text(self.settings_back_button, "返回面板")
+        bind_text(self.settings_back_button, "返回面板", method="setAccessibleName")
+        self.settings_back_button.setVisible(is_analytics)
         self.settings_save_status.hide()
-        self.provider_manage_button.show()
-        self.provider_shortcuts.refresh()
+        self.provider_manage_button.setVisible(not is_analytics)
+        if not is_analytics:
+            self.provider_shortcuts.refresh()
         self._update_provider_shortcuts_visibility()
         self._ensure_current_provider_visible()
-        self.pricing_badge.setVisible(bool(self.pricing_badge.text()))
+        self.pricing_badge.setVisible(is_detail and bool(self.pricing_badge.text()))
         self.settings_button.show()
         self.view_button.show()
-        self._select_view_action(self.detail_action)
-
-    def _select_view_action(self, selected) -> None:
-        for action in (self.detail_action, self.overview_action, self.analytics_action):
-            action.setChecked(action is selected)
+        self._status_bar.show()
+        for widget in (self.status_dot, self.status_text, self.updated_text):
+            widget.setVisible(is_detail)
+        self._update_openai_balance_visibility()
+        self.detail_action.setChecked(is_detail)
+        self.analytics_action.setChecked(is_analytics)
+        self._sync_refresh_button()
 
     def _back_to_panel(self) -> None:
         current = self.content_stack.currentWidget()
         if current is self.__dict__.get("_settings_page"):
+            navigate_back = getattr(current, "navigate_back", None)
+            if navigate_back and navigate_back():
+                return
             current.reject()
         else:
             self.show_overview()
 
-    def _show_secondary_page(self, page, action) -> None:
-        self.show_overview()
-        self.content_stack.setCurrentWidget(page)
-        self._select_view_action(action)
-        # 总览/统计与设置复用同一个返回位置，内页不再显示主面板的平台管理入口。
-        self._title_label.hide()
-        self.chip_row.hide()
-        self.provider_manage_button.hide()
-        self.provider_shortcuts.hide()
-        self.pricing_badge.hide()
-        self.settings_back_button.show()
-
-    def show_provider_overview(self):
-        # 保留 show_overview 的旧语义（返回单平台面板）；总览按需创建以免拖慢启动。
-        if self.provider_overview is None:
-            from ui.provider_overview import ProviderOverview
-
-            self.provider_overview = ProviderOverview(self)
-            self.content_stack.addWidget(self.provider_overview)
-            self.provider_overview.back_requested.connect(self.show_overview)
-        self._show_secondary_page(self.provider_overview, self.overview_action)
-        return self.provider_overview
-
-    def _open_quota_details(self) -> None:
-        if self._quota_data is None:
-            return
-        if self._quota_details_dialog is None:
-            self._quota_details_dialog = QuotaDetailsDialog(self)
-        self._quota_details_dialog.set_data(self._quota_data)
-        available = self.screen().availableGeometry()
-        self._quota_details_dialog.resize(min(560, available.width() - 32), min(590, available.height() - 64))
-        self._quota_details_dialog.show()
-
-    def _open_local_analytics(self) -> None:
+    def _open_local_analytics(self, provider_id: str = "", day: date | None = None) -> None:
         if self._local_analytics_dialog is None:
             from ui.local_analytics import LocalAnalyticsDialog
 
             self._local_analytics_dialog = LocalAnalyticsDialog(self, embedded=True)
             self.content_stack.addWidget(self._local_analytics_dialog)
             self._local_analytics_dialog.finished.connect(self.show_overview)
-        self._show_secondary_page(self._local_analytics_dialog, self.analytics_action)
+            self._local_analytics_dialog.scan_busy_changed.connect(self._sync_refresh_button)
+        if day is not None:
+            self._local_analytics_dialog.show_day(provider_id, day)
+        else:
+            self._local_analytics_dialog.restore_filters()
+        self._show_data_page(self._local_analytics_dialog)
 
     def set_settings_save_status(self, message: str, tone: str) -> None:
         # 详细错误留在提示中，不能把共用标题栏撑宽并挤掉收起入口。
@@ -3934,7 +4310,7 @@ class MainPanel(QFrame):
     def _ensure_credit_chart(self) -> MonthlyCreditChart:
         if self._credit_chart is None:
             self._credit_chart = MonthlyCreditChart()
-            self.activity_stack.addWidget(self._credit_chart)
+            self.trend_card.layout().addWidget(self._credit_chart)
         return self._credit_chart
 
     @property
@@ -3952,48 +4328,23 @@ class MainPanel(QFrame):
         if hasattr(self, "provider_shortcuts"):
             self._update_provider_shortcuts_visibility()
             self._ensure_current_provider_visible()
-        if hasattr(self, "activity"):
-            self._fit_activity_heatmap()
         if hasattr(self, "activity_summary"):
             self._update_activity_header_visibility()
         self._update_openai_balance_visibility()
 
     def _ensure_current_provider_visible(self) -> None:
-        if not hasattr(self, "provider_scroll"):
-            return
-        button = self.provider_shortcuts.buttons.get(self.provider_shortcuts._current)
-        if button is not None:
-            self.provider_scroll.ensureWidgetVisible(button, 24, 0)
+        if hasattr(self, "content_stack") and self.content_stack.currentIndex() == 0:
+            self.provider_scroll.ensure_current_visible()
 
     def _update_provider_shortcuts_visibility(self) -> None:
-        # 峰谷提示已移入用量卡；窄窗口也保留平台胶囊，不再与提示争抢空间。
-        overview = hasattr(self, "content_stack") and self.content_stack.currentIndex() == 0
-        self.provider_shortcuts.setVisible(overview)
-        if hasattr(self, "chip_row"):
-            self.chip_row.setVisible(overview)
-
-    def _fit_activity_heatmap(self) -> None:
-        required_width = (
-            self.activity.LEFT
-            + self.activity.period.week_count
-            * (self.activity.CELL + self.activity.MIN_HORIZONTAL_GAP)
-            + 12
-        )
-        self.activity.setMinimumWidth(required_width)
-        self.activity.update()
+        if not hasattr(self, "content_stack"):
+            return
+        is_detail = self.content_stack.currentIndex() == 0
+        self.chip_row.setVisible(is_detail)
+        self.provider_shortcuts.setVisible(is_detail)
 
     def preferred_height(self) -> int:
-        return PANEL_HEIGHT if self._activity_view in {"minute", "speed"} else ANNUAL_PANEL_HEIGHT
-
-    def _activity_mode_button(self, text: str, checked: bool) -> QToolButton:
-        button = QToolButton()
-        button.setObjectName("activityModeButton")
-        bind_text(button, text)
-        button.setCheckable(True)
-        button.setChecked(checked)
-        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        button.setFixedSize(72, 22)
-        return button
+        return PANEL_HEIGHT
 
     def _on_minute_date_changed(self, value: QDate) -> None:
         selected_date = value.toString("yyyy-MM-dd")
@@ -4224,7 +4575,7 @@ class MainPanel(QFrame):
             currency=self._currency,
             model_rows=model_rows,
         )
-        bind_text(self.activity_summary, self.minute_chart.summary_text()
+        bind_text(self.activity_summary, self.minute_chart.summary_text(compact=True)
             if self._activity_view == "minute"
             else self._annual_activity_summary)
         self._render_usage_card()
@@ -4257,31 +4608,40 @@ class MainPanel(QFrame):
         self.activity_header_widget.setVisible(not credits_view)
         self.credits_header.setVisible(credits_view)
         self.credits_summary.setVisible(credits_view)
-        self.credits_divider.setVisible(credits_view)
-        self.model_panel.setVisible(credits_view)
-        self.credits_details_button.setVisible(credits_view and self._quota_data is not None)
+        self.activity_stack.setVisible(not credits_view)
+        # 两个次要额度行同时出现时收紧间距，保留趋势图和时间轴的可读高度。
+        dense = not self.quota_block.isHidden() and not self.quota_rows[-1].isHidden()
+        inset = 7 if dense else 12
+        self.main_card.layout().setContentsMargins(15, inset, 15, inset)
+        self.main_card.layout().setSpacing(3 if dense else 6)
+        # 积分模型列表在卡内滚动，首次排版和切换时段都保留完整的趋势区。
+        trend_height = 130 if not self.trend.view_segment.isHidden() else 108
+        self.trend_card.setMaximumHeight(trend_height)
         if credits_view:
-            bind_text(self.credits_summary, self._credit_activity_summary)
+            self.trend_card.setMinimumHeight(trend_height)
+        else:
+            self.trend_card.setMinimumHeight(86 if not self.quota_hint.isHidden() else TREND_SECTION_HEIGHT)
+            self.trend.show()
+            self.trend.title.show()
+            self.credit_empty.hide()
+            if self._credit_chart is not None:
+                self._credit_chart.hide()
+        self.model_panel.setVisible(credits_view)
         if not chart_view:
             self.minute_date_edit.popup.close()
-        activity_height = (
-            ACTIVITY_SECTION_HEIGHT if chart_view else ANNUAL_ACTIVITY_SECTION_HEIGHT
-        )
-        panel_height = self.preferred_height()
-        # 两种视图的内容高度不同；同步收紧面板可消除年度页底部占位，同时保留分时图空间。
-        self.activity_card.setFixedHeight(activity_height)
-        self.setFixedHeight(panel_height)
+        # 日历只需要标题、七行格子和边距。模型列表与分时图使用统一的活动区高度。
+        self.activity_card.setFixedHeight(CALENDAR_SECTION_HEIGHT if view == "annual" else ACTIVITY_SECTION_HEIGHT)
         if minute_view:
             chart = self._ensure_minute_chart()
             self.activity_stack.setCurrentWidget(chart)
             self._render_minute_date(loading=False)
         elif view == "credits":
-            self.activity_stack.setCurrentWidget(self._credit_chart)
+            self._refresh_credit_sections()
         elif view == "speed":
             self.activity_stack.setCurrentWidget(self.speed_chart)
             self._render_speed_date(loading=False)
         else:
-            self.activity_stack.setCurrentWidget(self.activity_scroll)
+            self.activity_stack.setCurrentWidget(self.activity)
         self.annual_activity_button.setChecked(not chart_view)
         self.minute_activity_button.setChecked(minute_view)
         self.speed_activity_button.setChecked(view == "speed")
@@ -4293,7 +4653,7 @@ class MainPanel(QFrame):
             if view == "credits":
                 bind_text(self.activity_summary, self._credit_activity_summary)
             elif minute_view:
-                bind_text(self.activity_summary, self._minute_chart.summary_text())
+                bind_text(self.activity_summary, self._minute_chart.summary_text(compact=True))
             else:
                 bind_text(self.activity_summary, self._annual_activity_summary)
         self._render_usage_card()
@@ -4306,16 +4666,36 @@ class MainPanel(QFrame):
             bind_text(self.activity_summary, speed_tip, method="setToolTip")
         elif minute_view:
             bind_text(self.minute_estimate_label, self._minute_estimate_tooltip, method="setToolTip")
-            bind_text(self.activity_summary, self._minute_estimate_tooltip, method='setToolTip')
+            bind_text(self.activity_summary, lambda: f"{tr(self._minute_estimate_tooltip)}\n{tr(self.minute_chart.summary_text())}",
+                      method="setToolTip")
         elif view == "credits":
             bind_text(self.activity_summary, self._credit_activity_tooltip, method='setToolTip')
             bind_text(self.credits_summary, self._credit_activity_tooltip, method='setToolTip')
         elif self._quota_data is not None:
             bind_text(self.activity_summary, self._annual_activity_tooltip, method='setToolTip')
-        self.activity_height_changed.emit(panel_height)
+
+    def _refresh_credit_sections(self) -> None:
+        if self._activity_view != "credits" or self._credit_chart is None or self._quota_data is None:
+            return
+        monthly = self.credit_period_buttons[0].isChecked()
+        # 日期跟随当前快照，跨月后尚未刷新时仍显示原来的周期。
+        first, last = self.trend._dates[0], self.trend._dates[-1]
+        period = credit_month_label(last) if monthly else f"{first:%m/%d}–{last:%m/%d}"
+        cached = self._quota_data.statistics_source == "cache" and (not monthly or not self._credit_chart._message)
+        bind_text(self.credits_summary, tr("缓存 · {period}", period=period) if cached else period)
+        self.trend.title.hide()
+        self._credit_chart.setVisible(monthly)
+        # 完整自然月的零、缺记录和缓存分别沿用原有提示，空序列不再撑开整幅坐标轴。
+        has_week = any(self.trend._values)
+        self.trend.setVisible(not monthly and has_week)
+        if not monthly and not has_week:
+            message = ("近 7 天暂无积分消耗" if self._quota_data.statistics_source == "interface"
+                       else self._credit_chart._message or "使用明细暂不可用")
+            bind_text(self.credit_empty, message)
+        self.credit_empty.setVisible(not monthly and not has_week)
 
     def _on_model_range_changed(self, key: str) -> None:
-        # 切换只更新右栏：左栏整月图不动，列表回到首行。
+        # 两个时段选择相互独立，切换模型时保留当前趋势。
         self._model_range = "today" if key == "today" else "month"
         self._apply_model_view(reset_scroll=True)
 
@@ -4328,6 +4708,7 @@ class MainPanel(QFrame):
             "not_configured": tr("尚未连接 WorkBuddy"),
             "loading": tr("正在读取模型积分"),
             "unavailable": tr("使用明细暂不可用"),
+            "no_breakdown": tr("平台未返回模型明细"),
             "stale": tr("统计待更新 · 缓存为 {month}", month=period),
             "empty": tr("本月暂无模型消耗" if self._model_range == "month" else "今日暂无模型消耗"),
         }.get(kind, "")
@@ -4482,37 +4863,32 @@ class MainPanel(QFrame):
         self._theme_mode = normalized_mode
         self._resolved_theme = normalized_resolved
 
-    def set_glass_blur(self, active: bool) -> None:
-        active = bool(active)
-        if self._glass_blur == active:
+    def set_glass_blur(self, active: bool, *, available: bool | None = None) -> None:
+        active = bool(active) and available is not False
+        if self._glass_blur == active and self._glass_available == available:
             return
         self._glass_blur = active
+        self._glass_available = available
+        self._refresh_panel_surface()
+
+    def _refresh_panel_surface(self) -> None:
+        sync_panel_material(self.window(), blur=self._glass_blur, available=self._glass_available)
         self.update()
 
     def paintEvent(self, event) -> None:
-        # 背景独立绘制，透明度预览只需 update，文字和控件保持不透明。
-        tokens = current_theme()
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        paint_glass_panel(
-            painter,
-            QRectF(self.rect()),
-            8,
-            panel_background(tokens.glass_tint, tokens, blur=self._glass_blur),
-            tokens,
+        paint_panel_surface(
+            painter, QRectF(self.rect()), blur=self._glass_blur,
+            basic_transparency=self.window().property("basicPanelTransparency"),
         )
-        # 顶部一层淡白光泽，到 38% 高度处消失，让玻璃有受光面而不是一块平涂。
-        sheen = QLinearGradient(0, 0, 0, self.height())
-        sheen.setColorAt(0, QColor(255, 255, 255, 26))
-        sheen.setColorAt(0.38, QColor(255, 255, 255, 0))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(sheen)
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
         painter.end()
         super().paintEvent(event)
 
     def _on_theme_changed(self, mode: str, resolved: str) -> None:
         self.set_theme_mode(mode, resolved)
+        self._refresh_panel_surface()
+        if not self.connection_card.isHidden():
+            self.connection_logo.setPixmap(provider_icon(self._display_provider_id, 42).pixmap(42, 42))
         self.status_dot.refresh_theme()
         if self._minute_chart is not None:
             self._minute_chart.refresh_theme()
@@ -4531,18 +4907,54 @@ class MainPanel(QFrame):
             set_panel_tool_icon(button, name, standard, role)
         self.set_pinned(self.pin_button.isChecked())
 
-    def _set_status(self, text: str, role: str, updated_text: str) -> None:
-        bind_text(self.status_text, text)
+    def _set_status(self, text: str, role: str, updated_text: str, updated_at: datetime | None = None) -> None:
+        summary = text
+        quota = self._quota_data
+        if role == "success":
+            summary = ("接口数据" if self._display_provider_id == "codex" and quota and quota.quota_source == "interface"
+                       else text.split(" · ", 1)[0])
+        # 刷新失败时缓存快照可能只有错误码；来源摘要不能盖住登录、限流等恢复提示。
+        show_sources = (
+            self._display_provider_id == "codex" and quota is not None
+            and not quota.errors and not quota.refresh_error_codes
+        )
+        if show_sources and role in {"success", "warning"} and quota.weekly_activity_source in {"mixed", "cache_mixed"}:
+            summary = "接口 + 今日本机估算" if quota.weekly_activity_source == "mixed" else "缓存 + 今日本机估算"
+        elif show_sources and role == "warning":
+            # 底栏保留一条简短的来源提示；各项数据的具体来源仍由原提示展示。
+            if quota.quota_source.startswith("cache"):
+                summary = "缓存数据"
+            elif quota.quota_source == "interface" and any(
+                source.startswith("cache") for source in (quota.weekly_activity_source, quota.activity_source, quota.statistics_source)
+            ):
+                summary = "接口 + 缓存"
+        bind_text(self.status_text, summary)
+        bind_text(self.status_text, text, method="setToolTip")
+        bind_text(self.status_text, text, method="setAccessibleDescription")
         self.status_dot.set_role(role)
-        bind_text(self.updated_text, updated_text)
-        show_status = role != "success"
-        self.status_dot.setVisible(show_status)
-        self.status_text.setVisible(show_status)
+        if role == "success" and updated_at:
+            clock = updated_at.astimezone().strftime("%H:%M")
+            bind_text(self.updated_text, f"· 更新于 {clock}")
+        else:
+            bind_text(self.updated_text, updated_text)
         bind_text(self.updated_text, text if role == "success" else "", method="setToolTip")
 
     def set_refreshing(self, refreshing: bool) -> None:
-        self.refresh_button.setEnabled(not refreshing)
-        bind_text(self.refresh_button, "刷新中" if refreshing else "刷新", method='setToolTip')
+        self._provider_refreshing = refreshing
+        self._sync_refresh_button()
+
+    def _sync_refresh_button(self) -> None:
+        # 本机扫描与平台请求可并行，共用按钮只反映当前页的任务。
+        dialog = self._local_analytics_dialog
+        if dialog is not None and self.content_stack.currentWidget() is dialog:
+            busy = dialog.busy
+            text = "正在扫描本机日志" if busy else "刷新统计"
+        else:
+            busy = self._provider_refreshing
+            text = "刷新中" if busy else "刷新"
+        self.refresh_button.setEnabled(not busy)
+        bind_text(self.refresh_button, text, method="setToolTip")
+        bind_text(self.refresh_button, text, method="setAccessibleName")
 
     def set_pricing_state(
         self, enabled: bool, is_peak: bool = False, label: str = "", tooltip: str = ""
@@ -4604,6 +5016,7 @@ class MainPanel(QFrame):
             # 重新打开 WorkBuddy 面板时回到“本月”；日常刷新保留用户选择。
             self._model_range = "month"
             self.model_panel.set_period("month")
+            self.credit_period_buttons[0].setChecked(True)
         self._apply_model_view()
 
         self.trend.set_rows(
@@ -4624,12 +5037,25 @@ class MainPanel(QFrame):
             today=today.day,
             year=today.year,
             month=today.month,
+            month_total=month_total if complete else None,
             message=self._credit_chart_message(data, daily, month_values, month_total, complete,
                                               loading),
         )
         self.statistics.set_quota_data(
             data, provider_name="WorkBuddy", default_names=WORKBUDDY_STAT_TITLES
         )
+        # 只取前五项账户统计，后续日期和模型不能用作账户读数。
+        stats = {item.title: item.value for item in data.quota_statistics[:len(WORKBUDDY_STAT_TITLES)]}
+        active = stats.get("本月活跃天数")
+        self.account_title.hide()
+        self.balance_card.set_title("本月活跃" if complete or active is None else "上次记录")
+        self.balance_card.set_values(f"{active} 天" if active is not None else "--")
+        self.month_card.set_title("使用模型数")
+        self.month_card.set_values(stats.get("使用模型数", "--"))
+        for card in (self.balance_card, self.month_card):
+            card.detail.hide()
+            bind_text(card.value, tooltip, method="setToolTip")
+            card.show()
         self._set_activity_view("credits")
 
     def _credit_model_states(
@@ -4646,9 +5072,13 @@ class MainPanel(QFrame):
         if loading and data.last_success_at is None:
             return {"month": {"kind": "loading"}, "today": {"kind": "loading"}}
         if complete:
+            # 有每日消耗却缺模型分组时，只能说明缺明细，不能报零消耗。
+            used_month = any(value > 0 and day.replace(day=1) == today.replace(day=1)
+                             for day, value in daily.items())
+            used_today = daily.get(today, 0) > 0
             return {
-                "month": {"kind": "ok" if month_rows else "empty", "rows": month_rows},
-                "today": {"kind": "ok" if today_rows else "empty", "rows": today_rows},
+                "month": {"kind": "ok" if month_rows else "no_breakdown" if used_month else "empty", "rows": month_rows},
+                "today": {"kind": "ok" if today_rows else "no_breakdown" if used_today else "empty", "rows": today_rows},
             }
         # 缓存要按快照周期归属：跨月不能把上月模型当作本月，跨日不能让今日沿用昨天。
         last_day = max(daily) if daily else None
@@ -4688,7 +5118,7 @@ class MainPanel(QFrame):
             return "正在读取积分明细"
         if month_values:
             # 完整的零消耗是真实结果；未知日期不会进入这份映射。
-            return "" if month_total > 0 else "本月暂无积分消耗"
+            return "" if month_total > 0 else ("本月暂无积分消耗" if complete else "使用明细暂不可用")
         if daily:
             cached = max(daily)
             return tr("统计待更新 · 缓存为 {month}", month=credit_month_label(cached))
@@ -4702,11 +5132,15 @@ class MainPanel(QFrame):
     @staticmethod
     def workbuddy_status(data: TokenData, loading: bool = False) -> str:
         codes = {error.code for error in data.errors} | set(data.refresh_error_codes)
+        if "AUTH_PENDING" in codes:
+            return "正在复核登录状态"
         if "NOT_CONFIGURED" in codes or data.status == "not_configured":
             return "尚未连接 WorkBuddy，请在账户连接中登录"
         if "AUTH_EXPIRED" in codes:
             return "WorkBuddy 登录已失效，请重新连接"
-        if codes & {"NETWORK_TIMEOUT", "NETWORK_ERROR"}:
+        if "PERMISSION_DENIED" in codes:
+            return "WorkBuddy 拒绝访问 · 显示最近缓存" if data.quota_source == "cache" else "WorkBuddy 拒绝访问，请在官网确认账户能否查看积分"
+        if data.quota_source != "interface" and codes & {"NETWORK_TIMEOUT", "NETWORK_ERROR"}:
             return (
                 "网络连接失败，显示最近缓存"
                 if data.quota_source == "cache"
@@ -4725,28 +5159,58 @@ class MainPanel(QFrame):
         return "积分读取失败，请稍后重试"
 
     def _set_annual_activity_data(self, data: TokenData) -> None:
+        self.activity.allow_local_details = self._display_provider_id in {"codex", "claude", "gemini", "antigravity"}
+        # 订阅活动的 cost_cny 是兼容历史结构的零占位，不能当成实际账单。
+        self.activity.currency = None if self._quota_data is not None else self._currency
         self.activity.set_activity(data.daily_usage)
-        source_days = [day for day in self.activity.days if day.has_source_data]
-        total = sum(day.token_count for day in source_days)
-        provider_id = (
-            data.per_provider[0].provider_id if data.per_provider else ""
-        )
-        formatted_total = (
-            format_codex_tokens(total)
-            if provider_id == "codex"
-            else compact_tokens(total)
-        )
-        if not source_days:
-            summary = "暂无 Token 活动"
-        else:
-            first = min(day.date for day in source_days)
-            summary = (
-                f"数据始于 {first.isoformat()} · 共 {formatted_total}"
-                if first > self.activity.period.start
-                else f"过去 12 个月共使用 {formatted_total}"
-            )
+        self._refresh_annual_activity_summary()
+
+    def _refresh_annual_activity_summary(self) -> None:
+        days = self.activity.visible_days
+        source_days = [day for day in days if day.has_source_data]
+        summary = "暂无 Token 活动"
+        if source_days:
+            first, last = days[0].date, days[-1].date
+            total = sum(day.token_count for day in source_days)
+            formatted = format_codex_tokens(total) if self._display_provider_id == "codex" else compact_tokens(total)
+            summary = f"{first:%m/%d}–{last:%m/%d} · {tr(formatted)}"
         self._annual_activity_summary = summary
-        bind_text(self.activity_summary, summary)
+        if self._activity_view == "annual":
+            bind_text(self.activity_summary, summary)
+            if hasattr(self, "body_scroll"):
+                self._update_activity_header_visibility()
+
+    def _show_connection_state(
+        self, data: TokenData, provider_id: str, missing: bool, expired: bool,
+    ) -> None:
+        # 已有快照时仍展示上次成功的读数，只在完全无数据时收起空图表。
+        provider = PROVIDERS.get(provider_id)
+        models = provider_id in {"antigravity", "gemini", "gemini_web"}
+        needs_login = bool(provider and (missing or expired or (models and data.errors and not data.quota_windows)))
+        empty = (
+            needs_login and not data.last_success_at and provider_id != "openai"
+            and data.activity_source != "device"
+        )
+        self.connection_card.setVisible(empty)
+        for section in (self.top_section, self.trend_card, self.activity_card):
+            section.setVisible(not empty)
+        inline = needs_login and not empty and provider_id != "workbuddy" and not (provider_id == "openai" and missing)
+        self.reconnect_button.setVisible(inline)
+        bind_text(self.reconnect_button, "", method="setToolTip")
+        self.account_art.setVisible(bool(provider) and provider_id != "openai" and not inline)
+        if inline:
+            bind_text(self.reconnect_button, "重新连接" if expired else "连接账户")
+        if not empty or not provider:
+            return
+        self.connection_logo.setPixmap(provider_icon(provider_id, 42).pixmap(42, 42))
+        bind_text(self.connection_heading, lambda: tr(
+            "{provider} 登录已失效" if expired else "连接 {provider}", provider=provider.name,
+        ))
+        bind_text(self.connection_help, "重新连接后即可继续刷新用量。" if expired else
+                  "在账户连接中完成配置并测试连接，即可查看用量。")
+        if models:
+            bind_text(self.connection_help, provider.support_description if missing or not data.errors else data.errors[0].message)
+        bind_text(self.connect_button, "重新连接" if expired else "连接账户")
 
     def update_data(
         self,
@@ -4755,8 +5219,6 @@ class MainPanel(QFrame):
         refreshing: bool = False,
     ) -> None:
         self._currency = str(data.currency or "CNY").upper()
-        money = lambda value: "--" if loading else format_money(value, self._currency)
-        tokens = lambda value: "--" if loading or value is None else compact_tokens(int(value))
         provider_id = ""
         if data.per_provider:
             provider_id = data.per_provider[0].provider_id
@@ -4765,18 +5227,27 @@ class MainPanel(QFrame):
             if provider_index >= 0:
                 self.provider_quick_combo.setCurrentIndex(provider_index)
             del provider_blocker
-        elif str(config_manager.get("ACTIVE_PROVIDER", "")).strip().lower() == "workbuddy":
-            # 尚未连接时 data 里还没有 per_provider，仍要按积分口径显示空态标题和统计。
-            provider_id = "workbuddy"
+        else:
+            # 首次未配置时可能还没有平台快照，连接按钮仍要指向当前选择。
+            active = str(config_manager.get("ACTIVE_PROVIDER", "")).strip().lower()
+            if active in {"workbuddy", "gemini", "gemini_web", "antigravity"} or data.status == "not_configured":
+                provider_id = active
         provider_cls = PROVIDERS.get(provider_id)
         openai_view = provider_id == "openai"
         if self._display_provider_id == "openai" and not openai_view:
             bind_text(self.balance_card.value, "", method="setToolTip")
             bind_text(self.balance_card.value, "", method="setAccessibleDescription")
         self._display_provider_id = provider_id
-        not_configured = data.status == "not_configured" or "NOT_CONFIGURED" in (
-            set(data.refresh_error_codes) | {error.code for error in data.errors}
+        self._api_on_account = (
+            provider_id == "codex" and is_codex_pro(data.account_plan)
+            and "openai" not in config_manager.get("DISABLED_PROVIDER_IDS", [])
         )
+        error_codes = set(data.refresh_error_codes) | {error.code for error in data.errors}
+        not_configured = data.status == "not_configured" or "NOT_CONFIGURED" in error_codes
+        needs_login = provider_id == "workbuddy" and (not_configured or "AUTH_EXPIRED" in error_codes)
+        self.workbuddy_connect_button.setVisible(needs_login)
+        if needs_login:
+            bind_text(self.workbuddy_connect_button, "连接账户" if not_configured else "重新连接")
         self.openai_connection_button.setVisible(openai_view and not_configured)
         self._update_openai_balance_visibility()
         self._speed_rows = data.token_speed_usage
@@ -4787,8 +5258,11 @@ class MainPanel(QFrame):
         if self._activity_view == "speed" and not self._speed_enabled:
             self._activity_view = "annual"
         if self._activity_view == "credits" and provider_id != "workbuddy":
-            # 积分活动视图只属于 WorkBuddy；切回其他平台恢复各自的年度/分时视图。
+            # 余额平台不会重写两个读数的来源提示，离开积分页时清除旧账户信息。
             self._activity_view = "annual"
+            self._model_states.clear()
+            for card in (self.balance_card, self.month_card):
+                bind_text(card.value, "", method="setToolTip")
         self.provider_shortcuts.set_current(provider_id)
         self._ensure_current_provider_visible()
         quota_mode = bool(
@@ -4797,19 +5271,45 @@ class MainPanel(QFrame):
             or (provider_cls and provider_cls.supports_subscription_quota)
         )
         self._quota_data = data if quota_mode else None
-        self.quota_details_button.setVisible(quota_mode)
-        self.account_title.setVisible(quota_mode)
-        if self._quota_details_dialog is not None and self._quota_details_dialog.isVisible():
-            # 外部设置变更可能在明细窗口打开时换平台或账号，关闭旧明细防止误认来源。
-            if (
-                not quota_mode or self._quota_details_dialog.provider_id != provider_id
-                or self._quota_details_dialog.account_key != data.account_key
+        # 保留标准订阅面板的三项摘要。完整模型列表复用账户详情，仅使用本轮已获取的数据。
+        show_limits = provider_id in {"antigravity", "gemini", "gemini_web"} and bool(
+            data.quota_windows or data.quota_metrics or data.quota_statistics
+        )
+        self.all_quotas_button.setVisible(show_limits)
+        if show_limits:
+            bind_text(self.all_quotas_button, "全部额度" if data.quota_windows or data.quota_metrics else "用量详情")
+        if self._quota_details is not None and self._quota_details.isVisible():
+            # 刷新可更新同一账户的详情，切换账户或平台时不保留上一份读数。
+            if show_limits and (provider_id, data.account_key) == (
+                self._quota_details.provider_id, self._quota_details.account_key
             ):
-                self._quota_details_dialog.reject()
+                self._quota_details.set_data(data)
             else:
-                self._quota_details_dialog.set_data(data)
+                self._quota_details.reject()
+        self.quota_bar.setVisible(provider_id != "workbuddy")
+        if not quota_mode or provider_id == "workbuddy":
+            set_quota_tone(self.quota_bar, self.today_card.value, "normal")
+        cached = data.is_stale and data.last_success_at is not None
+        self.account_title.setVisible(quota_mode or (cached and not openai_view))
+        provider_name = provider_cls.name if provider_cls else ""
+        art_name = " · ".join(part for part in (provider_name, data.account_plan if quota_mode else "") if part)
+        self.account_art.setText(art_name.upper())
+        self.account_art.setToolTip(art_name)
+        self._show_connection_state(data, provider_id, not_configured, "AUTH_EXPIRED" in error_codes)
+        bind_text(self.account_title, "上次记录" if cached else "账户")
+        if provider_id == "antigravity" and data.account_label == "Antigravity Desktop" and not cached:
+            bind_text(self.account_title, "Antigravity 桌面版")
+        if cached and not quota_mode:
+            self.account_art.hide()
+        self.quota_hint.hide()
+        self.account_metric.hide()
+        self.balance_card.title_label.show()
+        self.balance_card.value.setWordWrap(False)
+        self.balance_card.value.setMinimumHeight(26)
+        bind_text(self.today_card.title_label, "", method="setToolTip")
+        self.quota_remaining_label.hide()
+        self.quota_used_label.hide()
         self.trend.show()
-        self.activity_card.show()
         quota_minutes = bool(
             quota_mode and provider_cls and provider_cls.supports_exact_minute_usage
             and data.minute_usage_status != "unavailable"
@@ -4833,173 +5333,311 @@ class MainPanel(QFrame):
             )
         bind_text(self.minute_estimate_label, self._minute_estimate_tooltip, method='setToolTip')
 
-        if quota_mode:
-            cards = (self.today_card, self.balance_card, self.month_card)
-            provider_name = data.per_provider[0].provider_name if data.per_provider else "Codex"
-            metrics = list(data.quota_metrics)
-            summaries: list[tuple[str, str, str, str]] = []
-            visible_windows = [
-                window
-                for window in data.quota_windows
-                if not (provider_id == "codex" and is_codex_spark_quota(window.title))
-            ]
-            if provider_id in {"codex", "claude"}:
-                # 5 小时窗口决定短期内能否继续使用，应固定放在主卡片；接口调整窗口顺序时也不能降到小卡片。
-                visible_windows.sort(key=lambda window: window.window_minutes != 300)
-            window_views = []
-            for window in visible_windows[:3]:
-                used = quota_used_percent(window.used_percent)
-                reset_text = (
-                    format_codex_reset_time(window.resets_at)
-                    if provider_id == "codex"
-                    else format_reset_countdown(window.resets_at)
-                )
-                detail_parts = [
-                    "--" if used is None or loading else f"已用 {used:.0f}%",
-                    reset_text,
-                ]
-                if window.detail:
-                    detail_parts.append(window.detail)
-                remaining = None if loading or used is None else max(0.0, 100 - used)
-                window_views.append((window.title, remaining, reset_text, " · ".join(detail_parts)))
-            # 主额度窗口占主卡；其余最多两个窗口在主卡里显示为细进度行，账户卡只放账户信息。
-            for title, remaining, _reset_text, detail in window_views[:1]:
-                summaries.append(
-                    (title, "--" if remaining is None else f"剩余 {remaining:.0f}%", detail, detail)
-                )
-            if provider_id == "workbuddy":
-                # 官网不保证 CreditGroups 顺序；按已有指标标题固定主卡与两张积分来源卡。
-                metrics = []
-                by_title = {metric.title: metric for metric in data.quota_metrics}
-                addon = by_title.get("购买积分")
-                # 卡片区只有一主两副三个位置：四张并列时每张仅约 46px，而标签需要 72px，
-                # 因此自购积分作为剩余积分下的说明行，既在卡片区可见又不会挤坏布局。
-                addon_note = ""
-                if addon is not None and not loading and credit_is_positive(addon.value):
-                    addon_note = tr("含购买积分 {value}", value=addon.value)
-                for title in ("剩余积分", "套餐基础积分", "平台奖励积分"):
-                    metric = by_title.get(title)
-                    if metric is None:
-                        summaries.append((title, "--", "", "WorkBuddy 未返回该积分分组"))
-                        continue
-                    detail = compact_credit_total(metric.detail)
-                    tooltip = metric.detail
-                    if title == "剩余积分" and addon_note:
-                        detail = addon_note
-                        tooltip = f"{addon_note} · {metric.detail}" if metric.detail else addon_note
-                    summaries.append(
-                        (
-                            title,
-                            "--" if loading else metric.value,
-                            detail,
-                            tooltip,
-                        )
-                    )
-            for metric in metrics:
-                if len(summaries) >= len(cards):
-                    break
-                summaries.append(
-                    (metric.title, "--" if loading else metric.value, metric.detail, metric.detail)
-                )
-            if len(summaries) < len(cards) and data.account_plan:
-                # 账户卡只有两格：套餐落在最后一格时把到期日并入说明，套餐、到期和 Credits 都能看到。
-                plan_detail = (
-                    tr("{value} 到期", value=format_plan_active_until(data.account_plan_active_until))
-                    if data.account_plan_active_until and not loading
-                    and len(summaries) == len(cards) - 1
-                    else ""
-                )
-                summaries.append(
-                    ("订阅套餐", "--" if loading else data.account_plan, plan_detail, plan_detail)
-                )
-            if len(summaries) < len(cards) and (
-                data.account_plan or data.account_plan_active_until
-            ):
-                expiry_date = format_plan_active_until(data.account_plan_active_until)
-                summaries.append(
-                    (
-                        "套餐到期",
-                        "--" if loading else expiry_date,
-                        "",
-                        "",
-                    )
-                )
-            filled = len(summaries)
-            while len(summaries) < len(cards):
-                summaries.append((provider_name, "--", "正在读取额度" if loading else "", ""))
-            for card, (title, value, detail, tooltip) in zip(cards, summaries):
-                card.set_title(title)
-                card.set_values(value, detail, "")
-                bind_text(card.value, tooltip, method='setToolTip')
-                card.detail.setVisible(bool(detail))
-            # 有数据时不用“平台名 --”占位：账户信息不足两项就收起空格子；完全没有数据时仍保留占位。
-            self.balance_card.setVisible(filled == 0 or filled >= 2)
-            self.month_card.setVisible(filled == 0 or filled >= 3)
-            primary = window_views[0] if window_views else None
-            self.quota_reset_label.setVisible(primary is not None)
-            self.quota_block.setVisible(primary is not None)
-            if primary is not None:
-                # 已用比例和窗口说明留在数值的悬停提示里，主卡只突出剩余比例。
-                self.today_card.detail.hide()
-                bind_text(self.quota_reset_label, primary[2])
-                set_quota_progress(self.quota_bar, primary[1])
-            for index, row in enumerate(self.quota_rows):
-                if index + 1 < len(window_views):
-                    title, remaining, _reset_text, detail = window_views[index + 1]
-                    row.set_window(title, remaining, detail)
+        if provider_id == "workbuddy":
+            metrics = {metric.title: metric for metric in data.quota_metrics}
+            primary = metrics.get("剩余积分")
+            addon = metrics.get("购买积分")
+            note = f"含购买积分 {addon.value}" if addon and not loading and credit_is_positive(addon.value) else ""
+            self.today_card.set_title("剩余积分")
+            self.today_card.set_values(primary.value if primary and not loading else "--", note)
+            bind_text(self.today_card.value, note, method="setToolTip")
+            self.today_card.detail.setVisible(bool(note))
+            self.quota_reset_label.hide()
+            for row, title in zip(self.quota_rows, ("套餐基础积分", "平台奖励积分")):
+                group = metrics.get(title)
+                if group and not loading:
+                    row.set_credits(group)
                 else:
                     row.hide()
-            if provider_id == "workbuddy":
-                # 积分来源没有 Token/金额序列，不能沿用 Token 趋势和官方 Token 热力图。
-                self._render_workbuddy_credits(data, loading)
-                self._set_status(
-                    self.workbuddy_status(data, loading or refreshing),
-                    self.status_role(data, loading),
-                    self.codex_update_time(data),
-                )
-                self._update_openai_balance_visibility()
-                return
-            # 近 7 天拥有独立序列：只在这里合并本机当天估算，不能传给官方热力图。
-            self.trend.set_rows(
-                data.weekly_usage or data.daily_usage,
-                currency=self._currency,
-                token_mode=True,
-                provider_id=provider_id,
-            )
-            weekly_tooltip = {
-                "interface": f"来自 {provider_name} 账号统计",
-                "mixed": "历史数据来自 Codex 账号统计；当天 Token 为本机会话日志估算",
-                "cache": "当前显示最近一次缓存的近 7 天数据",
-                "cache_mixed": "历史数据来自缓存；当天 Token 为本机会话日志估算",
-                "local": "接口统计暂不可用；仅当天 Token 来自本机会话日志估算",
-            }.get(data.weekly_activity_source, "")
-            bind_text(self.trend.title, weekly_tooltip, method='setToolTip')
-            bind_text(self.trend.title, weekly_tooltip, method='setAccessibleDescription')
-            bind_text(self.trend.plot, "", method='setToolTip')
-            if not quota_minutes:
-                self._activity_view = "annual"
-            activity_tooltip = {
-                "interface": f"来自 {provider_name} 账号统计，不含本机估算",
-                "cache": "当前显示最近一次缓存的官方 Token 活动",
-            }.get(data.activity_source, "暂无可用的官方 Token 活动")
-            self._annual_activity_tooltip = activity_tooltip
-            bind_text(self.activity_summary, activity_tooltip, method='setToolTip')
-            self.activity_card.setFixedHeight(ANNUAL_ACTIVITY_SECTION_HEIGHT)
-            self._set_annual_activity_data(data)
-            if provider_cls and provider_cls.support_description and not data.daily_usage:
-                self._annual_activity_summary = "平台未提供 Token 明细"
-            self.statistics.set_quota_data(data)
-            if quota_minutes:
-                self._update_minute_data(data, loading)
-            self._set_activity_view(self._activity_view)
-            # 已有缓存时后台刷新不应让状态栏长期停在“正在更新”；只有
-            # 首次加载无可展示数据时才使用加载态。
-            status = self.codex_source_summary(data, loading)
-            if not status:
-                status, _color = self.status_summary(data, loading or refreshing)
-            self._set_status(status, self.status_role(data, loading), self.codex_update_time(data))
+            # 两组积分共用主卡的窄列，按较长的读数对齐进度条。
+            visible_rows = [row for row in self.quota_rows if not row.isHidden()]
+            if visible_rows:
+                title_width = max(row.title_label.width() for row in visible_rows)
+                value_width = max(row.value.width() for row in visible_rows)
+                for row in visible_rows:
+                    row.title_label.setFixedWidth(title_width)
+                    row.value.setFixedWidth(value_width)
+            self.quota_block.setVisible(bool(visible_rows))
+            self._render_workbuddy_credits(data, loading)
+            role = self.status_role(data, loading)
+            if not loading and data.status == "partial" and data.quota_source == "interface":
+                # 本轮已取得余额，只有明细失败，底栏应标记部分更新。
+                role = "warning"
+            self._set_status(self.workbuddy_status(data, loading or refreshing), role,
+                             self.codex_update_time(data), data.last_success_at)
             self._update_openai_balance_visibility()
             return
+
+        if quota_mode:
+            self._render_subscription(data, provider_id, quota_minutes, loading, refreshing)
+            return
+
+        self._render_billing(data, provider_id, not_configured, loading, refreshing)
+
+    def _show_quota_forecast(self, data: TokenData, windows: Sequence[QuotaWindow]) -> None:
+        if data.last_success_at is None:
+            return
+        codex = self._display_provider_id == "codex"
+        candidates = []
+        for window in windows:
+            if not window.resets_at or not quota_forecast_available(data, window):
+                continue
+            if codex:
+                # 两个窗口同时限制使用量，展示余量较小的一项，不随空闲时间扣减 Token。
+                tokens = data.quota_token_forecasts.get(window.id)
+                if type(tokens) is int and tokens > 0:
+                    candidates.append((tokens, window.title))
+            else:
+                remaining = forecast_seconds_left(data, window)
+                if remaining and remaining < window.resets_at.timestamp() - datetime.now().timestamp():
+                    candidates.append((remaining, window.title))
+        if not candidates:
+            return
+        value, title = min(candidates)
+        label = self.quota_hint
+
+        def summary():
+            if codex:
+                amount = format_codex_tokens(value) if value >= 10_000 else str(value)
+                return tr("{window} · 约剩 {tokens} Token", window=title, tokens=amount)
+            return tr("{window} · 预计约 {minutes} 分钟后用尽", window=title, minutes=max(1, round(value / 60)))
+
+        bind_text(label, summary)
+        bind_text(label, summary, method="setAccessibleName")
+        tooltip = ("按近期本机 Token 用量和同期额度变化估算。模型、缓存命中率和多账号使用都会影响结果。"
+                   if codex else "按近期用量估计，可能在重置前耗尽")
+        bind_text(label, tooltip, method="setToolTip")
+        label.show()
+
+    def _show_all_quotas(self) -> None:
+        if self._quota_data is None:
+            return
+        if self._quota_details is None:
+            from ui.quota_details import QuotaDetailsDialog
+
+            self._quota_details = QuotaDetailsDialog(self)
+        self._quota_details.set_data(self._quota_data)
+        self._quota_details.show()
+
+    def _render_subscription(
+        self, data: TokenData, provider_id: str, quota_minutes: bool, loading: bool, refreshing: bool,
+    ) -> None:
+        provider_cls = PROVIDERS.get(provider_id)
+        cards = (self.today_card, self.balance_card, self.month_card)
+        provider_name = data.per_provider[0].provider_name if data.per_provider else (
+            provider_cls.name if provider_cls else "Codex"
+        )
+        models = provider_id in {"gemini", "gemini_web", "antigravity"}
+        metrics = list(data.quota_metrics)
+        summaries: list[tuple[str, str, str, str]] = []
+        visible_windows = [
+            window
+            for window in data.quota_windows
+            if not (provider_id == "codex" and is_codex_spark_quota(window.title))
+        ]
+        if visible_windows and provider_id in {"codex", "claude"}:
+            # 固定常驻窗口使用的两项通用读数；专属模型不能把账号周额度挤出主面板。
+            primary_window, weekly = compact_quota_windows(provider_id, visible_windows)
+            visible_windows.sort(key=lambda window: 0 if window is primary_window else 1 if window is weekly else 2)
+        window_views = []
+        for window in visible_windows[:3]:
+            used = quota_used_percent(window.used_percent)
+            reset_text = (
+                format_codex_reset_time(window.resets_at)
+                if provider_id == "codex"
+                else format_reset_countdown(window.resets_at)
+            )
+            detail_parts = [
+                "--" if used is None or loading else f"已用 {used:.0f}%",
+                reset_text,
+            ]
+            if window.detail:
+                detail_parts.append(window.detail)
+            remaining = None if loading or used is None else max(0.0, 100 - used)
+            window_views.append((window.title, remaining, reset_text, " · ".join(detail_parts)))
+        # 主额度窗口占主卡；其余最多两个窗口在主卡里显示为细进度行，账户卡只放账户信息。
+        for title, remaining, _reset_text, detail in window_views[:1]:
+            summaries.append(
+                (title, "--" if remaining is None else f"{remaining:.0f}%", detail, detail)
+            )
+        plan_first = bool(window_views and data.account_plan and provider_id != "workbuddy")
+        if plan_first:
+            # 套餐是账户主值；到期日和 Credits 可以同时存在，各用一行。
+            summaries.append(("订阅套餐", "--" if loading else data.account_plan,
+                              data.account_label if models else f"{provider_name} 订阅",
+                              data.account_plan if models else ""))
+            if data.account_plan_active_until:
+                expiry = "--" if loading else format_plan_active_until(data.account_plan_active_until)
+                summaries.append(("套餐到期", expiry, "", ""))
+            self.balance_card.title_label.hide()
+            # 长套餐名允许换行，数值和金额仍保持单行。
+            self.balance_card.value.setWordWrap(True)
+            if models:
+                # 例如 Code Assist Enterprise 在窄账户卡中需要两行，避免第二行被下方卡面盖住。
+                self.balance_card.value.setMinimumHeight(self.balance_card.value.fontMetrics().lineSpacing() * 2)
+        for metric in metrics:
+            if models and metric.title == "快照时间":
+                # 采集时刻和快照来源已列在全部额度，避免挤掉主面板的活动日历。
+                continue
+            if metric.value_kind == "remaining_amount":
+                if not summaries:
+                    summaries.append((metric.title, "--" if loading else metric.value, "", ""))
+                continue
+            if len(summaries) >= len(cards):
+                if plan_first:
+                    self.account_metric.set_title(metric.title)
+                    self.account_metric.set_values("--" if loading else metric.value)
+                    bind_text(self.account_metric.value, metric.detail, method="setToolTip")
+                    self.account_metric.show()
+                break
+            summaries.append(
+                (metric.title, "--" if loading else metric.value, metric.detail, metric.detail)
+            )
+        if not plan_first and len(summaries) < len(cards) and data.account_plan:
+            # 账户卡只有两格：套餐落在最后一格时把到期日并入说明，套餐、到期和 Credits 都能看到。
+            plan_detail = (
+                tr("{value} 到期", value=format_plan_active_until(data.account_plan_active_until))
+                if data.account_plan_active_until and not loading
+                and len(summaries) == len(cards) - 1
+                else ""
+            )
+            summaries.append(
+                ("订阅套餐", "--" if loading else data.account_plan, plan_detail, plan_detail)
+            )
+        if not plan_first and len(summaries) < len(cards) and (
+            data.account_plan or data.account_plan_active_until
+        ):
+            expiry_date = format_plan_active_until(data.account_plan_active_until)
+            summaries.append(
+                (
+                    "套餐到期",
+                    "--" if loading else expiry_date,
+                    "",
+                    "",
+                )
+            )
+        filled = len(summaries)
+        while len(summaries) < len(cards):
+            summaries.append((provider_name, "--", "正在读取额度" if loading else "", ""))
+        for card, (title, value, detail, tooltip) in zip(cards, summaries):
+            card.set_title(title)
+            card.set_values(value, detail, "")
+            bind_text(card.value, tooltip, method='setToolTip')
+            card.detail.setVisible(bool(detail))
+        # 有数据时不用“平台名 --”占位：账户信息不足两项就收起空格子；完全没有数据时仍保留占位。
+        self.balance_card.setVisible(filled == 0 or filled >= 2)
+        self.month_card.setVisible(filled == 0 or filled >= 3)
+        if self._api_on_account and not self.account_metric.isHidden():
+            # 三项明细同时存在时收起卡面已标注的订阅名称，给余额和 Credits 各留一行。
+            self.balance_card.detail.hide()
+        stale = bool(data.is_stale or data.quota_source.startswith("cache") or data.refresh_error_codes
+                     or data.errors or data.status in {"partial", "error"})
+        primary = window_views[0] if window_views else None
+        self.quota_reset_label.setVisible(primary is not None)
+        self.quota_block.setVisible(primary is not None)
+        if primary is not None:
+            self.today_card.detail.hide()
+            primary_window = visible_windows[0]
+            if provider_id == "gemini" or primary_window.id.startswith("cli:"):
+                # 主卡保留完整模型名的提示，短标题留出右侧倒计时的位置。
+                model = primary_window.title.removeprefix("Gemini CLI · ").removeprefix("gemini-")
+                self.today_card.set_title(model.split("-preview")[0] or primary_window.title)
+                bind_text(self.today_card.title_label, primary_window.title, method="setToolTip")
+            reset = format_reset_countdown(primary_window.resets_at) if primary_window.window_minutes == 300 else primary[2]
+            bind_text(self.quota_reset_label, reset)
+            bind_text(self.quota_reset_label, primary[2], method="setToolTip")
+            self.quota_remaining_label.setVisible(primary[1] is not None)
+            self.quota_used_label.setVisible(primary[1] is not None)
+            if primary[1] is not None:
+                # 剩余量已截到零，已用量仍须保留服务商返回的超额比例。
+                bind_text(self.quota_used_label, f"已用 {float(primary_window.used_percent):.0f}%")
+            set_quota_progress(
+                self.quota_bar, primary[1], value=self.today_card.value,
+                stale=stale, resets_at=primary_window.resets_at,
+            )
+        else:
+            set_quota_tone(self.quota_bar, self.today_card.value, "normal")
+        for index, row in enumerate(self.quota_rows):
+            if index + 1 < len(window_views):
+                title, remaining, _reset_text, detail = window_views[index + 1]
+                resets_at = visible_windows[index + 1].resets_at
+                row.set_window(
+                    title, remaining, detail, format_quota_reset_day(resets_at, codex=provider_id == "codex"),
+                    stale=stale, resets_at=resets_at,
+                )
+            else:
+                row.hide()
+        if primary and not loading:
+            self._show_quota_forecast(data, visible_windows if models else visible_windows[:3])
+
+        if not primary and metrics and metrics[0].value_kind == "remaining_amount":
+            self.quota_remaining_label.show()
+        if data.activity_source == "device" and not primary and not metrics:
+            # 未登录时仍可查看本机历史，不能用 Token 数估算账号剩余额度。
+            self.today_card.set_title("订阅额度")
+            self.balance_card.hide()
+            self.month_card.hide()
+            bind_text(self.reconnect_button, provider_cls.support_description, method="setToolTip")
+
+        # 近 7 天拥有独立序列：只在这里合并本机当天估算，不能传给官方热力图。
+        self.trend.set_rows(
+            data.weekly_usage if data.activity_source == "device" else data.weekly_usage or data.daily_usage,
+            currency=self._currency,
+            token_mode=True,
+            provider_id=provider_id,
+            model_rows=data.daily_model_usage,
+            model_usage_enabled=models and bool(data.daily_model_usage),
+        )
+        weekly_tooltip = {
+            "device": "本机日志 · 账户归属未知",
+            "interface": f"来自 {provider_name} 账号统计",
+            "mixed": "历史数据来自 Codex 账号统计；当天 Token 为本机会话日志估算",
+            "cache": "当前显示最近一次缓存的近 7 天数据",
+            "cache_mixed": "历史数据来自缓存；当天 Token 为本机会话日志估算",
+            "local": "接口统计暂不可用；仅当天 Token 来自本机会话日志估算",
+        }.get(data.weekly_activity_source, "")
+        bind_text(self.trend.title, weekly_tooltip, method='setToolTip')
+        bind_text(self.trend.title, weekly_tooltip, method='setAccessibleDescription')
+        bind_text(self.trend.plot, "", method='setToolTip')
+        if not quota_minutes:
+            self._activity_view = "annual"
+        activity_tooltip = {
+            "device": "本机日志 · 账户归属未知",
+            "interface": f"来自 {provider_name} 账号统计，不含本机估算",
+            "cache": "当前显示最近一次缓存的官方 Token 活动",
+        }.get(data.activity_source, "暂无可用的官方 Token 活动")
+        self._annual_activity_tooltip = activity_tooltip
+        bind_text(self.activity_summary, activity_tooltip, method='setToolTip')
+        self._set_annual_activity_data(data)
+        if provider_cls and provider_cls.support_description and not data.daily_usage:
+            self._annual_activity_summary = "平台未提供 Token 明细"
+        self.statistics.set_quota_data(data, provider_name=provider_name)
+        if quota_minutes:
+            self._update_minute_data(data, loading)
+        self._set_activity_view(self._activity_view)
+        # 已有缓存时后台刷新不应让状态栏长期停在“正在更新”；只有
+        # 首次加载无可展示数据时才使用加载态。
+        status = self.codex_source_summary(data, loading)
+        if data.activity_source == "device" and not loading:
+            status = "额度未连接 · 本机日志" if not data.quota_source else "本机日志 · 账户归属未知"
+            if data.errors and data.quota_source:
+                status = ""
+        if not status:
+            status, _color = self.status_summary(data, loading or refreshing)
+        self._set_status(status, self.status_role(data, loading), self.codex_update_time(data), data.last_success_at)
+        self._update_openai_balance_visibility()
+
+    def _render_billing(
+        self, data: TokenData, provider_id: str, not_configured: bool, loading: bool, refreshing: bool,
+    ) -> None:
+        provider_cls = PROVIDERS.get(provider_id)
+        openai_view = provider_id == "openai"
+
+        def money(value):
+            return "--" if loading else format_money(value, self._currency)
+
+        def tokens(value):
+            return "--" if loading or value is None else compact_tokens(int(value))
 
         # API billing providers retain the original amount, trend and Token activity view.
         self.quota_reset_label.hide()
@@ -5009,7 +5647,6 @@ class MainPanel(QFrame):
         for card in (self.today_card, self.balance_card, self.month_card):
             card.detail.hide()
         bind_text(self.activity_summary, self._minute_estimate_tooltip, method='setToolTip')
-        self._set_activity_view(self._activity_view)
 
         self._usage_card_loading = loading
         self._today_cost_cny = None if openai_view else data.today_cost_cny
@@ -5089,10 +5726,12 @@ class MainPanel(QFrame):
         status, _color = self.status_summary(data, loading or refreshing)
         if openai_view:
             status = openai_status_message(data) or "连接正常，平台未提供按日明细"
+        self._set_activity_view(self._activity_view)
         self._set_status(
             status,
             self.status_role(data, loading or refreshing),
             self.relative_update_time(data),
+            data.last_success_at,
         )
         self._update_openai_balance_visibility()
 
@@ -5100,12 +5739,12 @@ class MainPanel(QFrame):
     def status_role(data: TokenData, loading: bool = False) -> str:
         if loading:
             return "accent"
-        codes = {error.code for error in data.errors}
+        codes = set(data.refresh_error_codes) | {error.code for error in data.errors}
         if "NOT_CONFIGURED" in codes or data.status == "not_configured":
             return "warning"
         if codes & {"AUTH_EXPIRED", "NETWORK_TIMEOUT", "NETWORK_ERROR", "SERVER_ERROR"}:
             return "danger"
-        if data.status == "partial":
+        if data.status == "partial" or codes & {"RATE_LIMITED", "PERMISSION_DENIED", "STALE_DATA", "AUTH_PENDING"}:
             return "warning"
         if data.status == "error":
             return "danger"
@@ -5134,7 +5773,7 @@ class MainPanel(QFrame):
 
     @staticmethod
     def codex_source_summary(data: TokenData, loading: bool = False) -> str:
-        if data.errors or data.status in {"not_configured", "partial", "error"}:
+        if data.errors or data.refresh_error_codes or data.status in {"not_configured", "partial", "error"}:
             return ""
         entries = (
             ("额度", data.quota_source),
@@ -5146,6 +5785,7 @@ class MainPanel(QFrame):
         for label, source in entries:
             labels_by_source.setdefault(source or "unavailable", []).append(label)
         source_names = {
+            "device": "本机日志",
             "interface": "接口数据",
             "local_snapshot": "本机快照",
             "cache": "缓存数据",
@@ -5168,13 +5808,15 @@ class MainPanel(QFrame):
         theme = current_theme()
         if loading:
             return "正在更新", theme.accent
-        codes = {error.code for error in data.errors}
+        codes = set(data.refresh_error_codes) | {error.code for error in data.errors}
         if "OFFICIAL_BALANCE_FALLBACK" in codes:
             return "API Key 余额不可用，已使用网页余额", theme.warning
-        if "NOT_CONFIGURED" in codes:
-            return "尚未配置 Token/Cookie，请前往设置", theme.warning
+        if "AUTH_PENDING" in codes:
+            return "正在复核登录状态", theme.warning
+        if "NOT_CONFIGURED" in codes or data.status == "not_configured":
+            return "尚未配置凭据，请前往设置", theme.warning
         if "AUTH_EXPIRED" in codes:
-            return "认证信息已失效，请重新配置", theme.danger
+            return "认证信息已失效，请重新连接", theme.danger
         if "STALE_DATA" in codes:
             return "数据已过期，请更新来源", theme.warning
         if "RATE_LIMITED" in codes:
@@ -5185,8 +5827,6 @@ class MainPanel(QFrame):
             return "网络连接失败", theme.danger
         if "SERVER_ERROR" in codes:
             return "API 服务异常", theme.danger
-        if data.status == "not_configured":
-            return "尚未配置凭据，请前往设置", theme.warning
         if data.status == "ok" and data.quota_windows:
             return "订阅额度已更新", theme.success
         if data.status == "ok" and data.today_tokens is None:

@@ -49,6 +49,9 @@ def isolate_native_credentials(monkeypatch, tmp_path):
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    # 自动发现平台时不能运行开发机上已登录的 agy。
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
+    monkeypatch.setattr("api.providers.antigravity.get_exec_path", lambda: [])
 
 
 @pytest.fixture(autouse=True)

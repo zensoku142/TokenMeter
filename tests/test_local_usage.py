@@ -2,7 +2,7 @@ import csv
 import json
 import sqlite3
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -265,7 +265,9 @@ def test_zcode_reads_normalized_usage_without_message_content(tmp_path):
         """)
     scanner = LocalUsageScanner()
     rows = scanner.scan({"zcode": tmp_path})
-    assert rows == [LocalUsage("zcode", "s1", "private-project", "2026-09-07", "GLM-5", 120, 30, 80, 10, 150)]
+    stamp = datetime.fromtimestamp(1788750000, timezone.utc).astimezone()
+    assert rows == [LocalUsage("zcode", "s1", "private-project", stamp.date().isoformat(), "GLM-5",
+                               120, 30, 80, 10, 150, timestamp=stamp.isoformat())]
     assert "message" not in repr(scanner.files)
 
 
@@ -575,6 +577,72 @@ def test_chart_and_table_share_filters_and_switch_without_scanning(monkeypatch):
     dialog.scan.assert_not_called()
 
 
+def test_usage_filters_share_token_totals_trend_and_log_rows():
+    from PySide6.QtWidgets import QApplication
+
+    from ui.local_analytics import LocalAnalyticsDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = LocalAnalyticsDialog()
+    day = date.today().isoformat()
+    rows = [
+        LocalUsage("codex", "a", "demo", day, "model-a", 100, 250, 75, 0, 350, f"{day}T10:20:30", 5000),
+        LocalUsage("codex", "b", "demo", day, "model-b", 200, 50, 0, 0, 250, f"{day}T11:00:00"),
+        LocalUsage("claude", "c", "demo", day, "model-b", 100, 25, 30, 0, 125, f"{day}T11:12:03"),
+    ]
+    try:
+        dialog._finished(rows, 0, False)
+        dialog.period.setCurrentIndex(dialog.period.findData(1))
+        dialog.provider.setCurrentIndex(dialog.provider.findData("codex"))
+        dialog.model.setCurrentIndex(dialog.model.findData("model-a"))
+
+        assert dialog.filtered_rows() == rows[:1]
+        assert dialog.total_label.toolTip() == "350 Token"
+        assert dialog.cache_rate_label.text() == "75.0%"
+        assert dialog._trend_points[10] == ("10:00", [350, 100, 250, 75, 0])
+        dialog.table_button.click()
+        assert dialog.table.rowCount() == 1
+        assert dialog.table.item(0, 2).toolTip() == "350 Token"
+        dialog.records_button.click()
+        assert dialog.records_table.rowCount() == 1
+        assert dialog.records_table.item(0, 0).text() == "10:20:30"
+        assert dialog.records_table.item(0, 4).text() == "≈50 tok/s"
+
+        dialog.provider.setCurrentIndex(dialog.provider.findData("claude"))
+        assert dialog.model.currentData() == ""
+        assert dialog.filtered_rows() == rows[-1:]
+        assert dialog.records_table.item(0, 4).text() == "—"
+    finally:
+        dialog.close()
+
+
+def test_usage_log_paginates_and_keeps_rows_from_old_caches():
+    from PySide6.QtWidgets import QApplication
+
+    from ui.local_analytics import LocalAnalyticsDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = LocalAnalyticsDialog()
+    day = date.today().isoformat()
+    old = LocalUsage("codex", "old", "demo", day, "legacy", 1, 0, 0, 0, 1)
+    rows = [old] + [
+        LocalUsage("codex", "s", "demo", day, "m", 10, 0, 0, 0, 10, f"{day}T09:00:{second:02d}")
+        for second in range(54)
+    ]
+    try:
+        dialog._finished(rows, 0, False)
+        assert dialog._trend_points == [(day, [541, 541, 0, 0, 0])]
+        dialog.records_button.click()
+        assert dialog.records_table.rowCount() == 50
+        assert dialog.record_position.text() == "1 / 2"
+        dialog.record_next.click()
+        assert dialog.records_table.rowCount() == 5
+        assert dialog.records_table.item(4, 2).text() == "legacy"
+        assert not dialog.record_next.isEnabled()
+    finally:
+        dialog.close()
+
+
 def test_daily_models_hide_empty_days_and_keep_other_models_total():
     from data.local_usage import daily_model_series
 
@@ -633,14 +701,14 @@ def test_interactive_legend_solo_reset_and_zoom_preservation():
     assert ("codex", "b") in dialog._visible_daily_series
     dialog._solo_model(("codex", "a"))
     assert list(dialog._visible_daily_series) == [("codex", "a")]
-    dialog.reset_button.click()
+    dialog.reset_action.trigger()
     assert len(dialog._visible_daily_series) == 2
     dialog.chart.setXRange(-0.1, 0.1, padding=0)
     dialog._mark_chart_zoomed()
     bounds = dialog.chart.viewRange()[0]
     dialog.render()
     assert dialog.chart.viewRange()[0] == bounds
-    dialog.reset_button.click()
+    dialog.reset_action.trigger()
     assert dialog.chart.viewRange()[0] != bounds
 
 
@@ -720,6 +788,7 @@ def test_chart_hover_has_exact_counts_and_plain_text_labels(monkeypatch):
 
     app = QApplication.instance() or QApplication([])
     dialog = LocalAnalyticsDialog()
+    dialog.chart_mode.setCurrentIndex(dialog.chart_mode.findData("rank"))
     dialog.period.setCurrentIndex(3)
     dialog._finished([LocalUsage("codex", "s", "p", date.today().isoformat(), "<img src=x>", 12345, 0, 0, 0, 12345)], 0, False)
     dialog.show()

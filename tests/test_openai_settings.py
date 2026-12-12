@@ -87,6 +87,37 @@ def complete(worker, acquired=PACKET):
     worker.finished.emit()
 
 
+def test_pro_shortcut_checks_existing_authorization_without_opening_login(settings):
+    window = settings.window
+    window.show()
+    window.open_provider("openai", start_cookie_acquisition=True)
+    APP.processEvents()
+    assert window._cookie_acquire_worker is None
+    _CookieAcquireWorker.start.assert_not_called()
+    qt_settings.ConnectionWorker.start.assert_called_once()
+    assert window._worker._config["ACTIVE_PROVIDER"] == "openai"
+    assert window._values()["ACTIVE_PROVIDER"] == settings.values["ACTIVE_PROVIDER"]
+    assert window._values()["BACKGROUND_PROVIDER_IDS"] == settings.values["BACKGROUND_PROVIDER_IDS"]
+    settings.save.assert_not_called()
+
+
+def test_pro_shortcut_first_use_requires_explicit_browser_button(settings):
+    window = settings.window
+    settings.values.update(OPENAI_AUTH="", OPENAI_ORGANIZATION="")
+    window._render_credentials("openai")
+    window.show()
+    window.open_provider("openai", start_cookie_acquisition=True)
+    APP.processEvents()
+    assert window._cookie_acquire_worker is None
+    assert not window.test_button.isEnabled()
+    assert "尚未授权" in window._cookie_acquire_status.text()
+    qt_settings.ConnectionWorker.start.assert_not_called()
+    _CookieAcquireWorker.start.assert_not_called()
+    window._cookie_acquire_button.click()
+    _CookieAcquireWorker.start.assert_called_once()
+    assert window._cookie_acquire_provider_id == "openai"
+
+
 def visible_text(window):
     parts = []
     for widget in window.findChildren(QWidget):
@@ -172,17 +203,34 @@ def test_openai_has_browser_entry_without_credential_editors_or_echo(settings):
     assert window._provider_widgets == {}
     assert window.credentials_card.findChildren(QLineEdit) == []
     assert window.credentials_card.findChildren(QPlainTextEdit) == []
-    assert window._cookie_acquire_button.text() == "重新连接"
+    assert window._cookie_acquire_button.text() == "浏览器授权…"
     assert window._credential_acquire_automatic is False
     assert window._cookie_finish_button.isHidden()
     text = visible_text(window)
     for value in OLD_PAIR.values():
         assert value not in text
-    assert "选好组织" in text
+    assert "自动复用" in text
     settings.values.update(OPENAI_AUTH="", OPENAI_ORGANIZATION="")
     window._render_credentials("openai")
-    assert window._cookie_acquire_button.text() == "连接账户"
+    assert window._cookie_acquire_button.text() == "浏览器授权…"
     assert window._provider_widgets == {}
+
+
+@pytest.mark.parametrize("provider_id", ["openai", "deepseek", "mimo", "nayuto", "workbuddy"])
+def test_saved_connections_do_not_launch_browser_on_view_or_test(settings, provider_id):
+    settings.values.update(MIMO_COOKIE="synthetic", NAYUTO_AUTH="synthetic",
+                           WORKBUDDY_COOKIE="synthetic", WORKBUDDY_USER_AGENT="test")
+    window = settings.window
+    window.show()
+    window.open_provider(provider_id)
+    APP.processEvents()
+    assert window._cookie_acquire_button.text() == "浏览器授权…"
+    assert "自动复用" in window._cookie_acquire_status.text()
+    window.test_button.click()
+    APP.processEvents()
+    qt_settings.ConnectionWorker.start.assert_called_once()
+    _CookieAcquireWorker.start.assert_not_called()
+    settings.save.assert_not_called()
 
 
 def test_selecting_openai_and_general_autosave_preserve_current_and_background_sources(settings):
@@ -201,6 +249,7 @@ def test_selecting_openai_and_general_autosave_preserve_current_and_background_s
 
 def test_completion_saves_only_the_pair_once_after_validation_and_notifies_refresh(settings):
     window = settings.window
+    window._request_api_balance = Mock()
     worker = start_acquisition(window)
     assert worker._collect_requested.is_set()
     assert not worker._cancelled.is_set()
@@ -210,7 +259,8 @@ def test_completion_saves_only_the_pair_once_after_validation_and_notifies_refre
     complete(worker)
     settings.save.assert_called_once_with({f"OPENAI_{key}": value for key, value in NEW_PAIR.items()})
     settings.refreshed.assert_called_once_with()
-    assert window._cookie_acquire_button.text() == "重新连接"
+    window._request_api_balance.assert_called_once_with()
+    assert window._cookie_acquire_button.text() == "浏览器授权…"
     assert window._cookie_acquire_button.isEnabled()
     assert window._provider_widgets == {}
     assert "openai" not in window._provider_drafts

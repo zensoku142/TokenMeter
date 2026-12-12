@@ -419,6 +419,19 @@ def test_codex_cc_path_never_reads_default_cli_or_shared_logs(cc_accounts, monke
         provider.close()
 
 
+@pytest.mark.parametrize("status, expected", [("refresh_pending", "SERVER_ERROR"), ("expired", "AUTH_EXPIRED")])
+def test_cc_switch_pending_renewal_does_not_request_sign_in(cc_accounts, monkeypatch, status, expected):
+    monkeypatch.setattr(cc_switch, "fetch_codex_quota", lambda account_id: {
+        "success": False, "credentialStatus": status,
+    })
+    provider = CodexProvider({"CODEX_CC_SWITCH_ACCOUNT_ID": "personal"})
+    try:
+        quota, error = provider.fetch_quota()
+        assert quota is None and error.code == expected
+    finally:
+        provider.close()
+
+
 @pytest.mark.parametrize("used", [True, -1, 101, float("nan"), "23"])
 def test_invalid_cc_quota_is_not_reported_as_remaining_allowance(cc_accounts, monkeypatch, used):
     monkeypatch.setattr(cc_switch, "fetch_codex_quota", lambda _: {

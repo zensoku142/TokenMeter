@@ -20,6 +20,7 @@ from config.defaults import (
     PROVIDER_IDS,
     REMOVED_PROVIDER_IDS,
     SECRET_KEYS,
+    connection_id,
 )
 
 
@@ -83,7 +84,7 @@ def validate_value(key: str, value: Any) -> Any:
         choices = set(meta["choices"])
         normalized_providers: list[str] = []
         for item in value:
-            provider_id = str(item).strip().lower()
+            provider_id = connection_id(str(item).strip().lower())
             if provider_id not in choices:
                 raise ValueError(f"{key} 包含未知数据来源: {provider_id}")
             if provider_id not in normalized_providers:
@@ -149,7 +150,7 @@ def validate_config(values: dict[str, Any]) -> dict[str, Any]:
         )
         merged["UI_LIGHT_ACCENT_COLOR"] = accent
         merged["UI_DARK_ACCENT_COLOR"] = accent
-    active_provider = str(merged.get("ACTIVE_PROVIDER", "deepseek")).strip().lower()
+    active_provider = connection_id(str(merged.get("ACTIVE_PROVIDER", "deepseek")).strip().lower())
     if active_provider not in PROVIDER_IDS:
         raise ValueError("ACTIVE_PROVIDER 包含未知数据来源")
     merged["ACTIVE_PROVIDER"] = active_provider

@@ -12,7 +12,7 @@ from api import cc_switch
 from api.providers import PROVIDERS
 from config import credentials
 from config import runtime as config_manager
-from config.defaults import DEFAULT_CONFIG, REMOVED_PROVIDER_IDS
+from config.defaults import DEFAULT_CONFIG, REMOVED_PROVIDER_IDS, connection_id
 from config.store import validate_value
 
 
@@ -49,6 +49,11 @@ def load_profiles(*, enabled_only=False) -> list[dict]:
         # 已下架平台的历史档案不再监控，但不能阻止其他账户档案加载。
         if isinstance(profile, dict) and profile.get("provider") in REMOVED_PROVIDER_IDS:
             continue
+        if isinstance(profile, dict) and profile.get("provider") in ("gemini", "gemini_web"):
+            # 档案 ID 和凭据版本不变，旧版 OAuth 可按原密钥名继续读取。
+            if profile["provider"] == "gemini_web" and isinstance(profile.get("fields"), dict):
+                profile["fields"]["WEB_MAGPIE_USER"] = profile["fields"].pop("MAGPIE_USER", "")
+            profile["provider"] = connection_id(profile["provider"])
         if (not isinstance(profile, dict) or not _valid_id(profile.get("id"))
                 or not _valid_id(profile.get("revision")) or profile.get("provider") not in PROVIDERS
                 or not isinstance(profile.get("fields"), dict) or not isinstance(profile.get("name"), str)
@@ -84,8 +89,10 @@ def _secret_key(profile, field):
 
 def profile_fields(profile) -> dict[str, str]:
     values = {}
-    for field, meta in PROVIDERS[profile["provider"]].credential_fields.items():
-        values[field] = credentials.read_credential(_secret_key(profile, field)) if meta.get("secret") else str(profile["fields"].get(field, DEFAULT_CONFIG.get(f"{profile['provider'].upper()}_{field}", "")))
+    provider = PROVIDERS[profile["provider"]]
+    for field, meta in provider.credential_fields.items():
+        default = DEFAULT_CONFIG.get(provider.credential_key(field), "")
+        values[field] = credentials.read_credential(_secret_key(profile, field)) if meta.get("secret") else str(profile["fields"].get(field, default))
     return values
 
 
@@ -106,9 +113,12 @@ def save_profile(provider: str, name: str, fields: dict[str, str], profile_id: s
     if profile_id is not None and old is None:
         raise ValueError("Profile not found")
     metadata = PROVIDERS[provider].credential_fields
-    normalized = {field: str(validate_value(f"{provider.upper()}_{field}", str(fields.get(field, DEFAULT_CONFIG.get(f"{provider.upper()}_{field}", ""))).strip())) for field in metadata}
+    normalized = {}
+    for field in metadata:
+        key = PROVIDERS[provider].credential_key(field)
+        normalized[field] = str(validate_value(key, str(fields.get(field, DEFAULT_CONFIG.get(key, ""))).strip()))
     if not any(normalized[field] for field, meta in metadata.items()
-               if meta.get("secret") or meta.get("directory") or field.endswith("_FILE")):
+               if meta.get("secret") or meta.get("directory") or field.endswith(("_FILE", "MAGPIE_USER"))):
         # 档案必须明确指定登录来源，不能静默退回全局默认账号或其他 CLI 登录。
         raise ValueError("Explicit credentials or login path required")
     profile = {"id": profile_id or uuid4().hex, "revision": uuid4().hex, "provider": provider,
@@ -143,7 +153,7 @@ def profile_config(profile) -> dict:
     provider = profile["provider"]
     values = dict(DEFAULT_CONFIG)
     for field, value in profile_fields(profile).items():
-        values[f"{provider.upper()}_{field}"] = value
+        values[PROVIDERS[provider].credential_key(field)] = value
     values["ACTIVE_PROVIDER"] = provider
     values["_ACCOUNT_PROFILE_ID"] = profile["id"]
     if provider == "codex" and profile["fields"].get("CC_SWITCH_ACCOUNT_ID"):

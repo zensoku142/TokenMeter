@@ -42,6 +42,74 @@ def test_quota_samples_isolate_accounts_and_changed_sources():
     assert record_quota("codex", sample(25, 60, quota_source="cache")) == {}
 
 
+def codex_sample(minutes, used, **overrides):
+    start = datetime(2026, 9, 7, 12)
+    return sample(minutes, used, **{
+        "quota_windows": [
+            QuotaWindow("weekly", "每周额度", used, start + timedelta(days=6), 10080),
+            QuotaWindow("codex-extra-0-primary", "专项额度", used, start + timedelta(hours=3), 300),
+        ],
+        "history_provider": "codex:local:test", "minute_usage_source": "local",
+        "minute_usage_status": "recorded", "minute_usage_date": start.date().isoformat(),
+        "minute_usage": [
+            {"minute": 720, "token_amount": 9000000},
+            {"minute": 723, "token_amount": 400000},
+            {"minute": 723, "token_amount": 50000},
+            {"minute": 730, "token_amount": 50000},
+            {"minute": 731, "token_amount": 9000000},
+        ],
+        **overrides,
+    })
+
+
+def test_codex_estimate_uses_only_local_tokens_during_observed_quota_change():
+    record_quota("codex", codex_sample(0, 4))
+    record_quota("codex", codex_sample(5, 6))
+    data = codex_sample(10, 8)
+    assert record_quota("codex", data)["weekly"] == 13800
+    # 同期 50 万 Token 消耗 4 个百分点，余下 92% 约能使用 1150 万。
+    assert data.quota_token_forecasts == {"weekly": 11_500_000}
+
+
+@pytest.mark.parametrize("overrides", [
+    {"minute_usage_status": "failed"}, {"minute_usage_source": "estimated"},
+    {"history_provider": "codex:local:other"}, {"account_key": "account-b"},
+    {"minute_usage_date": "2026-09-06"}, {"minute_usage": []}, {"is_stale": True},
+])
+def test_codex_estimate_requires_matching_current_usage(overrides):
+    record_quota("codex", codex_sample(0, 4))
+    record_quota("codex", codex_sample(5, 6))
+    data = codex_sample(10, 8, **overrides)
+    record_quota("codex", data)
+    assert data.quota_token_forecasts == {}
+
+
+def test_codex_estimate_discards_replenished_quota_and_small_changes():
+    record_quota("codex", codex_sample(0, 90))
+    record_quota("codex", codex_sample(5, 4))
+    record_quota("codex", codex_sample(10, 5))
+    data = codex_sample(15, 5)
+    record_quota("codex", data)
+    assert data.quota_token_forecasts == {}
+    data = codex_sample(20, 6, minute_usage=[{"minute": 723, "token_amount": 1000000},
+                                            {"minute": 732, "token_amount": 50000}])
+    record_quota("codex", data)
+    assert data.quota_token_forecasts == {"weekly": 2_350_000}
+
+
+def test_codex_five_hour_estimate_restarts_at_local_midnight():
+    midnight = datetime(2026, 9, 8)
+    for offset, used in [(-5, 10), (0, 12), (5, 14), (10, 16)]:
+        stamp = midnight + timedelta(minutes=offset)
+        data = codex_sample(
+            0, used, last_success_at=stamp, minute_usage_date=stamp.date().isoformat(),
+            minute_usage=[{"minute": 3, "token_amount": 20000}],
+            quota_windows=[QuotaWindow("session", "5 小时额度", used, midnight + timedelta(hours=2), 300)],
+        )
+        record_quota("codex", data)
+        assert data.quota_token_forecasts == ({"session": 420_000} if offset == 10 else {})
+
+
 def test_alert_state_survives_restart_and_can_be_cleared():
     state = {("codex", "a", "weekly"): datetime.now() + timedelta(hours=2), ("claude", "b", "weekly"): None}
     save_alerts(state)

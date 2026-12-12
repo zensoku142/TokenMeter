@@ -86,7 +86,7 @@ class ZaiProviderTests(unittest.TestCase):
         for status, code in (
             (301, "INVALID_RESPONSE"),
             (401, "AUTH_EXPIRED"),
-            (403, "AUTH_EXPIRED"),
+            (403, "PERMISSION_DENIED"),
             (429, "RATE_LIMITED"),
             (503, "SERVER_ERROR"),
         ):

@@ -192,7 +192,7 @@ def test_moonshot_validates_business_status(make_provider, overrides, expected_c
 @pytest.mark.parametrize("provider_class", [OpenRouterProvider, MoonshotProvider])
 @pytest.mark.parametrize(
     "status,expected_code",
-    [(401, "AUTH_EXPIRED"), (403, "AUTH_EXPIRED"), (429, "RATE_LIMITED"), (503, "SERVER_ERROR"),
+    [(401, "AUTH_EXPIRED"), (403, "PERMISSION_DENIED"), (429, "RATE_LIMITED"), (503, "SERVER_ERROR"),
      (400, "HTTP_ERROR"), (301, "HTTP_ERROR"), (302, "HTTP_ERROR"), (307, "HTTP_ERROR")],
 )
 def test_http_errors_are_redacted_and_do_not_follow_redirects(make_provider, provider_class, status, expected_code):

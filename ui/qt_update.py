@@ -335,10 +335,6 @@ class AppUpdateController(QObject):
                         return modal
                     break
                 current = current.parentWidget()
-        compact = getattr(self._owner, "_compact_overview", None)
-        if compact is not None and compact.isVisible():
-            # 看板和更新提示原本同属主面板，重新唤出看板会盖住提示；归属看板可保持顺序。
-            return compact
         return parent or self._owner
 
     def _prepare_dialog(self, dialog: QDialog) -> None:

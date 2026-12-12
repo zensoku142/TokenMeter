@@ -168,7 +168,9 @@ class NayutoProvider(Provider):
             raise _NayutoAPIError("NETWORK_TIMEOUT", "NayutoAI 请求超时") from exc
         except requests.RequestException as exc:
             raise _NayutoAPIError("NETWORK_ERROR", "无法连接 NayutoAI") from exc
-        if response.status_code in {401, 403}:
+        if response.status_code == 403:
+            raise _NayutoAPIError("PERMISSION_DENIED", "NayutoAI 拒绝访问，请检查账户权限")
+        if response.status_code == 401:
             raise _NayutoAPIError("AUTH_EXPIRED", "NayutoAI 登录凭据已失效，请重新连接")
         if response.status_code == 429:
             raise _NayutoAPIError("RATE_LIMITED", "NayutoAI 请求过于频繁，请稍后重试")

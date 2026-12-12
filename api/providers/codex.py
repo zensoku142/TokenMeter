@@ -9,9 +9,11 @@ import math
 import os
 import threading
 import time
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -125,13 +127,17 @@ class CodexProvider(Provider):
         retention = max(1, int(self.config_get("MINUTE_USAGE_RETENTION_DAYS", 3)))
         # 整个保留区间作为快照替换，日志删除或目录切换后不能残留旧分时记录。
         days = tuple(today - timedelta(days=offset) for offset in range(retention))
-        dates = set(days)
+        # 扫描结果按 ISO 日期升序排列。二分截取闭区间，跳过归档旧日志和未来日期。
+        by_day = attrgetter("day")
+        start = bisect_left(rows, days[-1].isoformat(), key=by_day)
+        end = bisect_right(rows, today.isoformat(), lo=start, key=by_day)
         minute_models: dict[tuple[date, int, str], list[int]] = {}
         speed_rows = []
-        for row in rows:
-            usage_day = date.fromisoformat(row.day)
-            if usage_day not in dates or not row.timestamp:
+        for position in range(start, end):
+            row = rows[position]
+            if not row.timestamp:
                 continue
+            usage_day = date.fromisoformat(row.day)
             stamp = datetime.fromisoformat(row.timestamp)
             # 保留原始请求，由速度图表统一筛选可计速记录，避免影响其他用量统计。
             speed_rows.append({"usage_date": usage_day, "timestamp": row.timestamp,
@@ -228,15 +234,20 @@ class CodexProvider(Provider):
         if not isinstance(value, dict):
             return None
         try:
-            used = max(0.0, min(100.0, float(value["used_percent"])))
+            # 布尔值可转为数字，NaN 经 min/max 会变成 100%；坏窗口不能伪造额度。
+            if isinstance(value["used_percent"], bool) or isinstance(value["reset_at"], bool):
+                return None
+            used = float(value["used_percent"])
+            if not math.isfinite(used):
+                return None
             reset = datetime.fromtimestamp(int(value["reset_at"]), timezone.utc)
             seconds = int(value.get("limit_window_seconds") or 0)
-        except (KeyError, TypeError, ValueError, OSError):
+        except (KeyError, TypeError, ValueError, OSError, OverflowError):
             return None
         return QuotaWindow(
             identifier,
             cls._window_title(seconds, label),
-            used,
+            max(0.0, min(100.0, used)),
             resets_at=reset,
             window_minutes=seconds // 60 if seconds > 0 else None,
         )
@@ -713,7 +724,11 @@ class CodexProvider(Provider):
             return self._local_only_quota(activity_cache_key), FetchError(
                 "NETWORK_ERROR", "Codex 订阅额度", "无法连接 Codex 额度服务"
             )
-        if response.status_code in (401, 403):
+        if response.status_code == 403:
+            return self._local_only_quota(activity_cache_key), FetchError(
+                "PERMISSION_DENIED", "Codex 订阅额度", "Codex 拒绝访问，请检查账户权限"
+            )
+        if response.status_code == 401:
             return self._local_only_quota(activity_cache_key), FetchError(
                 "AUTH_EXPIRED", "Codex 订阅额度", "Codex 登录已过期，请运行 codex 重新登录"
             )
@@ -808,7 +823,8 @@ class CodexProvider(Provider):
             # 断连不代表账号被删除；按临时错误保留同账号的上次成功额度。
             return None, FetchError("NETWORK_ERROR", "CC Switch", "CC Switch 额度查询失败，请在 CC Switch 中检查登录和网络")
         if payload.get("success") is not True:
-            expired = payload.get("credentialStatus") in {"expired", "refresh_pending"}
+            # CC Switch 正在自行续期时沿用临时错误退避，不能算作一次登录被拒。
+            expired = payload.get("credentialStatus") == "expired"
             return None, FetchError(
                 "AUTH_EXPIRED" if expired else "SERVER_ERROR", "CC Switch",
                 "请在 CC Switch 中重新登录该账号" if expired else "CC Switch 未返回可用额度，请检查账号状态",

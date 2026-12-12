@@ -97,7 +97,7 @@ class OpenAIProvider(Provider):
     dashboard_url = _ACQUIRE_URL
     balance_label = "API 余额"
     balance_description = "当前连接组织的 OpenAI API 美元可用余额"
-    support_description = "仅支持组织 API 可用余额；登录失效后需重新连接"
+    support_description = "API 余额按组织计算。仅登录 Codex 无法读取组织余额。"
     supports_browser_credential_acquisition = True
     credential_acquisition_label = "OpenAI API 登录凭据"
     credential_acquisition_automatic = False

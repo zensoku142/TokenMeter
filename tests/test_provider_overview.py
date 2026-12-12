@@ -8,15 +8,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtTest import QSignalSpy, QTest
+from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+from test_refresh import widget_stub
 
 from api.providers import PROVIDERS
 from api.providers.base import FetchError, QuotaWindow
 from config import runtime as config_manager
 from config.defaults import DEFAULT_CONFIG
 from data.store import PerProviderData, TokenData
-from test_refresh import widget_stub
 from ui.i18n import configure_language
 from ui.provider_overview import ProviderOverview, provider_status_message
 from ui.qt_panel import MainPanel
@@ -45,24 +45,12 @@ def texts(widget):
     return "\n".join(label.text() for label in widget.findChildren(QLabel))
 
 
-def test_overview_is_lazy_and_preserves_original_default_page():
-    panel = MainPanel()
-    assert panel.provider_overview is None
-    assert panel.content_stack.currentIndex() == 0
-    assert panel.settings_back_button.isHidden()
-    page = panel.show_provider_overview()
-    assert not panel.settings_back_button.isHidden()
-    assert panel.provider_manage_button.isHidden()
-    assert page is panel.show_provider_overview()
-    panel.show_overview()
-    assert panel.content_stack.currentIndex() == 0
-
-
 def test_analytics_uses_the_same_header_back_button_and_no_native_window():
     panel = MainPanel()
     panel._open_local_analytics()
     assert panel.content_stack.currentWidget() is panel._local_analytics_dialog
     assert not panel._local_analytics_dialog.isWindow()
+    assert panel.status_text.isHidden()
     assert panel.provider_manage_button.isHidden()
     assert not panel.settings_back_button.isHidden()
     panel.settings_back_button.click()
@@ -107,8 +95,7 @@ def test_tightest_quota_first_and_hostile_titles_are_plain_text():
     assert summary.textFormat() == Qt.TextFormat.PlainText
 
 
-@pytest.mark.parametrize("view", ["overview", "analytics"])
-def test_embedded_pages_preserve_transparent_bottom_corners(view):
+def test_embedded_analytics_preserves_transparent_bottom_corners():
     from ui.qt_theme import configure_theme
 
     configure_theme(APP, "light")
@@ -118,10 +105,7 @@ def test_embedded_pages_preserve_transparent_bottom_corners(view):
     layout.setContentsMargins(0, 0, 0, 0)
     panel = MainPanel()
     layout.addWidget(panel)
-    if view == "overview":
-        panel.show_provider_overview().set_data({"codex": snapshot()})
-    else:
-        panel._open_local_analytics()
+    panel._open_local_analytics()
     host.show()
     APP.processEvents()
     image = host.grab().toImage()
@@ -136,6 +120,37 @@ def test_unknown_quota_has_no_fake_bar_and_cached_quota_is_muted():
     assert page.cards["codex"]._gauges[0][3].property("tone") == "stale"
     page.set_data({"codex": snapshot(quota_windows=[QuotaWindow("weekly", "周额度", float("nan"))])})
     assert page.cards["codex"]._gauges[0][3].isHidden()
+
+
+def test_hover_uses_account_threshold_and_keeps_overage_visible(monkeypatch):
+    monkeypatch.setitem(config_manager._config, "QUOTA_ALERT_THRESHOLD", 20)
+    page = ProviderOverview()
+    page.set_data({"codex": snapshot(quota_windows=[
+        QuotaWindow("week", "每周额度", 80), QuotaWindow("5h", "5 小时额度", 125.5),
+    ])})
+    overage, low = page.cards["codex"]._gauges
+    assert overage[2].text() == "剩余 0%"
+    assert overage[3].value() == 0
+    assert overage[2].property("tone") == overage[3].property("tone") == "empty"
+    assert "已用 125.5%" in overage[4].text()
+    assert low[2].property("tone") == low[3].property("tone") == "low"
+    assert low[3].value() == 200
+    page.set_data({"codex": snapshot(quota_source="cache", quota_windows=[
+        QuotaWindow("week", "每周额度", 80),
+    ])})
+    assert overage[2].property("tone") == overage[3].property("tone") == "stale"
+
+
+def test_expired_window_is_muted_without_hiding_fresh_quota():
+    page = ProviderOverview()
+    page.set_data({"codex": snapshot(quota_windows=[
+        QuotaWindow("5h", "5 小时额度", 100, resets_at=datetime.now() - timedelta(minutes=1)),
+        QuotaWindow("week", "每周额度", 25),
+    ])})
+    expired, fresh = page.cards["codex"]._gauges
+    assert expired[3].property("tone") == "stale"
+    assert "未更新" in expired[4].text()
+    assert fresh[3].property("tone") == "normal"
 
 
 def test_provider_with_unlimited_metric_is_not_shown_as_unavailable():
@@ -192,22 +207,20 @@ def test_connection_action_preserves_provider_identity():
     assert spy.at(0) == ["claude"]
 
 
-def test_overview_drops_other_accounts_and_disabled_providers(monkeypatch):
+def test_light_ring_drops_other_accounts_and_disabled_providers(monkeypatch):
     widget = widget_stub()
-    widget._overview_opened = True
-    widget._overview_ids = ["codex", "claude"]
-    widget._overview_refresh_queue = []
-    widget._overview_refresh_active = None
+    widget._light_ring = Mock()
+    widget._light_ring.selected_providers.return_value = ["codex", "claude"]
+    widget._light_ring.selected_sources.return_value = ["codex", "claude"]
     widget._provider_results = {"codex": snapshot(), "claude": snapshot("claude")}
     monkeypatch.setattr(TokenData, "account_key_for_config", lambda _: "account-b")
     monkeypatch.setattr(config_manager, "all_config", lambda: {"DISABLED_PROVIDER_IDS": ["claude"]})
     widget._update_provider_overview()
-    widget.panel.provider_overview.set_data.assert_called_once_with({"codex": None})
+    widget._light_ring.set_data.assert_called_once_with({"codex": None})
 
 
 def test_batch_starts_one_provider_and_skips_backoff_without_changing_preferences(monkeypatch):
     widget = widget_stub()
-    widget._overview_opened = False
     widget._overview_refresh_queue = ["codex", "claude", "deepseek"]
     widget._overview_refresh_active = None
     widget._start_provider_refresh = Mock(side_effect=[False, True])
@@ -251,7 +264,7 @@ def test_auto_overview_skips_recently_refreshed_providers(monkeypatch):
     widget._provider_last_started["codex"] = time.monotonic() - 10
     widget._advance_overview_refresh = Mock()
     monkeypatch.setattr("ui.qt_widget.configured_provider_ids", lambda: ["codex", "claude"])
-    widget._refresh_overview(automatic=True)
+    widget._refresh_overview(automatic=True, provider_ids=["codex", "claude"])
     assert widget._overview_refresh_queue == ["claude"]
     widget._advance_overview_refresh.assert_called_once_with()
     widget._stop_overview_auto_refresh()

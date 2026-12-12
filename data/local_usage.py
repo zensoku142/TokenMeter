@@ -157,6 +157,14 @@ class LocalUsageScanner:
                 raise error
 
         for provider, root in roots.items():
+            if provider in {"antigravity", "gemini"}:
+                from data.google_usage import usage_files
+
+                # 两个客户端共用 .gemini 根，按各自日志目录读取，未安装的可选客户端不报错。
+                for path in usage_files(provider, root):
+                    current.add((provider, path))
+                    self._read_google(provider, path)
+                continue
             if not root.is_dir():
                 self.issues += 1
                 self.read_failed = True
@@ -199,7 +207,8 @@ class LocalUsageScanner:
         events: dict[tuple[str, str, str], LocalUsage] = {}
         for (provider, _path), data in self.files.items():
             for event_id, record in data.events.items():
-                key = (provider, record.session, event_id)
+                # Google 会把原回复复制到分支会话中，其响应 ID 已跨会话唯一。
+                key = (provider, "" if provider in {"antigravity", "gemini"} else record.session, event_id)
                 previous = events.get(key)
                 # 同会话复制/归档及流式重写保留最大完整读数，不能累加同一消息。
                 if previous is None or record.total > previous.total:
@@ -207,18 +216,40 @@ class LocalUsageScanner:
         self._last_rows = sorted(events.values(), key=lambda row: (row.day, row.provider, row.session))
         return self._last_rows
 
+    def _read_google(self, provider: str, path: Path) -> None:
+        from data.google_usage import read_google_usage
+
+        key = (provider, path)
+        try:
+            signature = self._file_signature(path)
+            previous = self.files.get(key)
+            if previous and previous.signature == signature:
+                return
+            data = _FileUsage(signature)
+            read_google_usage(provider, path, data)
+            self.files[key] = data
+            self.changed = True
+        except (OSError, sqlite3.Error, ValueError, OverflowError, RecursionError):
+            if self.files.pop(key, None) is not None:
+                self.changed = True
+            self.issues += 1
+            self.read_failed = True
+
+    @staticmethod
+    def _file_signature(path: Path) -> tuple[int, ...]:
+        stat = path.stat()
+        # SQLite 的活跃写入可能只更新 WAL；签名必须包含它才能在下一轮看到新增用量。
+        try:
+            wal = path.with_name(f"{path.name}-wal").stat()
+            wal_signature = (wal.st_size, wal.st_mtime_ns)
+        except OSError:
+            wal_signature = (0, 0)
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, *wal_signature
+
     def _read_zcode(self, path: Path) -> None:
         key = ("zcode", path)
         try:
-            stat = path.stat()
-            wal_path = path.with_name(f"{path.name}-wal")
-            try:
-                wal = wal_path.stat()
-                wal_signature = (wal.st_size, wal.st_mtime_ns)
-            except OSError:
-                wal_signature = (0, 0)
-            # SQLite 的活跃写入可能只更新 WAL；签名必须包含它才能在下一轮看到新增用量。
-            signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, *wal_signature)
+            signature = self._file_signature(path)
             previous = self.files.get(key)
             if previous and previous.signature == signature:
                 return
@@ -241,8 +272,8 @@ class LocalUsageScanner:
                         data.issues += 1
                         continue
                     try:
-                        stamp = datetime.fromtimestamp(started_at / 1000, timezone.utc)
-                        day = stamp.astimezone().date().isoformat()
+                        stamp = datetime.fromtimestamp(started_at / 1000, timezone.utc).astimezone()
+                        day = stamp.date().isoformat()
                     except (OSError, ValueError, OverflowError):
                         data.issues += 1
                         continue
@@ -253,6 +284,7 @@ class LocalUsageScanner:
                         day,
                         str(model or ""),
                         *counts,
+                        timestamp=stamp.isoformat(),
                     )
                     data.events[str(identity)] = usage
             self.changed = True

@@ -169,28 +169,15 @@ def test_activity_selected_mode_uses_chip_fill_and_value_text():
         )
 
 
-def test_model_range_selected_mode_uses_the_specified_blue_and_white_text():
-    style = build_app_style(LIGHT_THEME)
-    checked_rule = style.split("QToolButton#modelRangeButton:checked", 1)[1].split("}", 1)[0]
-
-    assert "color: #FFFFFF;" in checked_rule
-    assert "background: #2076FA;" in checked_rule
-
-
 @pytest.mark.parametrize("base", [LIGHT_THEME, DARK_THEME])
-@pytest.mark.parametrize("accent, expected_text", [
-    ("#2076FA", "#FFFFFF"), ("#3478F6", "#FFFFFF"),
-    ("#3154A2", "#FFFFFF"), ("#FFADFA", "#000000"),
-    ("#FFE58A", "#000000"), ("#FFFFFF", "#000000"),
-])
-def test_model_range_selected_mode_remains_readable_with_custom_accent(base, accent, expected_text):
+@pytest.mark.parametrize("accent", ["#2076FA", "#3478F6", "#3154A2", "#FFADFA", "#FFE58A", "#FFFFFF"])
+def test_credit_and_activity_periods_keep_the_same_chip_with_custom_accent(base, accent):
     tokens = derive_theme_tokens(base, accent)
     style = build_app_style(tokens)
-    checked_rule = style.split("QToolButton#modelRangeButton:checked", 1)[1].split("}", 1)[0]
-
-    assert f"color: {expected_text};" in checked_rule
-    assert f"background: {tokens.selection};" in checked_rule
-    assert _contrast(expected_text, tokens.selection) >= 4.0
+    checked_rule = style.split("QPushButton#activityModeButton:checked", 1)[1].split("}", 1)[0]
+    fill = QColor(tokens.chip_active_fill)
+    assert f"color: {tokens.value};" in checked_rule
+    assert f"background: rgba({fill.red()}, {fill.green()}, {fill.blue()}, {fill.alpha()});" in checked_rule
 
 
 def test_context_menu_palette_tracks_light_and_dark_theme():
@@ -292,39 +279,42 @@ def test_explicit_mode_ignores_system_change_notifications():
     assert controller.resolved == "dark"
 
 
-def test_panel_background_blur_opacity_mapping():
-    full = derive_theme_tokens(DARK_THEME, DARK_THEME.accent, 100)
-    low = derive_theme_tokens(DARK_THEME, DARK_THEME.accent, 70)
+@pytest.mark.parametrize("base, reference", [
+    (DARK_THEME, (5, 5, 11, 176)),
+    (LIGHT_THEME, (252, 253, 255, 195)),
+])
+def test_acrylic_tint_preserves_visible_backdrop_changes(base, reference):
+    low, middle, full = (derive_theme_tokens(base, base.accent, level) for level in (70, 85, 100))
+    tint = panel_background(low.glass_tint, low, blur=True)
+    assert tint.getRgb() == reference
+    assert reference[3] < panel_background(middle.glass_tint, middle, blur=True).alpha() < 235
+    assert panel_background(full.glass_tint, full, blur=True).getRgb() == (*reference[:3], 235)
+    alpha = tint.alphaF()
+    surfaces = [
+        tuple(round(channel * alpha + background * (1 - alpha)) for channel in reference[:3])
+        for background in (24, 250)
+    ]
+    if base.name == "light":
+        assert min(surfaces[0]) >= 195
+    else:
+        assert max(surfaces[1]) <= 86
+    assert all(48 <= bright - dark <= 75 for dark, bright in zip(*surfaces))
+    assert panel_background(low.glass_tint, low).alpha() == round(255 * 0.70)
+    assert panel_background(full.glass_tint, full).alpha() == 255
 
-    assert panel_background(full.glass_tint, full, blur=True).alpha() == 140
-    assert panel_background(low.glass_tint, low, blur=True).alpha() == 102
-    assert panel_background(full.glass_tint, full, blur=False).alpha() == 255
-    assert panel_background(low.glass_tint, low, blur=False).alpha() == round(255 * 0.70)
-    # 浅色玻璃在系统模糊上只盖 0%–15%。
-    light_full = derive_theme_tokens(LIGHT_THEME, LIGHT_THEME.accent, 100)
-    light_low = derive_theme_tokens(LIGHT_THEME, LIGHT_THEME.accent, 70)
-    assert panel_background(light_full.glass_tint, light_full, blur=True).alpha() == 38
-    assert panel_background(light_low.glass_tint, light_low, blur=True).alpha() == 0
 
+def test_acrylic_highlight_stays_at_top_edge_and_card_surface_is_flat():
+    image = QImage(64, 64, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    paint_glass_panel(painter, QRectF(0, 0, 64, 64), 8, QColor(DARK_THEME.card_fill), DARK_THEME,
+                      border=QColor(DARK_THEME.card_border), highlight=QColor(DARK_THEME.card_highlight), acrylic=True)
+    painter.end()
 
-def test_glass_worst_case_background_contrast():
-    # 来自 Windows 11 26200 实测：亚克力亮度归一后的最坏背景色（深色背白、浅色背黑）。
-    worst_backdrops = (
-        (DARK_THEME, (60, 60, 61)),
-        (LIGHT_THEME, (224, 224, 226)),
-    )
-    for tokens, back_rgb in worst_backdrops:
-        tint = QColor(tokens.glass_tint)
-        for alpha in (0.15, 0.30):
-            effective = QColor(
-                round(alpha * tint.red() + (1.0 - alpha) * back_rgb[0]),
-                round(alpha * tint.green() + (1.0 - alpha) * back_rgb[1]),
-                round(alpha * tint.blue() + (1.0 - alpha) * back_rgb[2]),
-            ).name()
-            for role in (tokens.value, tokens.text, tokens.subtext, tokens.muted):
-                assert _contrast(role, effective) >= 4.5
-            for role in (tokens.success, tokens.warning, tokens.danger):
-                assert _contrast(role, effective) >= 3.0
+    assert image.pixelColor(32, 0).alpha() > image.pixelColor(32, 63).alpha()
+    assert image.pixelColor(0, 12) == image.pixelColor(0, 32)
+    assert image.pixelColor(32, 12) == image.pixelColor(32, 32)
 
 
 def test_paint_glass_panel_is_flat_with_gradient_rim():
@@ -376,18 +366,10 @@ def test_derive_theme_tokens_updates_chart_only_for_custom_accent():
     assert len(set(custom.heat)) == 6
 
 
-def test_build_app_style_uses_glass_fill_for_segmented_controls():
+def test_build_app_style_uses_chip_fill_for_segmented_controls():
     for tokens in (DARK_THEME, LIGHT_THEME):
         style = build_app_style(tokens)
-        # 活动分段控件和平台胶囊同用 chip 底；积分时段切换仍是玻璃控件底。
-        for selector, color in (
-            ("QFrame#activityModeSegment", tokens.chip_fill),
-            ("QFrame#modelRangeSegment", tokens.glass_fill),
-        ):
-            fill = QColor(color)
-            expected = (
-                f"background: rgba({fill.red()}, {fill.green()}, {fill.blue()}, {fill.alpha()});"
-            )
-            rule = style.split(selector, 1)[1].split("}", 1)[0]
-            assert expected in rule
-            assert f"background: {tokens.surface};" not in rule
+        fill = QColor(tokens.chip_fill)
+        rule = style.split("QFrame#activityModeSegment", 1)[1].split("}", 1)[0]
+        assert f"background: rgba({fill.red()}, {fill.green()}, {fill.blue()}, {fill.alpha()});" in rule
+        assert f"background: {tokens.surface};" not in rule

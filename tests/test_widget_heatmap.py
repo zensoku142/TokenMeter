@@ -170,16 +170,32 @@ def test_token_values_use_wan_units():
     parent.close()
 
 
-def test_heatmap_renders_complete_calendar_grid():
+def resize_to_full_heatmap(heatmap):
+    step = heatmap.CELL + heatmap.MIN_HORIZONTAL_GAP
+    width = 2 * heatmap.LEFT + heatmap.CELL + (heatmap.period.week_count - 1) * step
+    heatmap.resize(width, heatmap.height())
+    return step
+
+
+def test_heatmap_keeps_the_latest_week_and_fits_more_months_on_resize():
     heatmap = TokenActivityHeatmap()
     heatmap.set_activity([], date(2026, 7, 3))
-    heatmap.resize(heatmap.minimumSize())
+    heatmap.resize(320, heatmap.height())
     heatmap.show()
     APP.processEvents()
     heatmap.grab()
+    narrow_days = [day.date for _, day in heatmap._hits]
+    heatmap.resize(460, heatmap.height())
+    heatmap.grab()
+    wide_days = [day.date for _, day in heatmap._hits]
 
+    assert len(narrow_days) < len(wide_days) < 365
+    assert wide_days[-len(narrow_days):] == narrow_days
+    assert wide_days[-1] == heatmap.period.end
+    assert all(rect.right() <= heatmap.width() - heatmap.LEFT for rect, _ in heatmap._hits)
+    resize_to_full_heatmap(heatmap)
+    heatmap.grab()
     assert len(heatmap._hits) >= 365
-    assert heatmap.minimumWidth() >= 560
     heatmap.close()
 
 
@@ -195,14 +211,9 @@ def test_heatmap_renders_outlier_and_ordinary_usage_in_distinct_bands():
         ],
         end,
     )
-    heatmap.resize(heatmap.minimumSize())
+    horizontal_step = resize_to_full_heatmap(heatmap)
     heatmap.show()
     APP.processEvents()
-    horizontal_step = max(
-        heatmap.CELL + heatmap.MIN_HORIZONTAL_GAP,
-        (heatmap.width() - heatmap.LEFT - 12) // heatmap.period.week_count,
-    )
-
     try:
         for mode in ("dark", "light"):
             controller.set_mode(mode)
@@ -237,7 +248,7 @@ def test_activity_tooltip_keeps_an_opaque_themed_surface():
     end = date(2026, 7, 3)
     heatmap = TokenActivityHeatmap()
     heatmap.set_activity([{"date": end.isoformat(), "tokens": 100}], end)
-    heatmap.resize(heatmap.minimumSize())
+    resize_to_full_heatmap(heatmap)
     heatmap.show()
     APP.processEvents()
     heatmap.grab()
@@ -263,16 +274,12 @@ def test_existing_heatmap_repaints_in_place_without_rebinding_activity():
     end = date(2026, 7, 3)
     heatmap = TokenActivityHeatmap()
     heatmap.set_activity([{"date": end.isoformat(), "tokens": 100}], end)
-    heatmap.resize(heatmap.minimumSize())
+    horizontal_step = resize_to_full_heatmap(heatmap)
     heatmap.show()
     APP.processEvents()
     heatmap_identity = id(heatmap)
 
     week, weekday = calendar_position(end, heatmap.period.grid_start)
-    horizontal_step = max(
-        heatmap.CELL + heatmap.MIN_HORIZONTAL_GAP,
-        (heatmap.width() - heatmap.LEFT - 12) // heatmap.period.week_count,
-    )
     center = (
         heatmap.LEFT + week * horizontal_step + heatmap.CELL // 2,
         heatmap.TOP + weekday * (heatmap.CELL + heatmap.GAP) + heatmap.CELL // 2,
@@ -302,14 +309,10 @@ def test_existing_heatmap_repaints_in_place_without_rebinding_activity():
 def test_future_padding_uses_the_same_color_as_unused_days():
     heatmap = TokenActivityHeatmap()
     heatmap.set_activity([], date(2026, 7, 3))
-    heatmap.resize(heatmap.minimumSize())
+    horizontal_step = resize_to_full_heatmap(heatmap)
     heatmap.show()
     APP.processEvents()
     image = heatmap.grab().toImage()
-    horizontal_step = max(
-        heatmap.CELL + heatmap.MIN_HORIZONTAL_GAP,
-        (heatmap.width() - heatmap.LEFT - 12) // heatmap.period.week_count,
-    )
 
     def cell_center(day):
         week, weekday = calendar_position(day, heatmap.period.grid_start)

@@ -31,10 +31,16 @@ def make_snapshot(payload: Any, account_scope: str = "") -> dict[str, Any]:
     for identifier, quota in quotas.items():
         if not isinstance(identifier, str) or not 1 <= len(identifier) <= 160 or not identifier.isprintable():
             continue
-        if not isinstance(quota, dict):
+        if not isinstance(quota, dict) or quota.get("disabled"):
             continue
         remaining = quota.get("remaining_fraction")
-        if isinstance(remaining, bool) or not isinstance(remaining, (int, float)) or not 0 <= remaining <= 1 or not math.isfinite(remaining):
+        amount = quota.get("remaining_amount")
+        if remaining is None and type(amount) is int and 0 <= amount < 2**63:
+            # 次数没有分母，保留原始值，不能当成百分比。
+            allowance = {"remaining_amount": amount}
+        elif isinstance(remaining, (int, float)) and not isinstance(remaining, bool) and 0 <= remaining <= 1:
+            allowance = {"remaining_fraction": remaining}
+        else:
             continue
         reset = quota.get("reset_time")
         try:
@@ -52,7 +58,7 @@ def make_snapshot(payload: Any, account_scope: str = "") -> dict[str, Any]:
         except (AttributeError, TypeError, ValueError, OverflowError):
             continue
         clean[identifier] = {
-            "remaining_fraction": remaining,
+            **allowance,
             "reset_time": parsed.isoformat() if parsed is not None else None,
         }
     email = payload.get("email")
@@ -83,7 +89,10 @@ def main(argv: list[str] | None = None) -> int:
         # 启动阶段也写空额度，及时清除上一会话的读数；不执行 CLI 命令或模型推理。
         write_snapshot(args.output.expanduser(), snapshot)
         entries = list(snapshot["quota"].items())
-        segments = [f"{key}: {value['remaining_fraction'] * 100:g}%" for key, value in entries[:3]]
+        segments = [
+            f"{key}: {value['remaining_fraction'] * 100:g}%" if "remaining_fraction" in value
+            else f"{key}: {value['remaining_amount']}" for key, value in entries[:3]
+        ]
         if len(entries) > 3:
             segments.append(f"+{len(entries) - 3} more")
         print("Antigravity | " + (" | ".join(segments) if segments else "quota pending"))

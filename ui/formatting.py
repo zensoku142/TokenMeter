@@ -2,14 +2,47 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from math import ceil, isfinite
+from typing import TYPE_CHECKING
 
+from config import runtime as config_manager
 from ui.activity import compact_tokens
 from ui.i18n import current_language, tr
 
+if TYPE_CHECKING:
+    from api.providers.base import QuotaWindow
+    from data.store import TokenData
+
 _SHANGHAI_TIMEZONE = timezone(timedelta(hours=8))
+WEEKLY_QUOTA_ALERTS = {"low": "周额度偏低", "empty": "周额度已用尽"}
+
+
+def is_codex_pro(plan: str) -> bool:
+    # 套餐名只决定展示位置，不代表已领取赠金，也不能由它推算美元余额。
+    return str(plan or "").casefold().replace("-", "").replace("_", "").replace(" ", "") in {"pro", "prolite"}
+
+
+def compact_quota_windows(
+    provider_id: str, windows: Sequence[QuotaWindow]
+) -> tuple[QuotaWindow, QuotaWindow | None]:
+    """为三种常驻样式从非空窗口列表中选出同一组主读数和周额度。"""
+    if provider_id in {"antigravity", "gemini_web"}:
+        # 各模型组独立限流，周额度必须与主窗口属于同一组。
+        primary = windows[0]
+        weekly_id = primary.id.removesuffix("-5h") + "-weekly"
+        weekly = next((w for w in windows if w.id == weekly_id), None) if primary.id.endswith("-5h") else None
+        return primary, weekly
+    if provider_id not in {"codex", "claude"}:
+        return windows[0], None
+    # 专属模型的额度耗尽不代表整个账号受限。通用窗口优先，不依赖 API 返回顺序。
+    account = [w for w in windows if not w.id.startswith(("codex-extra-", "seven_day_", "weekly_scoped-"))]
+    primary = next((w for w in account if w.window_minutes == 300), None)
+    if primary is None:
+        return (account or windows)[0], None
+    return primary, next((w for w in account if w.window_minutes == 10_080), None)
 
 
 def quota_used_percent(value) -> float | None:
@@ -21,6 +54,46 @@ def quota_used_percent(value) -> float | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return used if isfinite(used) and used >= 0 else None
+
+
+def quota_tone(
+    remaining: float | None, *, stale: bool = False, resets_at: datetime | None = None
+) -> str:
+    # 与低额度通知一致，旧周期的读数不能在重置后继续触发告警。
+    if stale or (resets_at is not None and resets_at <= datetime.now(resets_at.tzinfo)):
+        return "stale"
+    if remaining is None:
+        return "normal"
+    if remaining <= 0:
+        return "empty"
+    threshold = config_manager.get("QUOTA_ALERT_THRESHOLD", 10)
+    if type(threshold) is not int or not 1 <= threshold <= 50:
+        threshold = 10
+    return "low" if remaining <= threshold else "normal"
+
+
+def quota_forecast_available(data: TokenData, window: QuotaWindow) -> bool:
+    # 缓存可能保留上次的预测值，重置或刷新失败后不能再拿它推算可用时间。
+    return bool(
+        data.quota_forecast_enabled
+        and not data.is_stale
+        and not data.errors
+        and not data.refresh_error_codes
+        and data.quota_source in {"interface", "local_snapshot"}
+        and (window.resets_at is None or window.resets_at > datetime.now(window.resets_at.tzinfo))
+    )
+
+
+def forecast_seconds_left(data: TokenData, window: QuotaWindow) -> float | None:
+    """将采样时的估计值折算到当前时刻，0 只表示近期没有明显消耗。"""
+    seconds = data.quota_forecasts.get(window.id)
+    if seconds is None or not isfinite(seconds) or seconds < 0 or data.last_success_at is None:
+        return None
+    if seconds == 0:
+        return 0
+    # 展开面板和重新查看账户详情不能重启倒计时；跨过估计时刻后等待新样本。
+    remaining = seconds - max(0, datetime.now().timestamp() - data.last_success_at.timestamp())
+    return remaining if remaining > 0 else None
 
 
 def format_quota_metric(metric) -> str:
@@ -69,6 +142,10 @@ def format_money(value: float | Decimal | None, currency: str = "CNY") -> str:
     amount = float(value)
     decimals = 4 if 0 < abs(amount) < 0.01 else 2
     return f"{_currency_prefix(currency)}{amount:.{decimals}f}"
+
+
+def format_activity_money(value: float, currency: str) -> str:
+    return f"{_currency_prefix(currency)}{value:.4f}".rstrip("0").rstrip(".")
 
 
 def format_openai_balance(value: float | Decimal | None) -> str:
@@ -121,7 +198,7 @@ def format_money_axis(value: float, currency: str = "CNY") -> str:
     return f"{_currency_prefix(currency)}{value:.{decimals}f}"
 
 
-def format_reset_countdown(value: datetime | None, now: datetime | None = None) -> str:
+def format_reset_countdown(value: datetime | None, now: datetime | None = None, *, compact: bool = False) -> str:
     if value is None:
         return "重置时间未知"
     current = now or datetime.now(value.tzinfo)
@@ -136,9 +213,15 @@ def format_reset_countdown(value: datetime | None, now: datetime | None = None) 
     days, minutes = divmod(minutes, 24 * 60)
     hours, minutes = divmod(minutes, 60)
     if days:
+        if compact:
+            return f"{days}天后重置"
         return f"{days} 天 {hours} 小时后重置"
     if hours:
+        if compact:
+            return f"{hours}小时后重置"
         return f"{hours} 小时 {minutes} 分钟后重置"
+    if compact:
+        return f"{minutes}分后重置"
     return f"{minutes} 分钟后重置"
 
 
@@ -151,6 +234,15 @@ def format_codex_reset_time(value: datetime | None, *, compact: bool = False) ->
     if compact:
         return f"{local_value.month}月{local_value.day}日{local_value:%H:%M}"
     return f"{local_value.month}月{local_value.day}日 {local_value:%H:%M}重置"
+
+
+def format_quota_reset_day(value: datetime | None, *, codex: bool) -> str:
+    if value is None:
+        return ""
+    # Codex 的完整重置时间按北京时间展示；跨午夜时，细进度行也必须显示同一天。
+    if value.tzinfo is not None:
+        value = value.astimezone(_SHANGHAI_TIMEZONE if codex else None)
+    return value.strftime("%m/%d")
 
 
 def format_plan_active_until(value: datetime | None) -> str:

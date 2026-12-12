@@ -89,7 +89,8 @@ class ProfileEditor(QDialog):
         provider_id = str(self.provider.currentData())
         values = store.profile_fields(self.profile) if self.profile else {}
         for field, metadata in PROVIDERS[provider_id].credential_fields.items():
-            edit = QLineEdit(values.get(field, str(DEFAULT_CONFIG.get(f"{provider_id.upper()}_{field}", ""))))
+            key = PROVIDERS[provider_id].credential_key(field)
+            edit = QLineEdit(values.get(field, str(DEFAULT_CONFIG.get(key, ""))))
             if metadata.get("secret"):
                 edit.setEchoMode(QLineEdit.EchoMode.Password)
             bind_text(edit, metadata.get("hint", ""), method="setToolTip")

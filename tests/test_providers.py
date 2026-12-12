@@ -15,13 +15,16 @@ import requests
 os.environ["APPDATA"] = str(Path.cwd() / ".test-appdata")
 
 from config import runtime as config_manager
+from api import browser_cookie
 from api.deepseek import APIError
 from api.providers import configured_provider_ids, list_providers
 from api.providers.base import QuotaMetric, build_session
 from api.providers.codex import CodexProvider
 from api.providers.cursor import CursorProvider
 from api.providers.deepseek import DeepSeekProvider
-from api.providers.mimo import MiMoProvider
+from api.providers.mimo import MIMO_ACQUIRE_KEYS, MIMO_ACQUIRE_URL, MiMoProvider
+
+_MIMO_HOST = urlsplit(MIMO_ACQUIRE_URL).hostname or ""
 
 
 def response(payload, status=200):
@@ -714,6 +717,7 @@ class CursorProviderTests(unittest.TestCase):
                 ("claude", "Claude Code"),
                 ("openai", "OpenAI API"),
                 ("workbuddy", "WorkBuddy"),
+                ("antigravity", "Gemini"),
             ],
         )
 
@@ -869,7 +873,7 @@ class CursorProviderTests(unittest.TestCase):
         self.assertEqual(cached.activity_source, "cache")
 
     def test_error_mapping_and_messages_exclude_access_token(self):
-        cases = ((401, "AUTH_EXPIRED"), (403, "AUTH_EXPIRED"), (429, "RATE_LIMITED"), (503, "SERVER_ERROR"), (400, "UNKNOWN_ERROR"))
+        cases = ((401, "AUTH_EXPIRED"), (403, "PERMISSION_DENIED"), (429, "RATE_LIMITED"), (503, "SERVER_ERROR"), (400, "UNKNOWN_ERROR"))
         for status, expected in cases:
             with self.subTest(status=status):
                 provider = CursorProvider()
@@ -1030,16 +1034,59 @@ class MiMoProviderTests(unittest.TestCase):
         self.assertIn("cost_cny", usage_types)
 
     @patch("api.providers.mimo.config_manager.get")
+    def test_failed_recovery_is_shared_by_one_refresh_and_preserves_network_errors(self, get):
+        get.side_effect = self.config
+        provider = MiMoProvider()
+        provider._session.get = Mock(return_value=response({}, 401))
+        provider._session.post = Mock(return_value=response({}, 401))
+        with patch.object(provider, "_fetch_in_browser", side_effect=RuntimeError("NETWORK_TIMEOUT")) as recover:
+            self.assertEqual(provider.fetch_balance()[1].code, "NETWORK_TIMEOUT")
+            self.assertEqual(provider.fetch_summary()[1].code, "NETWORK_TIMEOUT")
+            with self.assertRaisesRegex(RuntimeError, "NETWORK_TIMEOUT"):
+                provider._post("/test", {})
+            recover.assert_called_once()
+            provider.reset_refresh_cache()
+            provider.fetch_balance()
+            self.assertEqual(recover.call_count, 2)
+        provider.close()
+
+    def test_mimo_inference_key_alone_does_not_start_session_recovery(self):
+        provider = MiMoProvider({"MIMO_API_KEY": "synthetic"})
+        try:
+            with patch.object(provider, "_fetch_in_browser") as recover:
+                self.assertFalse(provider.is_configured())
+                self.assertEqual(provider.fetch_balance()[1].code, "NOT_CONFIGURED")
+                recover.assert_not_called()
+        finally:
+            provider.close()
+
+    @patch("api.providers.mimo.config_manager.get")
+    def test_permission_denied_does_not_launch_browser(self, get):
+        get.side_effect = self.config
+        provider = MiMoProvider()
+        provider._session.get = Mock(return_value=response({}, 403))
+        with patch.object(provider, "_fetch_in_browser") as recover:
+            self.assertEqual(provider.fetch_balance()[1].code, "PERMISSION_DENIED")
+            recover.assert_not_called()
+        provider.close()
+
+    @patch("api.providers.mimo.config_manager.get")
     def test_body_auth_error_is_not_reported_as_zero(self, get):
         get.side_effect = self.config
         provider = MiMoProvider()
         provider._session.get = Mock(return_value=response({"code": 401, "data": None}))
-        with patch.object(
-            MiMoProvider, "_fetch_browser_context", side_effect=RuntimeError("BROWSER_NOT_READY")
+        for failure, expected in (
+            ("BROWSER_NOT_READY", "UNKNOWN_ERROR"),
+            ("CDP_COMMAND_TIMEOUT", "UNKNOWN_ERROR"),
+            ("AUTH_EXPIRED", "AUTH_EXPIRED"),
+            ("MIMO_COOKIE_EMPTY", "AUTH_EXPIRED"),
         ):
-            balance, error = provider.fetch_balance()
-        self.assertIsNone(balance)
-        self.assertEqual(error.code, "AUTH_EXPIRED")
+            provider.reset_refresh_cache()
+            with patch.object(MiMoProvider, "_fetch_browser_context", side_effect=RuntimeError(failure)):
+                balance, error = provider.fetch_balance()
+            self.assertIsNone(balance)
+            self.assertEqual(error.code, expected)
+        provider.close()
 
     @patch("api.providers.mimo.config_manager.get")
     def test_auth_error_uses_verified_browser_context_without_persisting_it(self, get):
@@ -1081,6 +1128,47 @@ class MiMoProviderTests(unittest.TestCase):
 
 
 class DeepSeekProviderTests(unittest.TestCase):
+    @patch("api.browser_cookie.open_chrome_session", side_effect=AssertionError("unexpected browser"))
+    @patch("api.providers.deepseek.official_api.get_balance")
+    def test_key_only_desktop_refresh_preserves_last_balance_during_outage(self, balance, browser):
+        from data.store import TokenData
+
+        config = {"ACTIVE_PROVIDER": "deepseek", "DEEPSEEK_API_KEY": "synthetic"}
+        balance.return_value = {"balance_infos": [{"currency": "CNY", "total_balance": "17.80"}]}
+        with patch.object(TokenData, "_provider_snapshots", {}), patch.object(TokenData, "_last_snapshot", None):
+            self.assertEqual(TokenData.test_connection(config).status, "ok")
+            data = TokenData.fetch(config=config)
+            self.assertEqual(data.status, "ok")
+            self.assertEqual(data.balance_cny, 17.8)
+            self.assertIsNone(data.today_tokens)
+            self.assertIsNone(data.monthly_cost_cny)
+            balance.side_effect = APIError("NETWORK_TIMEOUT", "balance", "timeout")
+            cached = TokenData.fetch(config=config)
+            self.assertTrue(cached.is_stale)
+            self.assertEqual(cached.balance_cny, data.balance_cny)
+            self.assertEqual(cached.last_success_at, data.last_success_at)
+            self.assertEqual(cached.refresh_error_codes, ("NETWORK_TIMEOUT",))
+        browser.assert_not_called()
+
+    @patch("api.providers.deepseek.official_api.get_balance")
+    def test_api_key_alone_refreshes_balance_without_platform_login(self, get_balance):
+        get_balance.return_value = {"balance_infos": [{"currency": "CNY", "total_balance": "0"}]}
+        provider = DeepSeekProvider({"DEEPSEEK_API_KEY": "synthetic"})
+        try:
+            provider._platform_session.get = Mock(side_effect=AssertionError("unexpected web login"))
+            amount, error = provider.fetch_balance()
+            self.assertIsNone(error)
+            self.assertEqual(amount.amount, 0)
+            self.assertEqual(provider.fetch_summary(), (None, None))
+            self.assertEqual(provider.fetch_payloads([(1, 2026)]), ([], []))
+            self.assertFalse(provider.supports_daily_usage)
+            self.assertFalse(provider.supports_estimated_minute_usage)
+            get_balance.side_effect = APIError("NETWORK_TIMEOUT", "balance", "timeout")
+            self.assertEqual(provider.fetch_balance()[1].code, "NETWORK_TIMEOUT")
+            provider._platform_session.get.assert_not_called()
+        finally:
+            provider.close()
+
     def provider_config(self):
         return {
             "DEEPSEEK_API_KEY": "",
@@ -1410,8 +1498,8 @@ class DeepSeekProviderTests(unittest.TestCase):
                 return fake_response
             return {"Browser": "Chrome/149"}
 
-        with patch.object(MiMoProvider, "_http_json", side_effect=fake_http):
-            got = MiMoProvider._pick_websocket_endpoint(9288)
+        with patch.object(browser_cookie, "_http_json", side_effect=fake_http):
+            got = browser_cookie._pick_websocket_endpoint(9288, _MIMO_HOST)
         self.assertEqual(got, "ws://127.0.0.1:9288/devtools/page/B")
         self.assertIn("/json", captured)
 
@@ -1429,8 +1517,8 @@ class DeepSeekProviderTests(unittest.TestCase):
         def fake_http(host: str, port: int, path: str, timeout: float) -> object:  # noqa: ARG001
             return fake_response
 
-        with patch.object(MiMoProvider, "_http_json", side_effect=fake_http):
-            got = MiMoProvider._pick_websocket_endpoint(9288)
+        with patch.object(browser_cookie, "_http_json", side_effect=fake_http):
+            got = browser_cookie._pick_websocket_endpoint(9288, _MIMO_HOST)
         # ``service_worker`` 不在可接受集合内，只能取 background_page。
         self.assertEqual(got, "ws://127.0.0.1:9288/devtools/page/A")
 
@@ -1444,22 +1532,22 @@ class DeepSeekProviderTests(unittest.TestCase):
         def fake_http(host: str, port: int, path: str, timeout: float) -> object:  # noqa: ARG001
             return fake_response
 
-        with patch.object(MiMoProvider, "_http_json", side_effect=fake_http):
+        with patch.object(browser_cookie, "_http_json", side_effect=fake_http):
             with self.assertRaises(RuntimeError) as ctx:
-                MiMoProvider._pick_websocket_endpoint(9288)
+                browser_cookie._pick_websocket_endpoint(9288, _MIMO_HOST)
         self.assertEqual(str(ctx.exception), "CDP_NO_PAGE_TARGET")
 
     def test_cdp_send_text_handles_broken_ws_url(self) -> None:
         """``_cdp_send_text`` 不应因非法 URL 或 socket 问题抛异常。"""
-        # 非法 scheme 不会建立连接；方法应安静返回。
-        MiMoProvider._cdp_send_text("http://127.0.0.1:1", {"id": 1, "method": "Browser.close"})
-        # 端口不可用；``socket.create_connection`` 抛 OSError 被内部吞掉。
-        MiMoProvider._cdp_send_text(
-            "ws://127.0.0.1:1/devtools/page/0000", {"id": 1, "method": "Browser.close"}
-        )
+        payload = {"id": 1, "method": "Browser.close"}
+        with patch("api.browser_cookie.socket.create_connection", side_effect=OSError) as connect:
+            browser_cookie._cdp_send_text("http://127.0.0.1:1", payload)
+            connect.assert_not_called()
+            browser_cookie._cdp_send_text("ws://127.0.0.1:1/devtools/page/0000", payload)
+            connect.assert_called_once()
 
     def test_format_cookie_string_relaxes_domain_and_strips_quotes(self) -> None:
-        """``_format_cookie_string`` 必须能识别 ``xiaomimimo.com`` 任意子域，
+        """``format_cookie_string`` 必须能识别 ``xiaomimimo.com`` 任意子域，
         并把 ``api-platform_ph`` 引号去掉；否则会导致请求头/URL 里
         出现 ``""...""`` 或被 domain 过滤掉。
         """
@@ -1470,7 +1558,9 @@ class DeepSeekProviderTests(unittest.TestCase):
             {"name": "_ga", "value": "GA1.2.0", "domain": "xiaomimimo.com"},  # 非关键字段，忽略
             {"name": "other_session", "value": "x", "domain": "other.example.com"},
         ]
-        got = MiMoProvider._format_cookie_string(cookies)
+        got = browser_cookie.format_cookie_string(
+            cookies, allowed_domains=("xiaomimimo.com",), cookie_names=MIMO_ACQUIRE_KEYS
+        )
         # api-platform_ph 必须去引号，并保留原本的百分编码。
         self.assertIn('api-platform_ph=abc%2Fdef%3D123', got)
         # serviceToken 和 userId 必须被包含（落在 ``xiaomimimo.com`` 子域上）。

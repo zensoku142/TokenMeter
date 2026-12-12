@@ -38,7 +38,7 @@ def make_provider():
     "status,code",
     [
         (401, "AUTH_EXPIRED"),
-        (403, "AUTH_EXPIRED"),
+        (403, "PERMISSION_DENIED"),
         (429, "RATE_LIMITED"),
         (503, "SERVER_ERROR"),
         (301, "HTTP_ERROR"),

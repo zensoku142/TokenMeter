@@ -9,7 +9,7 @@ from typing import cast
 
 import pyqtgraph as pg
 from PySide6.QtCore import QEvent, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -26,12 +26,15 @@ from shiboken6 import isValid
 from ui.i18n import bind_text, current_language, tr
 from ui.qt_panel import (
     MinuteUsageTooltip,
+    RoundedTrendBars,
+    adaptive_usage_bar_width,
     create_usage_navigator,
     create_usage_plot,
+    refresh_compact_usage_range,
     refresh_usage_plot_theme,
     show_usage_tooltip,
 )
-from ui.qt_theme import current_theme
+from ui.qt_theme import chart_color, current_theme
 
 
 class _TimeAxis(pg.AxisItem):
@@ -49,6 +52,8 @@ class _TimeAxis(pg.AxisItem):
 
 
 class TokenSpeedChart(QWidget):
+    VISIBLE_BUCKETS = 7
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._rows = []
@@ -56,9 +61,7 @@ class TokenSpeedChart(QWidget):
         self._interval = 5
         self._signature = None
         self._items = []
-        self._candles = []
-        self._wicks = []
-        self._candle_style = None
+        self._bars: RoundedTrendBars | None = None
         self._selected_model = None
         self._model_colors = {}
         self._hover_primary = {}
@@ -70,6 +73,7 @@ class TokenSpeedChart(QWidget):
         self._has_initial_range = False
         self._range_scope = None
         self._latest = None
+        self._latest_details = ""
         self._latest_cached = False
         self.legend_buttons = {}
         self._model_group = QButtonGroup(self)
@@ -77,11 +81,11 @@ class TokenSpeedChart(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(3)
-        toolbar = QHBoxLayout()
         self.legend_scroll = QScrollArea()
+        self.legend_scroll.setObjectName("speedLegendScroll")
         self.legend_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.legend_scroll.setWidgetResizable(True)
-        self.legend_scroll.setFixedHeight(26)
+        self.legend_scroll.setFixedHeight(20)
         self.legend_scroll.setMinimumWidth(60)
         self.legend_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.legend_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -94,41 +98,53 @@ class TokenSpeedChart(QWidget):
         self.legend_layout.addStretch(1)
         self.legend_scroll.setWidget(self.legend_content)
         self._legend_viewport = self.legend_scroll.viewport()
+        # QScrollArea 默认会给内容层填充 Base 色，磨砂面板中不能继承这块系统底色。
+        self.legend_content.setAutoFillBackground(False)
+        self._legend_viewport.setAutoFillBackground(False)
         self._legend_viewport.installEventFilter(self)
-        toolbar.addWidget(self.legend_scroll, 1)
-        direction = bind_text(QLabel(), "实心升 · 空心降")
-        direction.setObjectName("muted")
-        toolbar.addWidget(direction)
-        self.ma_label = QLabel("MA5")
-        bind_text(self.ma_label, "最近 5 个有效时段末次速度的平均值", method="setToolTip")
-        toolbar.addWidget(self.ma_label)
-        toolbar.addStretch()
-        self.summary = QLabel()
-        self.summary.setObjectName("activitySummary")
-        toolbar.addWidget(self.summary)
-        layout.addLayout(toolbar)
+        layout.addWidget(self.legend_scroll)
         self.state_label = QLabel()
         self.state_label.setObjectName("minuteUsageState")
         self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.state_label.setWordWrap(True)
         layout.addWidget(self.state_label, 1)
-        self.plot = create_usage_plot(y_axis=pg.AxisItem(orientation="left"))
-        self.plot.setMinimumHeight(90)
+        self.chart_body = QWidget()
+        body_layout = QHBoxLayout(self.chart_body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(10)
+        reading = QVBoxLayout()
+        reading.setSpacing(2)
+        reading.addStretch()
+        self.latest_value = QLabel()
+        self.latest_value.setObjectName("metricValue")
+        self.summary = QLabel()
+        self.summary.setObjectName("metricDetail")
+        reading.addWidget(self.latest_value)
+        reading.addWidget(self.summary)
+        reading.addStretch()
+        body_layout.addLayout(reading)
+        charts = QVBoxLayout()
+        charts.setSpacing(3)
+        body_layout.addLayout(charts, 1)
+        self.plot = create_usage_plot(compact=True)
+        self.plot.setMinimumHeight(70)
         self.plot.setAxisItems({"bottom": _TimeAxis(orientation="bottom")})
-        self.plot.getAxis("left").setLabel("tok/s")
+        self.plot.getAxis("bottom").setHeight(16)
+        self.plot.getAxis("bottom").setStyle(tickLength=0, tickTextOffset=2)
+        self.plot.getAxis("bottom").setTickFont(self.plot.getAxis("left").style["tickFont"])
+        self.plot.hideAxis("left")
+        self.plot.showGrid(x=False, y=False)
         self.plot.getViewBox().setLimits(xMin=-0.5, yMin=0, minXRange=1)
-        self.plot.getViewBox().sigResized.connect(self._update_candle_width)
+        self.plot.getViewBox().sigResized.connect(self._update_bar_width)
         self._plot_viewport = self.plot.viewport()
         self._plot_viewport.installEventFilter(self)
-        layout.addWidget(self.plot, 1)
-        self.navigator, self.region = create_usage_navigator()
-        self.navigator.setAxisItems({"bottom": _TimeAxis(orientation="bottom")})
-        self.navigator.getAxis("bottom").setHeight(15)
-        self.navigator.getAxis("bottom").setTickFont(QFont("Microsoft YaHei UI", 7))
+        charts.addWidget(self.plot, 1)
+        layout.addWidget(self.chart_body, 1)
+        self.navigator, self.region = create_usage_navigator(compact=True)
         self.navigator.getViewBox().setLimits(xMin=-0.5, yMin=0)
         self.region.sigRegionChanged.connect(self._on_region_changed)
         self.plot.getViewBox().sigXRangeChanged.connect(self._on_main_range_changed)
-        layout.addWidget(self.navigator)
+        charts.addWidget(self.navigator)
         self.tooltip = MinuteUsageTooltip(self.plot, speed_mode=True)
         # 合并高频鼠标事件；禁用散点原生 hover 后，不再重复命中测试、重绘符号和设置系统提示。
         scene = cast(pg.GraphicsScene, self.plot.scene())
@@ -178,7 +194,7 @@ class TokenSpeedChart(QWidget):
         self._latest = latest
         self._latest_cached = status in {"failed", "storage_error"}
         details = f"{latest[0]:%Y-%m-%d %H:%M:%S} · {latest[1]}" if latest else ""
-        bind_text(self.summary, lambda: f"<p>{escape(tr('最近显示所选日期最后一次可计速请求；未完成、输出不足 200 Token 或耗时不足 1 秒的请求不计入。'))}<br>{escape(details)}</p>", method="setToolTip")
+        self._latest_details = details
         self._refresh_model_colors()
         models = list(self._model_colors)
         # 刷新时保留选择；首次加载或原模型已无有效请求时，使用输出量最多的模型，避免空图。
@@ -213,7 +229,7 @@ class TokenSpeedChart(QWidget):
             samples = sorted(values.pop("samples"), key=lambda row: row["timestamp"])
             speeds = [row["output"] * 1000 / row["duration"] for row in samples]
             self._points.append({"minute": minute, "model": model, **values,
-                                 "speed": speeds[-1], "first": speeds[0], "high": max(speeds), "low": min(speeds),
+                                 "speed": speeds[-1], "high": max(speeds),
                                  "first_token_ms": samples[-1]["first_token_ms"]})
         # 与分时稀疏视图一致：横轴只保留有用量的时段，标签仍显示真实时间。
         minutes = sorted({point["minute"] for point in self._points})
@@ -225,84 +241,36 @@ class TokenSpeedChart(QWidget):
         for item in self._items:
             self.plot.removeItem(item)
         self._items = []
-        self._candles = []
-        self._wicks = []
-        self._candle_style = None
-        self._ma_line = None
+        self._bars = None
         self._hover_marker = None
         self.navigator.clear()
         self.navigator.addItem(self.region)
-        self.navigator.getAxis("bottom").minutes = minutes
-        self.navigator.getAxis("bottom").picture = None
-        self.plot.setVisible(bool(self._points))
-        self.navigator.setVisible(bool(self._points))
+        self.chart_body.setVisible(bool(self._points))
+        self.navigator.setVisible(len(self._points) > self.VISIBLE_BUCKETS)
         self.state_label.setVisible(not self._points)
         if not self._points:
-            self.ma_label.hide()
             self._set_summary(None, None)
             return
         # 汇总分子和分母，不能平均每条请求的 tok/s；并行请求也不会被混算成吞吐量。
         average = sum(row["output"] for row in rows) * 1000 / sum(row["duration"] for row in rows)
         peak = max(point["high"] for point in self._points)
         self._set_summary(average, peak)
-        # K 线、均线、导航和悬停均使用当前模型，避免跨模型衔接造成速度跳变。
+        # 主图和导航都使用当前模型的实际时段读数，避免跨模型衔接造成速度跳变。
         primary = self._points
         self._hover_primary = {point["x"]: point for point in primary}
-        candles = defaultdict(list)
-        for index, point in enumerate(primary):
-            # 用前一有效时段的末次速度作为起点；首个时段使用自己的首个请求速度。
-            opening = primary[index - 1]["speed"] if index else point["first"]
-            point["open"] = opening
-            point["high"] = max(point["high"], opening)
-            point["low"] = min(point["low"], opening)
-            candles[(point["model"], point["speed"] >= opening)].append(point)
-        for (model, rising), points in candles.items():
-            color = self._model_colors[model]
-            wick_x, wick_y = [], []
-            for point in points:
-                wick_x.extend((point["x"], point["x"], float("nan")))
-                wick_y.extend((point["low"], point["high"], float("nan")))
-            wick = pg.PlotDataItem(wick_x, wick_y, pen=pg.mkPen(color, width=1.2), connect="finite", antialias=True)
-            fill = QColor(color)
-            fill.setAlphaF(color.alphaF() * 0.7)
-            bars = pg.BarGraphItem(x=[point["x"] for point in points],
-                                   y0=[min(point["open"], point["speed"]) for point in points],
-                                   height=[abs(point["speed"] - point["open"]) for point in points],
-                                   width=0.55, pen=pg.mkPen(color, width=1.1),
-                                   brush=pg.mkBrush(fill) if rising else pg.mkBrush(None))
-            self.plot.addItem(wick)
-            self.plot.addItem(bars)
-            self._items.extend((wick, bars))
-            self._wicks.append(wick)
-            self._candles.append(bars)
-        self.ma_label.setVisible(len(primary) >= 5)
-        if len(primary) >= 5:
-            # MA5 仅从第五个有效时段开始，不把缺失时段补零，也不修改请求速度。
-            self._ma_line = pg.PlotDataItem(
-                [primary[index]["x"] for index in range(4, len(primary))],
-                [sum(point["speed"] for point in primary[index - 4:index + 1]) / 5
-                 for index in range(4, len(primary))],
-                pen=pg.mkPen(self._ma_color(), width=0.8), antialias=True,
-            )
-            self._ma_line.setZValue(5)
-            self.plot.addItem(self._ma_line)
-            self._items.append(self._ma_line)
-        nav_color = QColor(current_theme().accent)
-        nav_color.setAlpha(190)
-        self.navigator.addItem(pg.BarGraphItem(x=[point["x"] for point in primary],
-                               height=[point["speed"] for point in primary], width=0.8,
-                               pen=None, brush=pg.mkBrush(nav_color)))
-        # 密集时段通过悬停逐点查看，避免常驻圆点遮住 K 线。
-        visible_points = primary if len(minutes) <= 24 else []
-        color = self._model_colors[self._selected_model]
-        dots = pg.ScatterPlotItem(
-            spots=[{"pos": (point["x"], point["speed"]), "data": point} for point in visible_points],
-            # Qt/PySide 部分版本的缓存散点绘制参数不兼容；少量点直接绘制更可靠。
-            size=6, pen=pg.mkPen(color), brush=pg.mkBrush(color), antialias=True, tip=None, useCache=False,
+        tokens = current_theme()
+        bar_x = [point["x"] for point in primary]
+        speeds = [point["speed"] for point in primary]
+        neutral = pg.mkBrush(chart_color(tokens, 0.32 if tokens.name == "dark" else 0.22))
+        self._bars = RoundedTrendBars(
+            x=bar_x, height=speeds, width=0.7, pen=None,
+            brushes=[neutral] * (len(speeds) - 1) + [pg.mkBrush(tokens.accent)],
         )
-        dots.setAcceptHoverEvents(False)
-        self.plot.addItem(dots)
-        self._items.append(dots)
+        self.plot.addItem(self._bars)
+        self._items.append(self._bars)
+        nav_color = QColor(tokens.accent)
+        nav_color.setAlpha(96)
+        self.navigator.addItem(pg.BarGraphItem(x=bar_x, height=speeds, width=0.8, pen=None, brush=pg.mkBrush(nav_color)))
         self._hover_marker = pg.ScatterPlotItem(size=9, antialias=True, tip=None, useCache=False)
         self._hover_marker.setAcceptHoverEvents(False)
         self._hover_marker.setZValue(10)
@@ -323,7 +291,7 @@ class TokenSpeedChart(QWidget):
             end = max(-0.5 + width, min(high, end))
             low = end - width
         else:
-            end, low = high, max(-0.5, high - 24)
+            end, low = high, max(-0.5, high - self.VISIBLE_BUCKETS)
             self._has_initial_range = True
         self._syncing_region = True
         try:
@@ -333,7 +301,7 @@ class TokenSpeedChart(QWidget):
         finally:
             self._syncing_region = False
         self.plot.getViewBox().setYRange(0, max(1, peak * 1.15), padding=0)
-        self._update_candle_width()
+        self._update_bar_width()
 
     def _on_region_changed(self):
         if self._syncing_region:
@@ -342,7 +310,7 @@ class TokenSpeedChart(QWidget):
         try:
             low, high = self.region.getRegion()
             self.plot.getViewBox().setXRange(low, high, padding=0)
-            self._update_candle_width()
+            self._update_bar_width()
         finally:
             self._syncing_region = False
 
@@ -353,7 +321,18 @@ class TokenSpeedChart(QWidget):
         peak_text = "--" if peak is None else f"≈{peak:.1f}"
         source = ("缓存 {latest} · 均速 {average} · 峰值 {peak} tok/s" if self._latest_cached
                   else "最近 {latest} · 均速 {average} · 峰值 {peak} tok/s")
-        bind_text(self.summary, lambda: tr(source, latest=latest_text, average=average_text, peak=peak_text))
+        selected = self._points[-1]["speed"] if self._points else None
+        speed_text = f"{selected:.1f}".rstrip("0").rstrip(".") if selected is not None else ""
+        self.latest_value.setText(f"{speed_text} t/s" if speed_text else "--")
+        bind_text(self.summary, lambda: tr("均速 {average}", average=average_text))
+
+        def tooltip():
+            heading = tr(source, latest=latest_text, average=average_text, peak=peak_text)
+            detail = tr("最近显示所选日期最后一次可计速请求；未完成、输出不足 200 Token 或耗时不足 1 秒的请求不计入。")
+            return f"<p>{escape(heading)}<br>{escape(detail)}<br>{escape(self._latest_details)}</p>"
+
+        for label in (self.latest_value, self.summary):
+            bind_text(label, tooltip, method="setToolTip")
 
     def _on_main_range_changed(self, _view, values):
         if self._syncing_region:
@@ -361,31 +340,18 @@ class TokenSpeedChart(QWidget):
         self._syncing_region = True
         try:
             self.region.setRegion(values)
-            self._update_candle_width()
+            self._update_bar_width()
         finally:
             self._syncing_region = False
 
-    def _update_candle_width(self):
-        if not self._candles:
+    def _update_bar_width(self):
+        if self._bars is None:
             return
-        low, high = self.plot.getViewBox().viewRange()[0]
-        view_width = max(1, self.plot.getViewBox().width())
-        pitch = view_width / max(high - low, 0.001)
-        # 以每个时段的屏幕间距控制实体和线宽，密集时保留空隙；缩放不改变任何数据。
-        width = min(9.0, pitch * 0.56) / pitch
-        pen_width = 0.45 if pitch < 4 else 0.7 if pitch < 8 else 1.0
-        style = (width, pen_width)
-        if self._candle_style is not None and abs(style[0] - self._candle_style[0]) < 0.0001 and style[1] == self._candle_style[1]:
-            return
-        self._candle_style = style
-        for candle in self._candles:
-            pen = pg.mkPen(candle.opts["pen"])
-            pen.setWidthF(pen_width)
-            candle.setOpts(width=width, pen=pen)
-        for wick in self._wicks:
-            pen = pg.mkPen(wick.opts["pen"])
-            pen.setWidthF(pen_width)
-            wick.setPen(pen)
+        view = self.plot.getViewBox()
+        low, high = view.viewRange()[0]
+        width = adaptive_usage_bar_width(low, high, view.width())
+        if abs(cast(float, self._bars.opts["width"]) - width) > 0.0001:
+            self._bars.setOpts(width=width)
 
     def _refresh_model_colors(self):
         totals = defaultdict(int)
@@ -396,12 +362,6 @@ class TokenSpeedChart(QWidget):
         self._model_colors = {
             model: QColor(accent) for model in sorted(totals, key=lambda name: (-totals[name], name))
         }
-
-    def _ma_color(self):
-        # 均线沿用主题色并降低不透明度，避免压过 K 线。
-        color = QColor(current_theme().accent)
-        color.setAlpha(110)
-        return color
 
     def _update_legend(self, models):
         for model in set(self.legend_buttons) - set(models):
@@ -488,11 +448,10 @@ class TokenSpeedChart(QWidget):
         pixel_x, pixel_y = abs(pixel_x), abs(pixel_y)
         closest = None
         point = self._hover_primary.get(round(mouse.x()))
-        if point is not None:
+        if point is not None and self._bars is not None:
             dx = abs(mouse.x() - point["x"]) / pixel_x
-            low, high = point["low"], point["high"]
-            dy = max(low - mouse.y(), 0, mouse.y() - high) / pixel_y
-            if dx <= max(10, self._candles[0].opts["width"] / (2 * pixel_x) + 2) and dy <= 10:
+            dy = max(0, mouse.y() - point["speed"]) / pixel_y
+            if dx <= max(10, self._bars.opts["width"] / (2 * pixel_x) + 2) and dy <= 10:
                 closest = point
         if closest is None:
             self._hide_hover()
@@ -509,8 +468,11 @@ class TokenSpeedChart(QWidget):
                 self._hover_marker.setData([{"pos": (point["x"], point["speed"])}],
                                            pen=pg.mkPen(color), brush=pg.mkBrush(color))
                 self._hover_marker.show()
+            index = point["x"]
+            # MA5 移入提示，沿用最近五个有效时段的末次速度，空闲时段不补零。
+            mean = sum(row["speed"] for row in self._points[index - 4:index + 1]) / 5 if index >= 4 else None
             self.tooltip.set_speed_values(point["minute"], min(1439, point["minute"] + self._interval - 1),
-                                          point["model"], point["speed"], point["first_token_ms"])
+                                          point["model"], point["speed"], point["first_token_ms"], average_5=mean)
         # 同一节点移动只更新坐标，避免反复格式化文字、激活布局和调整提示尺寸。
         show_usage_tooltip(self.plot, self.tooltip, local, refresh_layout=changed)
 
@@ -524,11 +486,8 @@ class TokenSpeedChart(QWidget):
     def refresh_theme(self):
         refresh_usage_plot_theme(self.plot)
         refresh_usage_plot_theme(self.navigator)
-        self.ma_label.setStyleSheet(f"color: {self._ma_color().name()}; font-size: 10px;")
-        self.region.setBrush(pg.mkBrush(QColor(current_theme().accent_soft)))
-        for line in self.region.lines:
-            line.setPen(pg.mkPen(current_theme().accent, width=1.4))
-        self.plot.getAxis("left").setLabel("tok/s", color=current_theme().subtext)
+        self.plot.getAxis("bottom").setPen(pg.mkPen(None))
+        refresh_compact_usage_range(self.region)
         self._refresh_model_colors()
         self._update_legend(list(self._model_colors))
         self.render()

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 import requests
 
 from api.providers.workbuddy import WorkBuddyProvider
@@ -93,6 +94,36 @@ def test_workbuddy_partial_refresh_keeps_fresh_balance_and_marks_usage_as_cached
     assert data.statistics_source == "cache"
     assert data.quota_statistics[1].value == "0.25"
     assert [error.code for error in data.errors] == ["USAGE_INCOMPLETE"]
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_usage_denial_keeps_current_balance_and_retries_next_refresh(monkeypatch, status):
+    session = Mock()
+    session.post.side_effect = [
+        response({"TotalCredits": "500"}), response(status=status),
+        response({"TotalCredits": "499"}), response({"data": [], "total": 0}),
+    ]
+    monkeypatch.setattr("api.providers.workbuddy.build_session", lambda: session)
+    config = validate_config(CONFIG)
+    partial = TokenData.fetch(config=config)
+    assert partial.quota_metrics[0].value == "500"
+    assert partial.quota_source == "interface"
+    assert [error.code for error in partial.errors] == ["USAGE_ACCESS_DENIED"]
+    recovered = TokenData.fetch(config=config)
+    assert recovered.status == "ok"
+    assert recovered.quota_metrics[0].value == "499"
+
+
+@pytest.mark.parametrize(("status", "expected"), [(401, "AUTH_EXPIRED"), (403, "PERMISSION_DENIED")])
+def test_workbuddy_balance_distinguishes_missing_auth_from_refused_access(monkeypatch, status, expected):
+    session = Mock()
+    session.post.return_value = response(status=status)
+    monkeypatch.setattr("api.providers.workbuddy.build_session", lambda: session)
+    provider = WorkBuddyProvider(CONFIG)
+    quota, error = provider.fetch_quota()
+    assert quota is None
+    assert error.code == expected
+    assert session.post.call_count == 1
 
 
 def test_workbuddy_reconnects_after_login_and_validates_after_browser_exit(monkeypatch):

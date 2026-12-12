@@ -486,27 +486,33 @@ def _rows(payloads: list[dict[str, Any]]):
                 if not isinstance(usages, list):
                     continue
                 for usage in usages:
-                    if not isinstance(usage, dict):
+                    # 非字符串转成 "[]" 等名称后仍会被历史统计当作额外的 Token 类型。
+                    if not isinstance(usage, dict) or not isinstance(usage.get("type"), str):
                         continue
-                    token_type = str(usage.get("type", "")).strip()
-                    try:
-                        amount = Decimal(str(usage.get("amount", "0")))
-                    except (InvalidOperation, ValueError):
-                        continue
-                    # 非有限值会污染同模型合计，甚至使正常 Token 行一起回滚；聚合前跳过。
-                    if not amount.is_finite():
-                        continue
+                    token_type = usage["type"].strip()
                     if token_type:
-                        yield usage_date, model, token_type, amount
+                        yield usage_date, model, token_type, usage.get("amount")
 
 
 def _aggregated_rows(payloads: list[dict[str, Any]]):
     totals: dict[tuple[str, str, str], Decimal] = {}
-    for usage_date, model, token_type, amount in _rows(payloads):
+    normalized = False
+    for usage_date, model, token_type, raw in _rows(payloads):
+        # 即使总费用缺失或损坏，cost_cny 仍表明这是混合载荷，不能把 Token 当旧格式金额。
+        if token_type == "cost_cny":
+            normalized = True
+        if raw is None or raw == "":
+            continue
+        try:
+            amount = Decimal(str(raw))
+        except (InvalidOperation, ValueError):
+            continue
+        # 忽略无效值以保留缓存；只有显式的零才能清零。
+        if not amount.is_finite():
+            continue
         key = (usage_date, model, token_type)
         totals[key] = totals.get(key, Decimal("0")) + amount
-    for (usage_date, model, token_type), amount in totals.items():
-        yield usage_date, model, token_type, amount
+    return totals, normalized
 
 
 def save_usage(
@@ -518,11 +524,14 @@ def save_usage(
     costs_are_normalized: bool = False,
 ) -> None:
     fetched_at = datetime.now().isoformat(timespec="seconds")
-    amount_rows = list(_aggregated_rows(amount_payloads))
-    cost_rows = list(_aggregated_rows(cost_payloads))
-    normalized_models = {(row[0], row[1]) for row in cost_rows if row[2] == "cost_cny"}
+    amount_rows, normalized = _aggregated_rows(amount_payloads)
+    # 采集器通常传入同一份明细。旧接口分开传入用量和费用时仍各自聚合。
+    if amount_payloads is cost_payloads:
+        cost_rows = amount_rows
+    else:
+        cost_rows, normalized = _aggregated_rows(cost_payloads)
     with _connect() as connection:
-        for usage_date, model, token_type, amount in amount_rows:
+        for (usage_date, model, token_type), amount in amount_rows.items():
             if token_type == "cost_cny":
                 continue
             connection.execute(
@@ -534,16 +543,15 @@ def save_usage(
                        fetched_at = excluded.fetched_at""",
                 (usage_date, model, token_type, int(amount), fetched_at, provider),
             )
-        for usage_date, model in normalized_models:
-            # 新格式是该日该模型的完整费用；清掉旧 Token 分项费用，保留 Token 数避免升级后重复计费。
-            connection.execute(
-                "UPDATE daily_usage SET cost_cny = '0' WHERE provider = ? AND usage_date = ? AND model = ? AND token_type != 'cost_cny'",
-                (provider, usage_date, model),
-            )
-        for usage_date, model, token_type, amount in cost_rows:
-            # 采集器传入的是混合用量，缺失 cost_cny 不能把 Token 当费用；旧版独立金额载荷仍兼容。
-            if (costs_are_normalized or normalized_models) and token_type != "cost_cny":
+        for (usage_date, model, token_type), amount in cost_rows.items():
+            if (costs_are_normalized or normalized) and token_type != "cost_cny":
                 continue
+            # 新格式是该日该模型的完整费用；清掉旧 Token 分项费用，保留 Token 数避免升级后重复计费。
+            if token_type == "cost_cny":
+                connection.execute(
+                    "UPDATE daily_usage SET cost_cny = '0' WHERE provider = ? AND usage_date = ? AND model = ? AND token_type != 'cost_cny'",
+                    (provider, usage_date, model),
+                )
             connection.execute(
                 """INSERT INTO daily_usage
                        (usage_date, model, token_type, cost_cny, fetched_at, provider)
@@ -1202,8 +1210,17 @@ def minute_usage_dates(provider: str, *, populated_only: bool = False) -> list[s
     """读取指定提供商仍保留分时缓存的日期，按日期升序返回。"""
     with _connect() as connection:
         if populated_only:
+            # 同一天可有 4,320 条记录。沿 (provider, usage_date) 索引逐日跳转，
+            # 避免每次刷新为日期选择器扫描全部分钟；无下一日时 MIN 返回 NULL。
             return [str(row[0]) for row in connection.execute(
-                "SELECT DISTINCT usage_date FROM minute_usage WHERE provider = ? ORDER BY usage_date",
+                """WITH RECURSIVE days(day) AS (
+                       SELECT MIN(usage_date) FROM minute_usage WHERE provider = ?1
+                       UNION ALL
+                       SELECT (SELECT MIN(usage_date) FROM minute_usage
+                                WHERE provider = ?1 AND usage_date > days.day)
+                         FROM days WHERE day IS NOT NULL
+                   )
+                   SELECT day FROM days WHERE day IS NOT NULL ORDER BY day""",
                 (provider,),
             )]
         rows = connection.execute(

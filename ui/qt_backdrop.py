@@ -6,7 +6,7 @@ import ctypes
 import sys
 from ctypes import wintypes
 
-from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtGui import QGuiApplication
 
 
 class ACCENT_POLICY(ctypes.Structure):
@@ -36,12 +36,6 @@ DWMWA_BORDER_COLOR = 34
 DWMWA_COLOR_DEFAULT = 0xFFFFFFFF
 DWMWA_COLOR_NONE = 0xFFFFFFFE
 SM_REMOTESESSION = 0x1000
-
-
-def _acrylic_gradient(tint: str) -> int:
-    """AABBGGRR with alpha 1: DWM pulls the backdrop luminosity toward this color; Qt paints the visible tint."""
-    color = QColor(tint)
-    return 0x01000000 | (color.blue() << 16) | (color.green() << 8) | color.red()
 
 
 def _set_dwm_attribute(dwm, hwnd: int, attribute: int, value: int) -> bool:
@@ -83,7 +77,7 @@ def transparency_allowed() -> bool:
         return False
 
 
-def set_window_acrylic(hwnd: int, enabled: bool, tint: str = "#000000") -> bool:
+def set_window_acrylic(hwnd: int, enabled: bool) -> bool:
     """Enable or disable Windows 11 acrylic blur-behind for a native window handle."""
     if sys.platform != "win32" or not hwnd:
         return False
@@ -114,19 +108,17 @@ def set_window_acrylic(hwnd: int, enabled: bool, tint: str = "#000000") -> bool:
             )
             # 系统给圆角窗口加的 1px 深灰描边会在玻璃外圈画出一道灰线，改由面板自己画浅色边缘。
             _set_dwm_attribute(dwm, hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE)
-            policy = ACCENT_POLICY(
-                ACCENT_ENABLE_ACRYLICBLURBEHIND,
-                2,
-                _acrylic_gradient(tint),
-                0,
-            )
+            # 与独立样窗一致：DWM 只做背景模糊，Qt 单独着色，避免固定灰色压平桌面的明暗和色彩。
+            policy = ACCENT_POLICY(ACCENT_ENABLE_ACRYLICBLURBEHIND, 0, 0, 0)
             data = WINDOWCOMPOSITIONATTRIBDATA(
                 WCA_ACCENT_POLICY,
                 ctypes.pointer(policy),
                 ctypes.sizeof(policy),
             )
-            return bool(set_composition(wintypes.HWND(hwnd), ctypes.byref(data)))
+            if set_composition(wintypes.HWND(hwnd), ctypes.byref(data)):
+                return True
 
+        # 启用失败也清理可能残留的系统材质和边框，普通透明回退由 Qt 接管。
         policy = ACCENT_POLICY(ACCENT_DISABLED, 0, 0, 0)
         data = WINDOWCOMPOSITIONATTRIBDATA(
             WCA_ACCENT_POLICY,
