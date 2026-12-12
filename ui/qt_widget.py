@@ -1235,16 +1235,7 @@ class FloatingWidget(QWidget):
         if self._edge_snapped:
             self._edge_unsnap()
             width, height = self._compact_dims()
-            work = self._work_area()
-            x, y = self.x(), self.y()
-            if x < work.left:
-                x = work.left
-            elif x + width > work.right:
-                x = work.right - width
-            if y < work.top:
-                y = work.top
-            elif y + height > work.bottom:
-                y = work.bottom - height
+            x, y = clamp_window(self.x(), self.y(), width, height, self._work_area(), margin=0)
             self.move(x, y)
         self._drag_origin = point
         self._window_origin = self.pos()
@@ -1315,10 +1306,7 @@ class FloatingWidget(QWidget):
         config_manager.save_widget_size(self._compact_size())
 
     def _work_area(self):
-        # Use Qt's availableGeometry() directly; it returns logical pixels
-        # matching self.x()/self.y().  Do NOT fall through to the Win32
-        # GetMonitorInfoW helper — that function returns physical pixels
-        # and breaks edge-snap on any system with DPI scaling != 100%.
+        # Qt 工作区与窗口坐标使用相同的逻辑像素，混用 Win32 物理像素会造成高 DPI 贴边偏移。
         frame = self.frameGeometry()
         if self._edge_snapped and self._edge_direction == "left":
             probe = QPoint(frame.right(), frame.center().y())
@@ -1338,13 +1326,10 @@ class FloatingWidget(QWidget):
         )
 
     def _clamp_to_work_area(self) -> None:
-        work = self._work_area()
-        if self._expanded:
-            x, y = clamp_window(self.x(), self.y(), self.width(), self.height(), work)
-        else:
-            width, height = self._compact_dims()
-            # 自由拖拽仍需限制在工作区内，避免悬浮球被拖出屏幕后无法找回。
-            x, y = clamp_window(self.x(), self.y(), width, height, work)
+        width, height = (self.width(), self.height()) if self._expanded else self._compact_dims()
+        x, y = clamp_window(self.x(), self.y(), width, height, self._work_area())
+        if not self._expanded:
+            # 面板展开时的位置不应覆盖悬浮球的锚点。
             config_manager.save_widget_position(x, y)
         self.move(x, y)
 
@@ -2803,16 +2788,7 @@ class FloatingWidget(QWidget):
             )
         elif self._edge_snapped:
             # 贴边隐藏时不要保存隐藏坐标；改为保存边缘的"边缘完整显示位置"
-            work = self._work_area()
-            x, y = self.x(), self.y()
-            if x < work.left:
-                x = work.left
-            elif x + width > work.right:
-                x = work.right - width
-            if y < work.top:
-                y = work.top
-            elif y + height > work.bottom:
-                y = work.bottom - height
+            x, y = clamp_window(self.x(), self.y(), width, height, self._work_area(), margin=0)
         else:
             x, y = self.x(), self.y()
         config_manager.save_widget_position(x, y)

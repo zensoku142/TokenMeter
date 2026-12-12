@@ -1245,6 +1245,36 @@ def test_minute_chart_arbitrary_interval_aligns_to_midnight_and_clips_last_bucke
     chart.close()
 
 
+def test_every_minute_belongs_to_one_bucket_and_preserves_totals():
+    chart = MinuteUsageChart()
+    rows = [{"minute": minute, "token_type": "RESPONSE_TOKEN", "token_amount": 1}
+            for minute in range(1440)]
+    # 7adff28 / 404c0d3：跨小时和末尾不足一个间隔时，分时合计必须与原始分钟一致。
+    costs = [{"minute": minute, "cost_cny": "0.01"} for minute in range(1440)]
+    for interval in range(1, 61):
+        chart.set_rows(rows, "recorded", interval_minutes=interval, cost_rows=costs)
+        covered = []
+        for index, start in enumerate(chart._bucket_starts):
+            minutes = range(start, chart._bucket_end(index) + 1)
+            assert 1 <= len(minutes) <= interval
+            assert chart._values["RESPONSE_TOKEN"][index] == len(minutes)
+            assert chart._cost_values[index] == len(minutes) * Decimal("0.01")
+            assert all(chart._bucket_index_for_minute(m) == index for m in minutes)
+            covered.extend(minutes)
+        assert covered == list(range(1440))
+    chart.close()
+
+
+def test_malformed_minute_samples_do_not_hide_valid_neighbors():
+    chart = MinuteUsageChart()
+    valid = dict(minute=42, token_type="RESPONSE_TOKEN", token_amount=2)
+    for bad in (float("inf"), float("nan"), "broken", [], {}):
+        rows = [valid, dict(valid, minute=bad), dict(valid, token_amount=bad), valid]
+        chart.set_rows(rows, "recorded", cost_rows=rows, model_rows=rows)
+        assert sum(chart._values["RESPONSE_TOKEN"]) == 4
+    chart.close()
+
+
 def test_minute_chart_switches_between_bar_and_line_rendering():
     chart = MinuteUsageChart()
     rows = [

@@ -24,7 +24,8 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from ui.i18n import bind_text, current_language, tr
-from ui.qt_panel import (
+from ui.qt_theme import chart_color, current_theme
+from ui.usage_chart import (
     MinuteUsageTooltip,
     RoundedTrendBars,
     adaptive_usage_bar_width,
@@ -34,7 +35,6 @@ from ui.qt_panel import (
     refresh_usage_plot_theme,
     show_usage_tooltip,
 )
-from ui.qt_theme import chart_color, current_theme
 
 
 class _TimeAxis(pg.AxisItem):

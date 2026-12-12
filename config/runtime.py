@@ -192,16 +192,7 @@ def config_dir() -> Path:
     return CONFIG_DIR
 
 
-CONFIG_DIR = DEFAULT_CONFIG_DIR.resolve(strict=False)
 _location_state: dict[str, Any] = {}
-WIDGET_STATE_PATH = CONFIG_DIR / "widget-state.json"
-PANEL_LAYOUT_PATH = CONFIG_DIR / "panel-layout.json"
-CONFIG_PATH = CONFIG_DIR / "config.json"
-LOG_PATH = CONFIG_DIR / "TokenSpider.log"
-UPDATE_STATE_PATH = CONFIG_DIR / "update-state.json"
-UPDATE_CACHE_DIR = CONFIG_DIR / "updates"
-PENDING_UPDATE_CLEANUP_PATH = CONFIG_DIR / "pending-update-cleanup.json"
-UPDATER_LOG_PATH = CONFIG_DIR / "TokenScopeUpdater.log"
 LEGACY_CONFIG_PATH = app_dir() / "config.py"
 _config: dict[str, Any] = DEFAULT_CONFIG.copy()
 _logger_ready = False
@@ -221,6 +212,10 @@ def _set_runtime_paths(config_dir: Path) -> None:
     UPDATE_CACHE_DIR = CONFIG_DIR / "updates"
     PENDING_UPDATE_CLEANUP_PATH = CONFIG_DIR / "pending-update-cleanup.json"
     UPDATER_LOG_PATH = CONFIG_DIR / "TokenScopeUpdater.log"
+
+
+# 导入模块时先提供默认路径，初始化解析迁移目录后再统一更新，避免两套文件名漂移。
+_set_runtime_paths(DEFAULT_CONFIG_DIR.resolve(strict=False))
 
 
 def initialize() -> None:

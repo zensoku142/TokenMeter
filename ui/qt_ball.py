@@ -105,12 +105,7 @@ class CodexLiquidMotion:
     """Fixed-step, acceleration-driven motion for the Codex liquid surface."""
 
     def __init__(self) -> None:
-        self.angle = 0.0
-        self.angular_velocity = 0.0
-        self.target_angle = 0.0
-        self.external_acceleration_x = 0.0
-        self.external_acceleration_y = 0.0
-        self._accumulator = 0.0
+        self.reset()
 
     def reset(self) -> None:
         self.angle = 0.0

@@ -15,25 +15,16 @@ directory. The complete upstream copyright and license notice is retained in
 | --- | --- |
 | `deepseek-color.svg` | DeepSeek |
 | `xiaomimimo.svg` | Xiaomi MiMo |
-| `codex.svg` | Dedicated Codex mark retained as a source asset; not currently displayed |
 | `cursor.svg` | Cursor |
-| `openrouter.svg` | OpenRouter |
-| `kimi.svg` | Kimi API and Kimi Coding; labels distinguish the two products |
-| `githubcopilot.svg` | GitHub Copilot, not Microsoft Copilot |
 | `claude-color.svg` | Claude / Claude Code |
-| `zai.svg` | GLM / Z.ai |
-| `gemini-color.svg` | Gemini CLI / Code Assist |
-| `antigravity.svg` | Antigravity CLI; retrieved 2026-09-07 from the same source revision; monochrome variant avoids unsupported SVG masks/filters in Qt |
-| `minimax-color.svg` | MiniMax Token Plan |
-| `elevenlabs.svg` | ElevenLabs |
+| `gemini-color.svg` | Gemini / Antigravity / Code Assist |
 | `bailian-color.svg` | Alibaba Cloud Bailian (asset prepared for future support) |
-| `openai.svg` | GPT / OpenAI mark used for Codex at the user's request; also prepared for OpenAI API |
+| `openai.svg` | Codex / OpenAI API |
 | `workbuddy.svg` | WorkBuddy; official website icon, with its own source noted below |
 
 The renderer preserves the SVG viewBox proportions and literal brand colors/gradients.
 Upstream monochrome `currentColor` marks use the application's light/dark foreground color.
-For Kimi, the upstream monochrome variant is used because its colored variant contains a white
-letter intended for a dark background. Icons are rendered at multiple pixel densities and loaded
+Icons are rendered at multiple pixel densities and loaded
 only from local bundled files; no provider website is contacted to display them.
 
 `workbuddy.svg` comes from the icon directly referenced by [WorkBuddy's official website](https://www.workbuddy.cn/):

@@ -19,10 +19,10 @@ TokenMeter/
 ├── third_party/VPet/    # 随仓库维护的 VPet 核心源码、来源和授权
 ├── packaging/           # PyInstaller、Inno Setup 和 Windows 版本资源
 ├── scripts/             # 构建与发布自动化
-├── assets/              # 应用图标与不同尺寸的图标导出
+├── assets/              # 应用图标、平台标识与桌宠预览
 ├── docs/                # 项目结构说明和 README 图片
 ├── examples/            # 示例配置和隔离的桌宠预览入口
-├── release-notes/       # 按版本维护的发布说明
+├── release-notes/       # 当前主程序和桌宠的发布说明，旧版见 Git 历史
 ├── tests/               # 单元测试、UI 测试和打包检查
 └── .github/             # CI、主程序发布和桌宠发布工作流
 ```
@@ -55,7 +55,7 @@ flowchart TD
 | 浏览器凭据获取 | `api/browser_cookie.py` 与对应 Provider | `tests/test_browser_cookie.py`、`tests/test_providers.py` |
 | 刷新调度、切换平台、过期请求处理 | `ui/qt_widget.py` | `tests/test_refresh.py` |
 | 数据聚合、离线快照、历史记录 | `data/store.py`、`data/history.py` | `tests/test_store.py`、`tests/test_history.py` |
-| 悬浮球、主面板、图表 | `ui/qt_ball.py`、`ui/qt_panel.py`、`ui/qt_heatmap.py`、`ui/geometry.py` | `tests/test_qt_ui.py`、`tests/test_widget_heatmap.py`、`tests/test_geometry.py` |
+| 悬浮球、主面板、图表 | `ui/qt_ball.py`、`ui/qt_panel.py`、`ui/trend_chart.py`、`ui/usage_chart.py`、`ui/qt_heatmap.py`、`ui/geometry.py` | `tests/test_qt_ui.py`、`tests/test_widget_heatmap.py`、`tests/test_geometry.py` |
 | 设置、配置保存与数据迁移 | `ui/qt_settings.py`、`config/`、`data/directory.py` | `tests/test_config.py`、`tests/test_data_directory.py`、`tests/test_qt_ui.py` |
 | 主题、语言与显示格式 | `ui/qt_theme.py`、`ui/i18n.py`、`ui/translations.py`、`ui/translation_errors.py`、`ui/formatting.py` | `tests/test_qt_theme.py`、`tests/test_i18n.py`、`tests/test_qt_ui.py` |
 | 主程序更新 | `ui/qt_update.py`、`updater/client.py`、`updater/main.py` | `tests/test_update.py`、`tests/test_packaging.py`、`tests/test_installer.py` |
@@ -147,16 +147,11 @@ PyInstaller 直接以 `updater/main.py` 为入口，并将仓库根目录加入�
 不要修改缓存中的源码副本。也不要把代码包 `data/`、`config/` 当作缓存目录清理；
 实际用户数据位置由 `config/runtime.py` 和 `data/directory.py` 解析。
 
-## 后续精简顺序
+## 图表组件
 
-1. 优先按现有组件边界拆出 `ui/qt_panel.py` 中的趋势图与分时图，保留 `MainPanel` 的装配职责。
-2. 再梳理 `ui/qt_widget.py` 的刷新任务、请求状态及凭据续期，避免继续与窗口拖动、贴边逻辑混写。
-3. 按独立流程整理 `ui/qt_settings.py` 的桌宠管理和 `data/store.py` 的采集/快照处理，保持现有输入输出。
-4. 随受影响模块整理 `tests/test_qt_ui.py`，复用现有 fixture，不另造测试框架。
-5. 已明确分工的小模块不以文件数为由合并，不再为已删除的导入路径增加转发层。
-
-优先在现有目录内拆出有明确职责的模块；暂不引入统一 `src/` 迁移、通用服务层或新的插件框架。
-搬移前需检查导入、测试替换路径、`Path(__file__)` 相对资源路径及打包配置。
+主面板、Token 速度和本机分析从 `ui/usage_chart.py` 复用分时图、坐标轴、导航条和提示框。
+`ui/trend_chart.py` 负责近 7 天趋势、月度积分图和模型积分排行。
+`ui/qt_panel.py` 负责面板装配，保留原有图表导入入口。
 
 ## 常用命令与验证边界
 

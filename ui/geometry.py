@@ -1,11 +1,8 @@
-"""Pure window geometry helpers plus Windows monitor work-area lookup."""
+"""Window geometry within the active Qt screen work area."""
 
 from __future__ import annotations
 
-import ctypes
-import os
 from dataclasses import dataclass
-from ctypes import wintypes
 
 PANEL_MIN_WIDTH = 440
 PANEL_DEFAULT_WIDTH = 460
@@ -28,45 +25,6 @@ class WorkArea:
         return self.bottom - self.top
 
 
-class _MONITORINFO(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("rcMonitor", wintypes.RECT),
-        ("rcWork", wintypes.RECT),
-        ("dwFlags", wintypes.DWORD),
-    ]
-
-
-def enable_dpi_awareness() -> None:
-    if os.name != "nt":
-        return
-    user32 = ctypes.WinDLL("user32.dll")
-    try:
-        # Per-monitor V2 keeps Tk coordinates aligned with Win32 work areas on mixed-DPI screens.
-        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-    except (AttributeError, OSError):
-        try:
-            user32.SetProcessDPIAware()
-        except (AttributeError, OSError):
-            pass
-
-
-def monitor_work_area(x: int, y: int, fallback_width: int, fallback_height: int) -> WorkArea:
-    if os.name != "nt":
-        return WorkArea(0, 0, fallback_width, fallback_height)
-    user32 = ctypes.WinDLL("user32.dll")
-    user32.MonitorFromPoint.restype = wintypes.HMONITOR
-    user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
-    point = wintypes.POINT(x, y)
-    monitor = user32.MonitorFromPoint(point, 2)
-    info = _MONITORINFO()
-    info.cbSize = ctypes.sizeof(info)
-    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-        return WorkArea(0, 0, fallback_width, fallback_height)
-    work = info.rcWork
-    return WorkArea(work.left, work.top, work.right, work.bottom)
-
-
 def _clamp(value: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(value, maximum)) if maximum >= minimum else minimum
 
@@ -78,26 +36,8 @@ def expanded_geometry(
     margin: int = 8,
     gap: int = 16,
 ) -> tuple[int, int, int, int, str, str]:
-    x, y, compact_width, compact_height = compact
-    # 展开后悬浮球仍属于同一透明窗口，因此总宽度需要同时预留球和间距。
-    panel_width = min(
-        panel_size[0], max(1, work.width - compact_width - gap - margin * 2)
-    )
-    height = min(panel_size[1], max(1, work.height - margin * 2))
-    width = compact_width + gap + panel_width
-
-    if x + compact_width / 2 <= work.left + work.width / 2:
-        window_x, horizontal = x, "right"
-    else:
-        window_x, horizontal = x + compact_width - width, "left"
-    if work.bottom - y >= height + margin:
-        window_y, vertical = y, "down"
-    else:
-        window_y, vertical = y + compact_height - height, "up"
-
-    window_x = _clamp(window_x, work.left + margin, work.right - width - margin)
-    window_y = _clamp(window_y, work.top + margin, work.bottom - height - margin)
-    return window_x, window_y, width, height, horizontal, vertical
+    # 旧布局会同时保留悬浮球和面板，先预留球宽与间距，再共用锚点和边界计算。
+    return _expanded(compact, panel_size, work, margin, compact[2] + gap)
 
 
 def expanded_panel_geometry(
@@ -107,8 +47,12 @@ def expanded_panel_geometry(
     margin: int = 8,
 ) -> tuple[int, int, int, int, str, str]:
     """Expand from the ball anchor while replacing, rather than retaining, the ball."""
+    return _expanded(compact, panel_size, work, margin, 0)
+
+
+def _expanded(compact, panel_size, work: WorkArea, margin: int, reserved: int):
     x, y, compact_width, compact_height = compact
-    width = min(panel_size[0], max(1, work.width - margin * 2))
+    width = reserved + min(panel_size[0], max(1, work.width - reserved - margin * 2))
     height = min(panel_size[1], max(1, work.height - margin * 2))
 
     if x + compact_width / 2 <= work.left + work.width / 2:
@@ -120,8 +64,7 @@ def expanded_panel_geometry(
     else:
         window_y, vertical = y + compact_height - height, "up"
 
-    window_x = _clamp(window_x, work.left + margin, work.right - width - margin)
-    window_y = _clamp(window_y, work.top + margin, work.bottom - height - margin)
+    window_x, window_y = clamp_window(window_x, window_y, width, height, work, margin)
     return window_x, window_y, width, height, horizontal, vertical
 
 

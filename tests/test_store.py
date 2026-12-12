@@ -964,7 +964,7 @@ class StoreTests(unittest.TestCase):
             patch("data.store.history.clear_expired_minute_usage"),
             patch(
                 "data.store.history.minute_usage_for_day",
-                side_effect=lambda _provider, usage_day: (
+                side_effect=lambda _provider, usage_day, *, _connection: (
                     historical_rows if usage_day == date(2026, 7, 2) else []
                 ),
             ) as minute_usage_for_day,
@@ -972,11 +972,17 @@ class StoreTests(unittest.TestCase):
                 "data.store.history.minute_usage_dates",
                 return_value=["2026-07-02", "2026-07-03"],
             ),
-            patch("data.store.history.minute_cost_usage_for_day", return_value=[]),
+            patch("data.store.history.minute_cost_usage_for_day", return_value=[]) as costs,
             patch("data.store.history.save_estimated_minute_usage", return_value="baseline"),
         ):
             data = self.fetch_with(provider)
 
+        # 同一天的 Token 和费用应在同一读事务中查询，避免刷新时拼出跨批数据。
+        self.assertEqual(costs.call_count, 2)
+        for tokens, amounts in zip(minute_usage_for_day.call_args_list, costs.call_args_list, strict=True):
+            self.assertEqual(tokens.args, amounts.args)
+            self.assertIsNotNone(tokens.kwargs["_connection"])
+            self.assertIs(tokens.kwargs["_connection"], amounts.kwargs["_connection"])
         self.assertEqual(data.minute_usage_days, ["2026-07-02", "2026-07-03"])
         self.assertEqual(data.minute_usage_history["2026-07-02"], historical_rows)
         self.assertEqual(data.minute_usage_history["2026-07-03"], [])

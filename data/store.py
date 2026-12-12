@@ -5,24 +5,30 @@ from __future__ import annotations
 import copy
 import threading
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from math import isfinite
 from typing import Any, Callable, ClassVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import api.deepseek as ds  # noqa: F401  # 兼容 v1.0 中对 data.store.ds 的测试和扩展引用。
 from api.providers import active_providers
-from api.providers.base import FetchError, ModelUsage, ProviderQuota, QuotaMetric, QuotaWindow
+from api.providers.base import (
+    ExactMinuteUsage,
+    FetchError,
+    ModelUsage,
+    ProviderQuota,
+    QuotaMetric,
+    QuotaWindow,
+    _decimal,
+    safe_int,
+)
 from config import runtime as config_manager
 from data import history
 
-TOKEN_TYPES = {
-    "PROMPT_CACHE_HIT_TOKEN",
-    "PROMPT_CACHE_MISS_TOKEN",
-    "RESPONSE_TOKEN",
-}
+TOKEN_TYPES = set(history.MINUTE_TOKEN_TYPES)
 ACTIVITY_DAYS = 365
 HISTORY_SYNC_BATCH_SIZE = 2
 _TRANSIENT_QUOTA_ERROR_CODES = {
@@ -58,36 +64,11 @@ def top_model_stats(
     return shown + [other]
 
 
-def _decimal(value: Any) -> Decimal:
-    if value in (None, ""):
-        return Decimal("0")
-    try:
-        amount = Decimal(str(value))
-        # Decimal 接受 NaN/Infinity；它们会使 Token 转换抛错或污染整批费用合计。
-        if not amount.is_finite():
-            raise ValueError
-        return amount
-    except (InvalidOperation, ValueError, TypeError):
-        raise ValueError(f"无效数值：{value!r}") from None
-
-
-def _safe_int(value: Any) -> int:
-    try:
-        return int(_decimal(value))
-    except ValueError:
-        return 0
-
-
 def sum_usage_amount(item: dict[str, Any], allowed_types: set[str] = TOKEN_TYPES) -> Decimal:
     total = Decimal("0")
-    usages = item.get("usage", [])
-    if not isinstance(usages, list):
-        return total
-    for usage in usages:
+    for usage in history.records(item, "usage"):
         # 数组和对象不可哈希，直接做集合查找会让同批有效用量也无法汇总。
-        if not isinstance(usage, dict) or not isinstance(usage.get("type"), str):
-            continue
-        if usage["type"] not in allowed_types:
+        if not isinstance(usage.get("type"), str) or usage["type"] not in allowed_types:
             continue
         try:
             total += _decimal(usage.get("amount"))
@@ -129,49 +110,29 @@ def _sum_from_payloads(
     week_cost = Decimal("0")
     found_today_cost = found_week_cost = False
     week_start = today - timedelta(days=today.weekday())
-    for payload in payloads:
-        days = payload.get("days", [])
-        if not isinstance(days, list):
+    for usage_date, day in history.usage_days(payloads):
+        if not week_start <= usage_date <= today:
             continue
-        for day in days:
-            if not isinstance(day, dict):
-                continue
-            try:
-                usage_date = date.fromisoformat(str(day.get("date", "")))
-            except ValueError:
-                continue
-            items = day.get("data", [])
-            if not isinstance(items, list):
-                continue
-            for item in items:
-                if not isinstance(item, dict):
+        for item in history.records(day, "data"):
+            for usage in history.records(item, "usage"):
+                usage_type = str(usage.get("type", ""))
+                try:
+                    amount = _decimal(usage.get("amount"))
+                except ValueError:
+                    config_manager.logger().warning("Skipped malformed provider usage")
                     continue
-                usages = item.get("usage", [])
-                if not isinstance(usages, list):
-                    continue
-                for usage in usages:
-                    if not isinstance(usage, dict):
+                if usage_type == "cost_cny":
+                    if preserve_missing_cost and usage.get("amount") in (None, ""):
                         continue
-                    usage_type = str(usage.get("type", ""))
-                    try:
-                        amount = _decimal(usage.get("amount"))
-                    except ValueError:
-                        config_manager.logger().warning("Skipped malformed provider usage")
-                        continue
-                    if usage_type == "cost_cny":
-                        if preserve_missing_cost and usage.get("amount") in (None, ""):
-                            continue
-                        if usage_date == today:
-                            today_cost += amount
-                            found_today_cost = True
-                        if week_start <= usage_date <= today:
-                            week_cost += amount
-                            found_week_cost = True
-                    elif usage_type in TOKEN_TYPES:
-                        if usage_date == today:
-                            today_tokens += int(amount)
-                        if week_start <= usage_date <= today:
-                            week_tokens += int(amount)
+                    week_cost += amount
+                    found_week_cost = True
+                    if usage_date == today:
+                        today_cost += amount
+                        found_today_cost = True
+                elif usage_type in TOKEN_TYPES:
+                    week_tokens += int(amount)
+                    if usage_date == today:
+                        today_tokens += int(amount)
     # 采集器需区分未知与零，避免缺失明细覆盖已验证的费用摘要；默认行为保留原聚合接口。
     return (
         today_tokens, week_tokens,
@@ -188,63 +149,49 @@ def _monthly_totals_from_payloads(
     found_tokens = False
     found_cost = False
     models: dict[str, dict[str, Any]] = {}
-    for payload in payloads:
-        days = payload.get("days", [])
-        if not isinstance(days, list):
+    model_tokens: dict[str, int] = {}
+    for usage_date, day in history.usage_days(payloads):
+        if (usage_date.year, usage_date.month) != (today.year, today.month):
             continue
-        for day in days:
-            if not isinstance(day, dict):
-                continue
-            try:
-                usage_date = date.fromisoformat(str(day.get("date", "")))
-            except ValueError:
-                continue
-            if (usage_date.year, usage_date.month) != (today.year, today.month):
-                continue
-            items = day.get("data", [])
-            # 与日统计采用同一边界，单条畸形响应不能中断其余有效用量的刷新。
-            if not isinstance(items, list):
-                continue
-            for item in items:
-                if not isinstance(item, dict):
+        for item in history.records(day, "data"):
+            model = str(item.get("model", "unknown")).strip() or "unknown"
+            slot = models.setdefault(model, {"model": model, "usage": []})
+            for usage in history.records(item, "usage"):
+                # 缺失值不能把已有月度摘要覆盖为零；显式的 0 仍是有效明细。
+                if usage.get("amount") in (None, ""):
                     continue
-                model = str(item.get("model", "unknown")).strip() or "unknown"
-                slot = models.setdefault(model, {"model": model, "usage": []})
-                usages = item.get("usage", [])
-                if not isinstance(usages, list):
+                try:
+                    amount = _decimal(usage["amount"])
+                except ValueError:
                     continue
-                for usage in usages:
-                    # 缺失值不能把已有月度摘要覆盖为零；显式的 0 仍是有效明细。
-                    if not isinstance(usage, dict) or usage.get("amount") in (None, ""):
-                        continue
-                    try:
-                        amount = _decimal(usage["amount"])
-                    except ValueError:
-                        continue
-                    usage_type = str(usage.get("type", ""))
-                    if usage_type == "cost_cny":
-                        month_cost += amount
-                        found_cost = True
-                    elif usage_type in TOKEN_TYPES:
-                        month_tokens += int(amount)
-                        found_tokens = True
-                    else:
-                        continue
-                    slot["usage"].append(copy.deepcopy(usage))
-    per_model = sorted(
-        models.values(),
-        key=lambda row: sum(
-            _safe_int(usage.get("amount"))
-            for usage in row["usage"]
-            if usage.get("type") in TOKEN_TYPES
-        ),
-        reverse=True,
-    )
+                usage_type = str(usage.get("type", ""))
+                if usage_type == "cost_cny":
+                    month_cost += amount
+                    found_cost = True
+                elif usage_type in TOKEN_TYPES:
+                    tokens = int(amount)
+                    month_tokens += tokens
+                    model_tokens[model] = model_tokens.get(model, 0) + tokens
+                    found_tokens = True
+                else:
+                    continue
+                slot["usage"].append(copy.deepcopy(usage))
+    # 同量沿用接口顺序，排序直接复用月统计已解析的 Token 数。
+    per_model = sorted(models.values(), key=lambda row: -model_tokens.get(row["model"], 0))
     return (
         month_tokens if found_tokens else None,
         month_cost if found_cost else None,
         per_model,
     )
+
+
+def _matching_days(payloads: list[dict[str, Any]], usage_day: date):
+    # 分时基线只接受与目标自然日完全一致的日期字符串，保留无明细的日期。
+    target = usage_day.isoformat()
+    for payload in payloads:
+        for day in history.records(payload, "days"):
+            if str(day.get("date", "")) == target:
+                yield day
 
 
 def token_breakdown_for_day(
@@ -253,30 +200,13 @@ def token_breakdown_for_day(
     """从已确认的按日接口响应中聚合三类 Token 累计值。"""
     totals = {token_type: 0 for token_type in TOKEN_TYPES}
     found_day = False
-    for payload in payloads:
-        days = payload.get("days", [])
-        if not isinstance(days, list):
-            continue
-        for day in days:
-            if not isinstance(day, dict) or str(day.get("date", "")) != usage_day.isoformat():
-                continue
-            found_day = True
-            items = day.get("data", [])
-            if not isinstance(items, list):
-                continue
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                usages = item.get("usage", [])
-                if not isinstance(usages, list):
-                    continue
-                for usage in usages:
-                    if not isinstance(usage, dict):
-                        continue
-                    token_type = str(usage.get("type", ""))
-                    if token_type not in totals:
-                        continue
-                    totals[token_type] += _safe_int(usage.get("amount"))
+    for day in _matching_days(payloads, usage_day):
+        found_day = True
+        for item in history.records(day, "data"):
+            for usage in history.records(item, "usage"):
+                token_type = str(usage.get("type", ""))
+                if token_type in totals:
+                    totals[token_type] += safe_int(usage.get("amount"))
     return totals if found_day else None
 
 
@@ -286,35 +216,18 @@ def cost_breakdown_for_day(
     """从已确认的按日接口响应中聚合当天累计费用。"""
     total = Decimal("0")
     found_cost = False
-    for payload in payloads:
-        days = payload.get("days", [])
-        if not isinstance(days, list):
-            continue
-        for day in days:
-            if not isinstance(day, dict) or str(day.get("date", "")) != usage_day.isoformat():
-                continue
-            items = day.get("data", [])
-            if not isinstance(items, list):
-                continue
-            for item in items:
-                if not isinstance(item, dict):
+    for day in _matching_days(payloads, usage_day):
+        for item in history.records(day, "data"):
+            for usage in history.records(item, "usage"):
+                # 未知费用不能作为分时估算的零基线，否则下次会重复计入当日累计费用。
+                if usage.get("type") != "cost_cny" or usage.get("amount") in (None, ""):
                     continue
-                usages = item.get("usage", [])
-                if not isinstance(usages, list):
+                try:
+                    total += _decimal(usage["amount"])
+                except ValueError:
+                    config_manager.logger().warning("Skipped malformed minute cost amount")
                     continue
-                for usage in usages:
-                    if not isinstance(usage, dict) or usage.get("type") != "cost_cny":
-                        continue
-                    # 未知费用不能作为分时估算的零基线，否则下次会重复计入当日累计费用。
-                    if usage.get("amount") in (None, ""):
-                        continue
-                    try:
-                        amount = _decimal(usage["amount"])
-                    except ValueError:
-                        config_manager.logger().warning("Skipped malformed minute cost amount")
-                        continue
-                    total += amount
-                    found_cost = True
+                found_cost = True
     return total if found_cost else None
 
 
@@ -349,54 +262,36 @@ def _load_minute_history(
 ]:
     """Load retained minute rows once after the current refresh has been saved."""
     current_key = current_day.isoformat()
-    if not include_history:
-        rows, costs, models = history.minute_history_for_day(provider_id, current_day, include_models)
+    current = history.minute_history_for_day(provider_id, current_day, include_models)
+    if include_history:
+        days = history.minute_usage_dates(provider_id)
+    else:
+        # 轻量刷新只加载今天，选择历史日期时再按需读取。
         days = history.minute_usage_dates(provider_id, populated_only=True)
-        # 磁盘保护期不等于常驻内存窗口；其余日期在用户选择时按需查询。
-        return rows, costs, models, days, {current_key: rows}, {current_key: costs}, {current_key: models}
-    minute_rows = history.minute_usage_for_day(provider_id, current_day)
-    minute_cost_rows = history.minute_cost_usage_for_day(provider_id, current_day)
-    minute_model_rows = (
-        history.minute_model_usage_for_day(provider_id, current_day)
-        if include_models
-        else []
-    )
-    minute_days = history.minute_usage_dates(provider_id)
-    minute_history: dict[str, list[dict[str, Any]]] = {}
-    minute_cost_history: dict[str, list[dict[str, Any]]] = {}
-    minute_model_history: dict[str, list[dict[str, Any]]] = {}
-    for usage_date in minute_days:
-        usage_day = date.fromisoformat(usage_date)
-        # 当前日已单独读取供悬浮面板使用；历史映射复用同一只读列表，
-        # 避免重复查询并同时保留原有字段结构。
-        minute_history[usage_date] = (
-            minute_rows
-            if usage_date == current_key
-            else history.minute_usage_for_day(provider_id, usage_day)
+    tokens, costs, models = {}, {}, {}
+    for key in days if include_history else [current_key]:
+        # 三种分时数据共享一天的读事务，今天的列表与面板共用，避免重复查询。
+        tokens[key], costs[key], models[key] = (
+            current if key == current_key
+            else history.minute_history_for_day(provider_id, date.fromisoformat(key), include_models)
         )
-        minute_cost_history[usage_date] = (
-            minute_cost_rows
-            if usage_date == current_key
-            else history.minute_cost_usage_for_day(provider_id, usage_day)
-        )
-        minute_model_history[usage_date] = (
-            (
-                minute_model_rows
-                if usage_date == current_key
-                else history.minute_model_usage_for_day(provider_id, usage_day)
-            )
-            if include_models
-            else []
-        )
-    return (
-        minute_rows,
-        minute_cost_rows,
-        minute_model_rows,
-        minute_days,
-        minute_history,
-        minute_cost_history,
-        minute_model_history,
-    )
+    return (*current, days, tokens, costs, models)
+
+
+@contextmanager
+def _provider_session(config: Mapping[str, Any] | None):
+    # 后台任务使用入队时的配置。连接测试和常规刷新都只在本轮复用响应，失败时也要关闭会话。
+    providers = active_providers(config) if config is not None else active_providers()
+    provider = next(providers, None)
+    try:
+        reset_cache = getattr(provider, "reset_refresh_cache", None)
+        if reset_cache is not None:
+            reset_cache()
+        yield provider
+    finally:
+        close = getattr(provider, "close", None)
+        if close is not None:
+            close()
 
 
 @dataclass
@@ -515,12 +410,9 @@ class TokenData:
         }
         # 外层映射仍由 deepcopy 隔离，只有已完成的行列表共享，避免调用方
         # 增删日期时改变缓存，同时把主要内存占用限制为单份。
-        for rows in data.minute_usage_history.values():
-            memo[id(rows)] = rows
-        for rows in data.minute_cost_usage_history.values():
-            memo[id(rows)] = rows
-        for rows in data.minute_model_usage_history.values():
-            memo[id(rows)] = rows
+        for by_day in (data.minute_usage_history, data.minute_cost_usage_history, data.minute_model_usage_history):
+            for rows in by_day.values():
+                memo[id(rows)] = rows
         return copy.deepcopy(data, memo)
 
     @classmethod
@@ -534,23 +426,18 @@ class TokenData:
         """
         if should_stop and should_stop():
             return cls(status="error", errors=[FetchError("CANCELLED", "连接测试", "连接测试已取消。")])
-        providers = list(active_providers(config))
-        if not providers:
-            return cls(
-                status="error",
-                errors=[FetchError("NOT_CONFIGURED", "平台", "没有可用的数据平台")],
-                last_attempt_at=datetime.now(),
-            )
-        provider = providers[0]
-        try:
-            reset_cache = getattr(provider, "reset_refresh_cache", None)
-            if reset_cache is not None:
-                reset_cache()
+        with _provider_session(config) as provider:
+            if provider is None:
+                return cls._missing_provider()
             return cls._test_connection_with_provider(provider, should_stop=should_stop)
-        finally:
-            close = getattr(provider, "close", None)
-            if close is not None:
-                close()
+
+    @classmethod
+    def _missing_provider(cls) -> "TokenData":
+        return cls(
+            status="error",
+            errors=[FetchError("NOT_CONFIGURED", "平台", "没有可用的数据平台")],
+            last_attempt_at=datetime.now(),
+        )
 
     @classmethod
     def _test_connection_with_provider(
@@ -906,25 +793,9 @@ class TokenData:
         config: Mapping[str, Any] | None = None,
         include_minute_history: bool = True,
     ) -> "TokenData":
-        # Background workers must use the configuration captured when they were
-        # created. Otherwise a queued task can silently switch providers before
-        # it starts running.
-        providers = (
-            list(active_providers(config))
-            if config is not None
-            else list(active_providers())
-        )
-        if not providers:
-            return cls(
-                status="error",
-                errors=[FetchError("NOT_CONFIGURED", "平台", "没有可用的数据平台")],
-                last_attempt_at=datetime.now(),
-            )
-        provider = providers[0]
-        try:
-            reset_cache = getattr(provider, "reset_refresh_cache", None)
-            if reset_cache is not None:
-                reset_cache()
+        with _provider_session(config) as provider:
+            if provider is None:
+                return cls._missing_provider()
             data = cls._fetch_with_provider(provider, today, lightweight, include_minute_history)
             if provider.id in {"gemini", "antigravity"} and not provider.config_get("_ACCOUNT_PROFILE_ID"):
                 # 本机日志没有可靠的账户归属，不能写入某个独立账户的历史或让日志异常阻断额度。
@@ -935,10 +806,34 @@ class TokenData:
                 except (OSError, ValueError, OverflowError):
                     config_manager.logger().warning("Local usage unavailable: provider=%s", provider.id)
             return data
-        finally:
-            close = getattr(provider, "close", None)
-            if close is not None:
-                close()
+
+    def _save_exact_minutes(
+        self, usage: ExactMinuteUsage, current_day: date, retention_days: int, include_models: bool,
+    ) -> str:
+        first = current_day - timedelta(days=max(1, retention_days) - 1)
+        dates = {day for day in usage.usage_dates if first <= day <= current_day}
+        # 完整月份中没有请求的日期也要清掉旧数据，今天始终以本轮成功响应为准。
+        complete = set(usage.complete_months)
+        day = first
+        while day <= current_day:
+            if (day.month, day.year) in complete:
+                dates.add(day)
+            day += timedelta(days=1)
+        dates.add(current_day)
+
+        def retained(rows):
+            return [row for row in rows if row.get("usage_date") in dates]
+
+        self.token_speed_usage = retained(usage.speed_rows)
+        return history.replace_exact_minute_usage(
+            provider=self.history_provider,
+            usage_dates=dates,
+            token_rows=retained(usage.token_rows),
+            cost_rows=retained(usage.cost_rows),
+            current_day=current_day,
+            retention_days=retention_days,
+            model_rows=retained(usage.model_rows) if include_models else None,
+        )
 
     @classmethod
     def _fetch_with_provider(
@@ -1311,10 +1206,7 @@ class TokenData:
                 elif summary is None or summary.today_cost is None:
                     # 明细与本轮摘要都缺失时保持未知，不能沿用上一自然日的“今日”缓存。
                     per.today_cost_cny = None
-                if week_cost is not None:
-                    per.weekly_cost_cny = float(week_cost)
-                else:
-                    per.weekly_cost_cny = None
+                per.weekly_cost_cny = float(week_cost) if week_cost is not None else None
                 month_tokens, month_cost, per_model = _monthly_totals_from_payloads(
                     payloads, current_day
                 )
@@ -1393,48 +1285,9 @@ class TokenData:
                 if exact_usage is None:
                     minute_status = "failed"
                 else:
-                    retained_from = current_day - timedelta(days=max(1, retention_days) - 1)
-                    exact_dates = {
-                        usage_date
-                        for usage_date in exact_usage.usage_dates
-                        if retained_from <= usage_date <= current_day
-                    }
-                    complete_months = set(exact_usage.complete_months)
-                    retained_day = retained_from
-                    while retained_day <= current_day:
-                        if (retained_day.month, retained_day.year) in complete_months:
-                            exact_dates.add(retained_day)
-                        retained_day += timedelta(days=1)
-                    # A successful response is authoritative for today even when
-                    # a provider snapshot predates the complete-month marker.
-                    exact_dates.add(current_day)
-                    data.token_speed_usage = [row for row in exact_usage.speed_rows
-                                              if row.get("usage_date") in exact_dates]
                     try:
-                        minute_status = history.replace_exact_minute_usage(
-                            provider=history_provider,
-                            usage_dates=exact_dates,
-                            token_rows=[
-                                row
-                                for row in exact_usage.token_rows
-                                if row.get("usage_date") in exact_dates
-                            ],
-                            cost_rows=[
-                                row
-                                for row in exact_usage.cost_rows
-                                if row.get("usage_date") in exact_dates
-                            ],
-                            current_day=current_day,
-                            retention_days=retention_days,
-                            model_rows=(
-                                [
-                                    row
-                                    for row in exact_usage.model_rows
-                                    if row.get("usage_date") in exact_dates
-                                ]
-                                if supports_model_usage
-                                else None
-                            ),
+                        minute_status = data._save_exact_minutes(
+                            exact_usage, current_day, retention_days, supports_model_usage,
                         )
                     except Exception:
                         config_manager.logger().exception(
@@ -1464,10 +1317,7 @@ class TokenData:
                 config_manager.logger().exception("History read failed for %s", provider.id)
                 per.errors.append(FetchError("LOCAL_STORAGE", "历史缓存", "本地历史读取失败"))
 
-            if successes:
-                per.status = "partial" if per.errors else "ok"
-                per.is_stale = bool(per.errors) or kept_cached_quota
-            else:
+            if not successes:
                 per.status = "error"
                 per.is_stale = previous_per is not None
 
@@ -1493,10 +1343,10 @@ class TokenData:
                     FetchError("LOCAL_STORAGE", "分时缓存", "分钟缓存读取失败")
                 )
                 minute_status = "storage_error"
-            if successes:
-                # 分时读取发生在远程聚合之后，需在这里同步最终状态。
-                per.status = "partial" if per.errors else "ok"
-                per.is_stale = bool(per.errors) or kept_cached_quota
+        # 远程查询和分时缓存读取都结束后统一确定状态，避免遗漏本地错误。
+        if successes:
+            per.status = "partial" if per.errors else "ok"
+            per.is_stale = bool(per.errors) or kept_cached_quota
 
         data.per_provider = [per]
         data.currency = per.currency

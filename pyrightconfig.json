@@ -18,7 +18,6 @@
     "api/providers/magpie.py",
     "api/providers/copilot.py",
     "api/providers/zai.py",
-    "api/providers/quota_api.py",
     "api/providers/kimi.py",
     "api/providers/minimax.py",
     "api/providers/elevenlabs.py",
@@ -28,6 +27,8 @@
     "ui/provider_picker.py",
     "ui/quota_details.py",
     "ui/token_speed.py",
+    "ui/usage_chart.py",
+    "ui/trend_chart.py",
     "api/providers/deepseek.py",
     "api/deepseek.py",
     "updater/client.py"

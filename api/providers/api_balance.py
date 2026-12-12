@@ -1,9 +1,10 @@
-"""Official API balance and key-spend providers."""
+"""API key transport, balance and subscription quota providers."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from decimal import Decimal, DecimalException
 from typing import Any
 from urllib.parse import urlsplit
@@ -32,7 +33,27 @@ def _amount(data: Mapping[str, Any], field: str, *, nonnegative: bool = False) -
     return result
 
 
+def _unix_time(
+    data: Mapping[str, Any], field: str, *, milliseconds: bool = False
+) -> datetime | None:
+    if field not in data or data[field] is None:
+        return None
+    value = _amount(data, field, nonnegative=True)
+    # 单位由各第一方接口合同指定，不能按数值大小猜测秒或毫秒。
+    return datetime.fromtimestamp(float(value / (1000 if milliseconds else 1)), UTC)
+
+
+def _valid_api_base(base: str) -> bool:
+    try:
+        parsed = urlsplit(base)
+        return is_https_url(base) and not parsed.query and not parsed.fragment
+    except ValueError:
+        return False
+
+
 class _APIKeyProvider(Provider):
+    credential_header = "Authorization"
+
     def __init__(self, config: Mapping[str, Any] | None = None) -> None:
         super().__init__(config)
         self._session = build_session()
@@ -74,17 +95,26 @@ class _APIKeyProvider(Provider):
         if not key:
             return None, self._error("NOT_CONFIGURED", source, "尚未配置 API Key")
         base = self._base_url()
-        try:
-            parsed = urlsplit(base)
-            valid_base = is_https_url(base) and not parsed.query and not parsed.fragment
-        except ValueError:
-            valid_base = False
-        if not valid_base:
+        if not _valid_api_base(base):
             return None, self._error("INVALID_CONFIG", source, "平台地址须为不含查询参数的 HTTPS API 地址")
+        payload, error = self._get_json(f"{base}{path}", key, source)
+        if error or payload is None:
+            return None, error
+        if not isinstance(payload.get("data"), dict):
+            return None, self._invalid_response(source)
+        if "error" in payload:
+            return None, self._error("API_ERROR", source, "接口返回错误")
+        return payload, None
+
+    def _get_json(
+        self, url: str, key: str, source: str
+    ) -> tuple[dict[str, Any] | None, FetchError | None]:
+        # 余额与额度共用传输和错误映射，响应结构分别校验，避免把顶层额度误当成 data 缺失。
+        credential = f"Bearer {key}" if self.credential_header == "Authorization" else key
         try:
             response = self._session.get(
-                f"{base}{path}",
-                headers={"Accept": "application/json", "Authorization": f"Bearer {key}"},
+                url,
+                headers={"Accept": "application/json", self.credential_header: credential},
                 timeout=20,
                 # API Key 不能随服务端重定向转发；地址变更应由用户在配置中明确更新。
                 allow_redirects=False,
@@ -108,11 +138,27 @@ class _APIKeyProvider(Provider):
             payload = response.json()
         except (TypeError, ValueError):
             return None, self._invalid_response(source)
-        if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+        if not isinstance(payload, dict):
             return None, self._invalid_response(source)
-        if "error" in payload:
-            return None, self._error("API_ERROR", source, "接口返回错误")
         return payload, None
+
+
+class _QuotaAPIProvider(_APIKeyProvider):
+    supports_subscription_quota = True
+
+    def _fetch_data(
+        self, path: str, source: str
+    ) -> tuple[dict[str, Any] | None, FetchError | None]:
+        key = self._credential()
+        if not key:
+            return None, self._error("NOT_CONFIGURED", source, "尚未配置 API Key")
+        base = self._base_url()
+        if not _valid_api_base(base) or any(ord(char) < 32 for char in key):
+            return None, self._error("INVALID_CONFIG", source, "请检查 HTTPS API 地址和凭据格式")
+        payload, error = self._get_json(f"{base}{path}", key, source)
+        if payload is not None and "error" in payload:
+            return None, self._error("API_ERROR", source, "额度接口返回错误")
+        return payload, error
 
 
 class OpenRouterProvider(_APIKeyProvider):

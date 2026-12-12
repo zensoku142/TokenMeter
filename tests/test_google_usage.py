@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
+from itertools import permutations
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -11,8 +12,10 @@ import pytest
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from api.providers import configured_provider_ids, get_provider
+from api.providers.base import QuotaWindow
 from config import runtime as config_manager
 from config.defaults import DEFAULT_CONFIG
+from data import google_usage
 from data.google_usage import estimate_usd
 from data.local_usage import LocalUsageScanner
 from data.store import TokenData
@@ -37,10 +40,10 @@ def field(index, value):
     return varint((index << 3) + 2) + varint(len(value)) + value
 
 
-def add_call(root, client, session, response, when, model=b"gemini-3.8-flash", *, index=1):
+def add_call(root, client, session, response, when, model=b"gemini-3.8-flash", *, index=1, inputs=10000):
     db = root / client / "conversations" / f"{session}.db"
     db.parent.mkdir(parents=True, exist_ok=True)
-    usage = (field(2, 10000) + field(3, 2000) + field(5, 8000) + field(9, 600)
+    usage = (field(2, inputs) + field(3, 2000) + field(5, 8000) + field(9, 600)
              + field(10, 1400) + field(11, response))
     chat = field(4, usage) + field(19, model) + field(16, b"PRIVATE-PROMPT")
     data = field(1, chat) + field(2, varint(index)) + field(4, b"same-execution")
@@ -195,6 +198,103 @@ def test_gemini_cli_recordings_skip_messages_and_deduplicate_upgrades():
     assert not data.last_success_at and data.status == "not_configured"
     main = TokenData.fetch(config={"ACTIVE_PROVIDER": "antigravity"})
     assert main.daily_usage == data.daily_usage
+
+
+def test_gemini_discovery_keeps_original_depth_patterns_and_priority(tmp_path):
+    for project in ("a", "b"):
+        folder = tmp_path / "tmp" / project / "chats"
+        (folder / "child/deeper").mkdir(parents=True)
+        for name in ("session-a.json", "ignored.json", "child/ignored.json", "child/deeper/a.jsonl",
+                     "child/sub.jsonl", "top.jsonl"):
+            (folder / name).touch()
+    paths = list(google_usage.usage_files("gemini", tmp_path))
+    assert [p.name for p in paths] == ["top.jsonl"] * 2 + ["sub.jsonl"] * 2 + ["session-a.json"] * 2
+    assert len(set(paths)) == 6
+
+
+def test_google_replays_keep_largest_response_across_files_and_record_orders():
+    root = Path.home() / ".gemini"
+    folder = root / "tmp/project/chats"
+    folder.mkdir(parents=True)
+    records = [dict(id="reply", timestamp="2026-12-01T12:00:00", tokens={"input": n})
+               for n in (3, 7, 11)]
+    for order in permutations(records):
+        for split in range(4):
+            (folder / "session-a.json").write_text(json.dumps({"messages": order[:split]}))
+            (folder / "session-b.jsonl").write_text("\n".join(map(json.dumps, order[split:])))
+            rows = LocalUsageScanner().scan({"gemini": root})
+            assert [row.total for row in rows] == [11], (order, split)
+
+    for index, count in enumerate((10000, 2), start=1):
+        add_call(root, "antigravity", "session", b"reply", datetime.now(), index=index, inputs=count)
+    rows = LocalUsageScanner().scan({"antigravity": root})
+    assert [row.total for row in rows] == [20000]
+
+
+def test_google_refresh_reuses_only_unchanged_local_totals(monkeypatch):
+    folder = Path.home() / ".gemini/tmp/project/chats"
+    folder.mkdir(parents=True)
+    path = folder / "session.jsonl"
+    today = date(2026, 12, 1)
+    calls = Mock(wraps=estimate_usd)
+    monkeypatch.setattr(google_usage, "estimate_usd", calls)
+
+    def refresh(day):
+        data = TokenData()
+        google_usage.attach_usage(data, "gemini", day)
+        return data
+
+    for n in range(1, 4):
+        with path.open("a") as stream:
+            print(json.dumps(dict(id=str(n), timestamp=f"{today}T12:00:00",
+                                  tokens={"input": 10}, model="gemini-4-neon")), file=stream)
+        first = refresh(today)
+        assert calls.called
+        calls.reset_mock()
+        first.daily_usage.clear()
+        first.daily_model_usage[0]["models"].clear()
+        first.local_breakdown[7].clear()
+        first.quota_statistics.clear()
+        again = refresh(today)
+        calls.assert_not_called()
+        total = n * 10
+        assert again.daily_usage[0]["tokens"] == again.quota_statistics[0].raw_value == total
+        assert again.daily_model_usage[0]["models"][0]["tokens"] == total
+        assert again.local_breakdown[7][0].raw_value == total
+    for offset in (1, 6, 7, 29, 30, 366):
+        later = refresh(today + timedelta(days=offset))
+        assert [s.raw_value for s in later.quota_statistics] == [
+            30 if offset < limit else None for limit in (1, 7, 30)
+        ] + [30]
+    path.unlink()
+    assert not refresh(today).daily_usage
+
+
+def test_window_estimates_recheck_period_family_and_account_state(monkeypatch):
+    now = datetime.now().astimezone().replace(microsecond=0)
+    root = Path.home() / ".gemini"
+    for i, age in enumerate((1, 30, 31, 90), 1):
+        add_call(root, "antigravity", "s", str(i).encode(), now - timedelta(minutes=age), index=i)
+    calls = Mock(wraps=estimate_usd)
+    monkeypatch.setattr(google_usage, "estimate_usd", calls)
+
+    def detail(family="gemini", length=60, remaining=30, stale=False, text=""):
+        end = now + timedelta(minutes=remaining)
+        window = QuotaWindow(family, "demo", 1, end, length, text)
+        data = TokenData(quota_windows=[window], is_stale=stale)
+        google_usage.attach_usage(data, "antigravity", now.date())
+        return data.quota_windows[0].detail
+
+    for length, expected in ((60, "40,000"), (61, "60,000"), (120, "80,000")):
+        first = detail(length=length)
+        assert expected in first
+        calls.reset_mock()
+        assert detail(length=length) == first
+        calls.assert_not_called()
+        assert not detail(length=length, stale=True)
+        assert not detail("3p", length)
+        assert not detail(length=length, remaining=-1)
+        assert detail(length=length, text="official") == "official"
 
 
 @pytest.mark.parametrize("connected", [True, False])

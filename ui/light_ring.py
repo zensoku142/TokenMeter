@@ -204,14 +204,6 @@ class _RingItem(QAbstractButton):
             self.setToolTip("\n".join(filter(None, (description, tr("拖动可移动窗口；长按后上下拖动可排序。")))))
         self.update()
 
-    def value_candidates(self) -> tuple[str, ...]:
-        """完整值 → 取整完整值 → k/M 两位小数 → k/M 整数位。"""
-        candidates = [self.value]
-        for candidate in (self.rounded_value, self.display_value, self.coarse_value):
-            if candidate and candidate not in candidates:
-                candidates.append(candidate)
-        return tuple(candidates)
-
     @staticmethod
     def _fits(font: QFont, text: str, pixel_size: int, available: int) -> bool:
         probe = QFont(font)
@@ -225,18 +217,17 @@ class _RingItem(QAbstractButton):
         截断的读数。完整数值仍在详情与无障碍名中。
         """
         minimum = 10 if self.rail._rail_width < _DEFAULT_RAIL_WIDTH else 12
-        tiers: list[tuple[str, int]] = []
-        for text in (self.value, self.rounded_value):
-            if text and all(text != existing for existing, _ in tiers):
-                tiers.append((text, 12))
-        for text, floor in ((self.display_value, 12), (self.coarse_value, minimum)):
-            if text and all(text != existing for existing, _ in tiers):
-                tiers.append((text, floor))
-        for text, floor in tiers:
+        tiers = {}
+        for text, floor in ((self.value, 12), (self.rounded_value, 12),
+                            (self.display_value, 12), (self.coarse_value, minimum)):
+            if text:
+                # 不同精度可能得到相同文案，沿用第一次出现时的最小字号。
+                tiers.setdefault(text, floor)
+        for text, floor in tiers.items():
             for size in range(14, floor - 1, -1):
                 if self._fits(base, text, size, available):
                     return text, size
-        return (tiers[-1][0] if tiers else "--"), minimum
+        return next(reversed(tiers), "--"), minimum
 
     def paintEvent(self, event):
         theme = current_theme()

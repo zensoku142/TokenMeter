@@ -6,9 +6,8 @@ from datetime import datetime
 from decimal import DecimalException
 from typing import Any
 
-from api.providers.api_balance import _amount
+from api.providers.api_balance import _amount, _QuotaAPIProvider
 from api.providers.base import FetchError, ProviderQuota, QuotaWindow
-from api.providers.quota_api import _QuotaAPIProvider
 
 
 class KimiProvider(_QuotaAPIProvider):

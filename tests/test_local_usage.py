@@ -656,6 +656,23 @@ def test_daily_models_hide_empty_days_and_keep_other_models_total():
     assert sum(sum(values) for values in series.values()) == 58
 
 
+def test_daily_chart_preserves_each_day_across_rank_ties_and_input_orders():
+    from data.local_usage import daily_model_series
+
+    start = date(2024, 2, 28)
+    for size in (0, 1, 7, 8, 9, 17):
+        rows = [LocalUsage(("codex", "claude")[i % 2], "s", "p",
+                           (start + timedelta(days=day)).isoformat(), f"m · {i // 2}",
+                           amount, 0, 0, 0, amount)
+                for i in range(size) for day, amount in ((0, i), (1, size-i), (1, 3), (3, 0))]
+        days, series = daily_model_series(rows)
+        assert daily_model_series(rows[::-1]) == (days, series)
+        assert (("", "其他") in series) == (size > 8)
+        assert days == sorted({row.day for row in rows if row.total})
+        for day, column in zip(days, zip(*series.values()), strict=True):
+            assert sum(column) == sum(row.total for row in rows if row.day == day)
+
+
 def test_daily_chart_custom_dates_match_table_and_export_scope():
     from PySide6.QtCore import QDate
     from PySide6.QtWidgets import QApplication
@@ -725,6 +742,7 @@ def test_unchanged_render_and_legend_toggle_do_not_rescan_records(monkeypatch):
     dialog._finished([LocalUsage("codex", "s", "p", date.today().isoformat(), "a", 100, 0, 0, 0, 100)], 0, False)
     dialog.chart_mode.setCurrentIndex(1)
     monkeypatch.setattr(dialog, "filtered_rows", Mock(side_effect=AssertionError("unchanged records aggregated again")))
+    monkeypatch.setattr("ui.local_analytics.daily_model_series", Mock(side_effect=AssertionError("daily series rebuilt")))
     dialog.render()
     dialog.legend_buttons["codex", "a"].click()
     assert dialog.table.rowCount() == 0

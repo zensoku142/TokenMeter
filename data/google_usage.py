@@ -9,8 +9,10 @@ import sqlite3
 import threading
 from collections import defaultdict
 from contextlib import closing
+from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 from api.providers.base import QuotaMetric
@@ -21,9 +23,19 @@ def usage_files(provider: str, root: Path):
     if provider == "antigravity":
         for client in ("antigravity", "antigravity-ide", "antigravity-cli", "antigravity-acp"):
             yield from (root / client / "conversations").glob("*.db")
-    else:
-        for pattern in ("*/chats/*.jsonl", "*/chats/*/*.jsonl", "*/chats/session-*.json"):
-            yield from (root / "tmp").glob(pattern)
+        return
+    # 每个项目只枚举一次 chats。相同读数按原顺序优先使用顶层 JSONL，其次子目录，最后旧版 JSON。
+    nested, legacy = [], []
+    for path in (root / "tmp").glob("*/chats/*"):
+        if path.match("*.jsonl"):
+            yield path
+        elif path.match("session-*.json"):
+            legacy.append(path)
+        elif path.is_dir():
+            nested.append(path)
+    for directory in nested:
+        yield from directory.glob("*.jsonl")
+    yield from legacy
 
 
 def _varint(blob, pos):
@@ -125,10 +137,10 @@ def _antigravity_rows(path, data):
                 response = usage.get(11)
                 event = (hashlib.sha256(response).hexdigest() if isinstance(response, memoryview) and response
                          else f"{data.session}:{index}")
-                data.events[event] = LocalUsage(
+                data.record(event, LocalUsage(
                     "antigravity", data.session, "", stamp.date().isoformat(), model, inputs, output,
                     read, write, inputs + output, stamp.isoformat(),
-                )
+                ))
             except (ValueError, TypeError, OverflowError, OSError):
                 data.issues += 1
 
@@ -179,10 +191,10 @@ def read_google_usage(provider, path, data):
                 continue
             event = message.get("id") or f"{data.session}:{stamp.isoformat()}"
             # 同一回复可追加更新，.json 迁到 .jsonl 也可能保留原件。
-            data.events[hashlib.sha256(event.encode()).hexdigest()] = LocalUsage(
+            data.record(hashlib.sha256(event.encode()).hexdigest(), LocalUsage(
                 "gemini", data.session, "", stamp.date().isoformat(), _name(message.get("model")),
                 inputs, output, read, 0, total, stamp.isoformat(),
-            )
+            ))
         except (KeyError, AttributeError, TypeError, ValueError, OverflowError, OSError):
             data.issues += 1
 
@@ -228,21 +240,7 @@ def _summary(rows):
     return total, detail
 
 
-_scanners = {name: LocalUsageScanner() for name in ("gemini", "antigravity")}
-_scan_lock = threading.Lock()
-
-
-def attach_usage(data, provider: str, today: date) -> None:
-    # 后台刷新和手动刷新可能重叠。只缓存去重后的数值，扫描不依赖登录状态。
-    with _scan_lock:
-        scanner = _scanners[provider]
-        root = Path.home() / ".gemini"
-        # 单一连接汇总两种本机日志，原始记录的来源仍用于区分额度周期。
-        roots = {"antigravity": root, "gemini": root} if provider == "antigravity" else {provider: root}
-        rows = scanner.scan(roots)
-        issues = scanner.issues
-    if not rows:
-        return
+def _aggregate_usage(rows: list[LocalUsage], today: date):
     by_day = defaultdict(int)
     recent = defaultdict(lambda: defaultdict(list))
     start = (today - timedelta(days=6)).isoformat()
@@ -262,6 +260,7 @@ def attach_usage(data, provider: str, today: date) -> None:
                                output_tokens=sum(row.output for row in group), local_detail=detail))
         daily_models.append({"date": day, "models": values})
     stats = []
+    breakdowns = {}
     for days, title in ((1, "今日 Token"), (7, "7日 Token"), (30, "30日 Token"), (0, "累计 Token 数")):
         first = (today - timedelta(days=days - 1)).isoformat() if days else ""
         period = [row for row in rows if first <= row.day <= end]
@@ -282,15 +281,54 @@ def attach_usage(data, provider: str, today: date) -> None:
                 if kind == "session":
                     name = f"{group[0].day} · #{name[:6]}"
                 breakdown.append(QuotaMetric(name, f"{total:,} Token", detail, total, kind))
-        data.local_breakdown[days] = breakdown
-    if issues:
-        stats.append(QuotaMetric("读取异常", str(issues)))
-    # 独立于官方账号快照，在采集完成后附加设备统计，避免跨账户写入 SQLite 订阅缓存。
-    data.daily_usage = [{"date": day, "tokens": value} for day, value in sorted(by_day.items())]
+        breakdowns[days] = breakdown
+    daily = [{"date": day, "tokens": value} for day, value in sorted(by_day.items())]
+
+    # 同一个日志快照可能同时显示多个额度周期。只缓存最近几组区间的本机汇总，不保存账号或窗口对象。
+    @lru_cache(maxsize=8)
+    def window_detail(prefixes, lower, upper):
+        matching = [r for r in rows if r.provider == "antigravity" and r.model.lower().startswith(prefixes)
+                    and lower <= datetime.fromisoformat(r.timestamp).timestamp() < upper]
+        if not matching:
+            return ""
+        total, detail = _summary(matching)
+        return f"本机 · {total:,} Token · {detail}"
+
+    return daily, daily_models, breakdowns, stats, window_detail
+
+
+_scanners = {name: LocalUsageScanner() for name in ("gemini", "antigravity")}
+_reports = {}
+_scan_lock = threading.Lock()
+
+
+def attach_usage(data, provider: str, today: date) -> None:
+    root = Path.home() / ".gemini"
+    roots = {"antigravity": root, "gemini": root} if provider == "antigravity" else {provider: root}
+    with _scan_lock:
+        scanner = _scanners[provider]
+        rows = scanner.scan(roots)
+        issues = scanner.issues
+        if not rows:
+            _reports.pop(provider, None)
+            return
+        # 扫描器只在记录不变时复用列表。按来源仅保留当天一份汇总，跨天必须重算滚动区间。
+        cached = _reports.get(provider)
+        if cached is None or cached[0] is not rows or cached[1] != today:
+            cached = _reports[provider] = (rows, today, _aggregate_usage(rows, today))
+        daily, models, breakdowns, stats, window_detail = cached[2]
+
+    # UI 可修改返回的列表和字典。只复制汇总，冻结的 QuotaMetric 可共享，异常数按本轮读取。
+    start, end = (today - timedelta(days=6)).isoformat(), today.isoformat()
+    data.daily_usage = [row.copy() for row in daily]
     data.weekly_usage = [row for row in data.daily_usage if start <= row["date"] <= end]
-    data.daily_model_usage = daily_models
+    data.daily_model_usage = deepcopy(models)
+    data.local_breakdown = {days: group.copy() for days, group in breakdowns.items()}
     data.activity_source = data.weekly_activity_source = data.statistics_source = "device"
-    data.quota_statistics = stats
+    data.quota_statistics = stats.copy()
+    if issues:
+        data.quota_statistics.append(QuotaMetric("读取异常", str(issues)))
+    # 登录状态和额度周期可以独立变化，不能沿用前一次连接的窗口明细。
     for index, window in enumerate(data.quota_windows):
         if not window.resets_at or not window.window_minutes or data.is_stale or window.detail:
             continue
@@ -300,8 +338,5 @@ def attach_usage(data, provider: str, today: date) -> None:
         prefixes = {"gemini": ("gemini",), "3p": ("claude", "gpt")}.get(window.id.split("-")[0])
         if not prefixes or not lower <= datetime.now().timestamp() < upper:
             continue
-        matching = [r for r in rows if r.provider == "antigravity" and r.model.lower().startswith(prefixes)
-                    and lower <= datetime.fromisoformat(r.timestamp).timestamp() < upper]
-        if matching:
-            total, detail = _summary(matching)
-            data.quota_windows[index] = replace(window, detail=f"本机 · {total:,} Token · {detail}")
+        if detail := window_detail(prefixes, lower, upper):
+            data.quota_windows[index] = replace(window, detail=detail)

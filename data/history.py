@@ -462,36 +462,35 @@ def unsynced_months(
     return [item for item in months if item not in synced]
 
 
-def _rows(payloads: list[dict[str, Any]]):
+def records(parent: dict, field: str) -> Iterator[dict]:
+    # 日、模型和用量明细都应为对象数组。跳过坏项，避免一条异常记录丢掉整批数据。
+    values = parent.get(field)
+    if isinstance(values, list):
+        for value in values:
+            if isinstance(value, dict):
+                yield value
+
+
+def usage_days(payloads: list[dict[str, Any]]) -> Iterator[tuple[date, dict]]:
     for payload in payloads:
-        days = payload.get("days", [])
-        if not isinstance(days, list):
-            continue
-        for day in days:
-            if not isinstance(day, dict):
-                continue
-            usage_date = str(day.get("date", ""))
+        for day in records(payload, "days"):
             try:
-                date.fromisoformat(usage_date)
+                usage_date = date.fromisoformat(str(day.get("date", "")))
             except ValueError:
                 continue
-            items = day.get("data", [])
-            if not isinstance(items, list):
-                continue
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                model = str(item.get("model", "unknown")).strip() or "unknown"
-                usages = item.get("usage", [])
-                if not isinstance(usages, list):
-                    continue
-                for usage in usages:
-                    # 非字符串转成 "[]" 等名称后仍会被历史统计当作额外的 Token 类型。
-                    if not isinstance(usage, dict) or not isinstance(usage.get("type"), str):
-                        continue
-                    token_type = usage["type"].strip()
-                    if token_type:
-                        yield usage_date, model, token_type, usage.get("amount")
+            yield usage_date, day
+
+
+def _rows(payloads: list[dict[str, Any]]):
+    for _, day in usage_days(payloads):
+        usage_date = str(day["date"])
+        for item in records(day, "data"):
+            model = str(item.get("model", "unknown")).strip() or "unknown"
+            for usage in records(item, "usage"):
+                # 非字符串转成 "[]" 等名称后仍会被历史统计当作额外的 Token 类型。
+                token_type = usage.get("type")
+                if isinstance(token_type, str) and token_type.strip():
+                    yield usage_date, model, token_type.strip(), usage.get("amount")
 
 
 def _aggregated_rows(payloads: list[dict[str, Any]]):

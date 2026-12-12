@@ -74,6 +74,7 @@ from shiboken6 import isValid
 from api.deepseek_pricing import normalize_offpeak_dates
 from api.providers import PROVIDERS, configured_provider_ids, list_providers
 from api.providers.base import FetchError
+from api.providers.mimo import MiMoProvider
 from config import account_profiles as profile_store
 from config import runtime as config_manager
 from core import pet_extension
@@ -185,7 +186,7 @@ class _AccentPresetButton(QToolButton):
         painter.end()
 
 
-class _SettingsSpinBox(QSpinBox):
+class _FocusWheelMixin:
     def __init__(self, parent=None):
         super().__init__(parent)
         # 滚动设置页时不能让悬停控件抢焦点并改值；点击或键盘聚焦后仍保留滚轮调节。
@@ -197,6 +198,8 @@ class _SettingsSpinBox(QSpinBox):
             return
         super().wheelEvent(event)
 
+
+class _SettingsSpinBox(_FocusWheelMixin, QSpinBox):
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         # 只替换箭头绘制，命中区域仍由原生样式提供，保留长按、键盘及数值边界行为。
@@ -227,18 +230,7 @@ class _SettingsSpinBox(QSpinBox):
             painter.drawLine(tip, center + QPointF(3.5, -direction * 1.5))
 
 
-class _SettingsComboBox(QComboBox):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        # 避免浏览设置时仅因鼠标悬停和滚轮操作就切换选项。
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-    def wheelEvent(self, event) -> None:
-        if not self.hasFocus():
-            event.ignore()
-            return
-        super().wheelEvent(event)
-
+class _SettingsComboBox(_FocusWheelMixin, QComboBox):
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         # 去掉原生箭头按钮的直角底板后，复用项目的 Fluent 箭头保留清晰的下拉提示。
@@ -251,30 +243,12 @@ class _SettingsComboBox(QComboBox):
         icon.paint(painter, self.width() - 24, (self.height() - 14) // 2, 14, 14)
 
 
-class _SettingsTimeEdit(QTimeEdit):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        # 时间输入与数字输入保持一致，必须先由点击或键盘明确聚焦才能用滚轮修改。
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-    def wheelEvent(self, event) -> None:
-        if not self.hasFocus():
-            event.ignore()
-            return
-        super().wheelEvent(event)
+class _SettingsTimeEdit(_FocusWheelMixin, QTimeEdit):
+    pass
 
 
-class _SettingsDateEdit(QDateEdit):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        # 日期输入同样位于滚动页中，悬停滚轮不能改变日期或抢占输入焦点。
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-    def wheelEvent(self, event) -> None:
-        if not self.hasFocus():
-            event.ignore()
-            return
-        super().wheelEvent(event)
+class _SettingsDateEdit(_FocusWheelMixin, QDateEdit):
+    pass
 
 
 class _SettingsTabBar(QTabBar):
@@ -2709,7 +2683,7 @@ class SettingsWindow(QDialog):
             cookie_value = draft.get("COOKIE", "") or ""
             ph_widget = self._provider_widgets.get("API_PLATFORM_PH")
             if cookie_value and ph_widget is not None:
-                ph_in_cookie = _extract_cookie_value(cookie_value, "api-platform_ph")
+                ph_in_cookie = MiMoProvider.extract_cookie_value(cookie_value, "api-platform_ph")
                 if ph_in_cookie:
                     current_ph = (
                         ph_widget.toPlainText().strip()
@@ -2870,7 +2844,7 @@ class SettingsWindow(QDialog):
                     else ph_widget.text().strip()
                 )
                 if cookie_text and not ph_text:
-                    ph_in_cookie = _extract_cookie_value(cookie_text, "api-platform_ph")
+                    ph_in_cookie = MiMoProvider.extract_cookie_value(cookie_text, "api-platform_ph")
                     if ph_in_cookie:
                         if isinstance(ph_widget, QPlainTextEdit):
                             ph_widget.setPlainText(ph_in_cookie)
@@ -3442,28 +3416,3 @@ class SettingsWindow(QDialog):
             if data.status == "not_configured" and data.per_provider and data.per_provider[0].provider_id == "antigravity":
                 message = "未检测到可用的反重力连接，请打开并登录 Antigravity 桌面版后重试"
             self._set_feedback(self.connection_feedback, message, "danger")
-
-
-def _normalize_cookie(raw: str) -> str:
-    """规范粘贴的 Cookie: 去掉换行/多乙空白, 并以 ``; `` 连接."""
-    tokens = [
-        token.strip()
-        for token in " ".join(str(raw).splitlines()).split(";")
-        if token.strip()
-    ]
-    return "; ".join(tokens)
-
-
-def _extract_cookie_value(raw: str, name: str) -> str:
-    """在 ``k=v; k2=v2`` 字符串中定位 ``name`` 的值.
-
-    会去掉值周围的双引号；未找到返回空字符串.
-    """
-    for token in " ".join(str(raw).splitlines()).split(";"):
-        token = token.strip()
-        if not token or "=" not in token:
-            continue
-        key, _, value = token.partition("=")
-        if key.strip() == name:
-            return value.strip().strip('"')
-    return ""

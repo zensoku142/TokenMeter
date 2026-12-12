@@ -1,8 +1,10 @@
 """Shared glass card for the main panel and the lightweight ring popup."""
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt
+from html import escape
+
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QFrame, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QLabel, QToolTip, QVBoxLayout, QWidget
 
 from ui.qt_backdrop import set_window_acrylic
 from ui.qt_theme import current_theme, fallback_card_background, paint_glass_panel, theme_controller
@@ -101,3 +103,31 @@ class PanelCard(QFrame):
         )
         painter.end()
         super().paintEvent(event)
+
+
+class ElidedLabel(QLabel):
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def displayed_text(self) -> str:
+        return self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.contentsRect().width())
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.ToolTip and self.displayed_text() != self.text():
+            # 保留来源说明，窄宽下的统计名称或错误文字也可完整读取。
+            details = self.toolTip()
+            full = self.text() if not details or details == self.text() else f"{self.text()}\n{details}"
+            QToolTip.showText(event.globalPos(), "<qt>" + escape(full).replace("\n", "<br>") + "</qt>", self)
+            return True
+        return super().event(event)
+
+    def paintEvent(self, event) -> None:
+        # 仅省略绘制文字，读屏和业务绑定仍能取到完整文本。
+        area = self.contentsRect()
+        text = self.displayed_text()
+        if text == self.text():
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(area, self.alignment(), text)

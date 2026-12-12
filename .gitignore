@@ -1,8 +1,8 @@
 .venv/
 pet_host/bin/
 pet_host/obj/
-tests/whale_physics/bin/
-tests/whale_physics/obj/
+tests/*/bin/
+tests/*/obj/
 third_party/VPet/**/bin/
 third_party/VPet/**/obj/
 .venv-build/
@@ -13,15 +13,28 @@ __pycache__/
 .idea/
 .vscode/
 .claude/
+.codex/
+.env
+.env.local
 
 config.py
 .test-appdata/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
 *.log
+*.log.*
+
+# 源码目录也可作为运行时数据目录，保留 data/ 中的 Python 源码。
+/data/*.json
+/data/*.json.*
+/data/updates/
+/data/backups/
 
 .pytest_cache/
+.ruff_cache/
+.tmp-*/
 .pycache-check*/
 pytest-cache-files-*/
 .coverage
@@ -32,6 +45,8 @@ dist*/
 
 # 本地对照副本和一次性诊断脚本不属于发布源码。
 TokenScope-master/
+/.reference-dsh/
+/.codex-tokenmeter-fix/
 _deepcopy_test.py
 
 # 一次性设计验收产物不属于发布源码，避免后续误提交。
@@ -39,19 +54,19 @@ qa-*.png
 .codex-design-qa/
 design-qa.md
 *_Codex提示词.md
+/assets/TokenMeter-icon-*.png
 
 # docs 默认只作为本地过程资料；公开仓库仅保留 README 依赖的文件。
 docs/*
 !docs/PROJECT_STRUCTURE.md
 !docs/provider-support-research-2026-09-05.md
-!docs/iteration-plan-2026-09-05.md
-!docs/codexbar-provider-coverage-2026-09-05.md
 !docs/gemini-quota-2026-09-05.md
 !docs/antigravity-statusline-2026-09-07.md
 !docs/workbuddy.md
 !docs/images/
 docs/images/*
-!docs/images/readme-hero-v1.12.0.webp
-!docs/images/readme-hero.webp
 !docs/images/readme/
+docs/images/readme/*
+!docs/images/readme/README.md
+!docs/images/readme/pet-vpet-current.png
 

@@ -127,6 +127,12 @@ class _FileUsage:
     events: dict[str, LocalUsage] = field(default_factory=dict)
     timing: _CodexTiming = field(default_factory=_CodexTiming)
 
+    def record(self, event_id: str, row: LocalUsage) -> None:
+        # 单个文件也可能乱序重放流式回复，与跨文件去重一样保留最大读数。
+        existing = self.events.get(event_id)
+        if existing is None or row.total > existing.total:
+            self.events[event_id] = row
+
 
 def _count(value) -> int:
     # 异常值不能变成负 Token，也不能把浮点/布尔字段当有效整数。
@@ -163,7 +169,7 @@ class LocalUsageScanner:
                 # 两个客户端共用 .gemini 根，按各自日志目录读取，未安装的可选客户端不报错。
                 for path in usage_files(provider, root):
                     current.add((provider, path))
-                    self._read_google(provider, path)
+                    self._read_snapshot(provider, path)
                 continue
             if not root.is_dir():
                 self.issues += 1
@@ -179,7 +185,7 @@ class LocalUsageScanner:
                     self.read_failed = True
                     continue
                 current.add((provider, path))
-                self._read_zcode(path)
+                self._read_snapshot(provider, path)
                 continue
             # Only user-selected local log directories; no CLI launch or credential discovery.
             directories = (root / "sessions", root / "archived_sessions") if provider == "codex" else (root / "projects",)
@@ -216,9 +222,7 @@ class LocalUsageScanner:
         self._last_rows = sorted(events.values(), key=lambda row: (row.day, row.provider, row.session))
         return self._last_rows
 
-    def _read_google(self, provider: str, path: Path) -> None:
-        from data.google_usage import read_google_usage
-
+    def _read_snapshot(self, provider: str, path: Path) -> None:
         key = (provider, path)
         try:
             signature = self._file_signature(path)
@@ -226,10 +230,16 @@ class LocalUsageScanner:
             if previous and previous.signature == signature:
                 return
             data = _FileUsage(signature)
-            read_google_usage(provider, path, data)
+            if provider == "zcode":
+                self._read_zcode(path, data)
+            else:
+                from data.google_usage import read_google_usage
+
+                read_google_usage(provider, path, data)
             self.files[key] = data
             self.changed = True
         except (OSError, sqlite3.Error, ValueError, OverflowError, RecursionError):
+            # 读取失败时撤掉对应的旧快照，恢复后允许使用同一签名重新扫描。
             if self.files.pop(key, None) is not None:
                 self.changed = True
             self.issues += 1
@@ -238,73 +248,61 @@ class LocalUsageScanner:
     @staticmethod
     def _file_signature(path: Path) -> tuple[int, ...]:
         stat = path.stat()
-        # SQLite 的活跃写入可能只更新 WAL；签名必须包含它才能在下一轮看到新增用量。
+        signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        # 只有 SQLite 可能仅更新 WAL。普通日志省去每个文件一次无效的磁盘查询。
+        if path.suffix.lower() not in {".db", ".sqlite"}:
+            return signature
         try:
             wal = path.with_name(f"{path.name}-wal").stat()
-            wal_signature = (wal.st_size, wal.st_mtime_ns)
+            return (*signature, wal.st_size, wal.st_mtime_ns)
         except OSError:
-            wal_signature = (0, 0)
-        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, *wal_signature
+            return (*signature, 0, 0)
 
-    def _read_zcode(self, path: Path) -> None:
-        key = ("zcode", path)
+    @staticmethod
+    def _read_zcode(path: Path, data: _FileUsage) -> None:
+        # ZCode 已将用量单独规范化到 SQLite；仅读这些数值列，避免接触消息和对话正文。
+        uri = f"{path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as connection:
+            connection.execute("PRAGMA query_only = ON")
+            rows = connection.execute(
+                """SELECT m.id, m.session_id, s.directory, m.model_id, m.started_at,
+                          m.input_tokens, m.output_tokens, m.cache_read_input_tokens,
+                          m.cache_creation_input_tokens, m.computed_total_tokens
+                   FROM model_usage AS m
+                   JOIN session AS s ON s.id = m.session_id
+                   WHERE m.status = 'completed' AND m.computed_total_tokens > 0"""
+            )
+            for row in rows:
+                identity, session, directory, model, started_at, *counts = row
+                if not all(type(value) is int and value >= 0 for value in (started_at, *counts)):
+                    data.issues += 1
+                    continue
+                try:
+                    stamp = datetime.fromtimestamp(started_at / 1000, timezone.utc).astimezone()
+                    day = stamp.date().isoformat()
+                except (OSError, ValueError, OverflowError):
+                    data.issues += 1
+                    continue
+                usage = LocalUsage(
+                    "zcode",
+                    str(session),
+                    Path(str(directory or "")).name,
+                    day,
+                    str(model or ""),
+                    *counts,
+                    timestamp=stamp.isoformat(),
+                )
+                data.events[str(identity)] = usage
+
+    def _read(self, provider: str, path: Path) -> None:
+        key = (provider, path)
         try:
             signature = self._file_signature(path)
             previous = self.files.get(key)
             if previous and previous.signature == signature:
                 return
-            data = _FileUsage(signature)
-            # ZCode 已将用量单独规范化到 SQLite；仅读这些数值列，避免接触消息和对话正文。
-            uri = f"{path.resolve().as_uri()}?mode=ro"
-            with closing(sqlite3.connect(uri, uri=True, timeout=1)) as connection:
-                connection.execute("PRAGMA query_only = ON")
-                rows = connection.execute(
-                    """SELECT m.id, m.session_id, s.directory, m.model_id, m.started_at,
-                              m.input_tokens, m.output_tokens, m.cache_read_input_tokens,
-                              m.cache_creation_input_tokens, m.computed_total_tokens
-                       FROM model_usage AS m
-                       JOIN session AS s ON s.id = m.session_id
-                       WHERE m.status = 'completed' AND m.computed_total_tokens > 0"""
-                )
-                for row in rows:
-                    identity, session, directory, model, started_at, *counts = row
-                    if not all(type(value) is int and value >= 0 for value in (started_at, *counts)):
-                        data.issues += 1
-                        continue
-                    try:
-                        stamp = datetime.fromtimestamp(started_at / 1000, timezone.utc).astimezone()
-                        day = stamp.date().isoformat()
-                    except (OSError, ValueError, OverflowError):
-                        data.issues += 1
-                        continue
-                    usage = LocalUsage(
-                        "zcode",
-                        str(session),
-                        Path(str(directory or "")).name,
-                        day,
-                        str(model or ""),
-                        *counts,
-                        timestamp=stamp.isoformat(),
-                    )
-                    data.events[str(identity)] = usage
             self.changed = True
-            self.files[key] = data
-        except (OSError, sqlite3.Error, ValueError, OverflowError):
-            if self.files.pop(key, None) is not None:
-                self.changed = True
-            self.issues += 1
-            self.read_failed = True
-
-    def _read(self, provider: str, path: Path) -> None:
-        key = (provider, path)
-        try:
-            stat = path.stat()
-            signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-            previous = self.files.get(key)
-            if previous and previous.signature == signature:
-                return
-            self.changed = True
-            append = previous and previous.signature[:2] == signature[:2] and stat.st_size > previous.signature[2]
+            append = previous and previous.signature[:2] == signature[:2] and signature[2] > previous.signature[2]
             data = previous if append and previous is not None else _FileUsage(signature, session=hashlib.sha256(str(path).encode()).hexdigest())
             with path.open("rb") as stream:
                 stream.seek(data.offset)
@@ -432,9 +430,7 @@ class LocalUsageScanner:
         if values[-1] <= 0:
             return
         row = LocalUsage(provider, data.session, data.project, day, data.model, *values, stamp.isoformat(), duration_ms, first_token_ms)
-        existing = data.events.get(event_id)
-        if existing is None or row.total > existing.total:
-            data.events[event_id] = row
+        data.record(event_id, row)
 
 
 def filter_usage(rows: list[LocalUsage], days: int, project: str = "", *, today=None) -> list[LocalUsage]:
@@ -446,27 +442,28 @@ def filter_usage(rows: list[LocalUsage], days: int, project: str = "", *, today=
             and (not project or project in row.project.casefold())]
 
 
-def daily_model_series(rows: list[LocalUsage], start: date, end: date):
+def daily_model_series(rows: list[LocalUsage], start: date = date.min, end: date = date.max):
     # 与分时的稀疏数据展示一致：空日期不占横轴位置，单个模型缺失仍保留其他模型的该日数据。
     first, last = start.isoformat(), end.isoformat()
-    rows = [row for row in rows if first <= row.day <= last and row.total > 0]
-    days = sorted({row.day for row in rows})
+    by_day: dict[str, dict[tuple[str, str], int]] = {}
     totals: dict[tuple[str, str], int] = {}
     for row in rows:
+        if not first <= row.day <= last or row.total <= 0:
+            continue
         key = (row.provider, row.model)
+        daily = by_day.setdefault(row.day, {})
+        daily[key] = daily.get(key, 0) + row.total
         totals[key] = totals.get(key, 0) + row.total
+    days = sorted(by_day)
     models = sorted(totals, key=lambda key: (-totals[key], key))[:8]
     other = ("", "其他")
     series = {key: [0] * len(days) for key in models}
     if len(totals) > len(models):
         series[other] = [0] * len(days)
-    indices = {day: index for index, day in enumerate(days)}
-    for row in rows:
-        if row.day not in indices:
-            continue
-        key = (row.provider, row.model)
+    for index, day in enumerate(days):
         # 过多模型合并为“其他”，保持每日总数不丢失，同时避免图例与柱组无限拥挤。
-        series[key if key in series else other][indices[row.day]] += row.total
+        for key, amount in by_day[day].items():
+            series[key if key in series else other][index] += amount
     return days, series
 
 

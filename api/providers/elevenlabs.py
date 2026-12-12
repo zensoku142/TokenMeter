@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from decimal import DecimalException
 
-from api.providers.api_balance import _amount
+from api.providers.api_balance import _amount, _QuotaAPIProvider, _unix_time
 from api.providers.base import FetchError, ProviderQuota, QuotaMetric, QuotaWindow
-from api.providers.quota_api import _QuotaAPIProvider, _unix_time
 
 
 class ElevenLabsProvider(_QuotaAPIProvider):

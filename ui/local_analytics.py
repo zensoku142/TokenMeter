@@ -6,7 +6,7 @@ import os
 import time
 from collections import defaultdict
 from contextlib import ExitStack, suppress
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from html import escape
 from pathlib import Path
 
@@ -63,8 +63,20 @@ from data.local_usage import (
 )
 from ui.activity import compact_tokens
 from ui.i18n import add_item, bind_text, language_controller, tr
+from ui.panel_card import ElidedLabel, PanelCard
 from ui.qt_settings import _SettingsComboBox
 from ui.qt_theme import current_theme, fluent_icon, model_usage_color, theme_controller
+from ui.usage_chart import (
+    USAGE_AXIS_WIDTH,
+    MinuteUsageChart,
+    MinuteUsageTooltip,
+    RoundedTrendBars,
+    adaptive_usage_bar_width,
+    create_usage_navigator,
+    create_usage_plot,
+    refresh_usage_plot_theme,
+    show_usage_tooltip,
+)
 
 _PROVIDER_LABELS = {
     "codex": "Codex", "claude": "Claude Code", "zcode": "ZCode",
@@ -172,6 +184,7 @@ class LocalAnalyticsDialog(QDialog):
         self._aggregate_totals = (0, 0, 0, 0, 0)
         self._filtered = []
         self._trend_points = []
+        self._daily_data = ([], {})
         self._model_scope = None
         self._saved_filters = None
         self._record_rows = None
@@ -248,8 +261,6 @@ class LocalAnalyticsDialog(QDialog):
         layout.addLayout(heading)
         summary = QHBoxLayout()
         summary.setSpacing(6)
-        from ui.qt_panel import ElidedLabel, PanelCard
-
         self.total_label, self.input_total_label, self.output_total_label, self.cache_rate_label = (
             QLabel("--") for _ in range(4)
         )
@@ -425,8 +436,6 @@ class LocalAnalyticsDialog(QDialog):
             header.setMaximumSectionSize(160)
             header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
             header.setStretchLastSection(True)
-        from ui.qt_panel import MinuteUsageTooltip, create_usage_navigator, create_usage_plot
-
         self.chart = create_usage_plot()
         self.chart.getPlotItem().getViewBox().invertY(True)
         self.chart.showGrid(x=True, y=False, alpha=0.15)
@@ -569,8 +578,6 @@ class LocalAnalyticsDialog(QDialog):
         if not self._daily_bars:
             return
         from math import ceil, floor
-
-        from ui.qt_panel import adaptive_usage_bar_width
 
         low, high = self.chart.viewRange()[0]
         slot = 0.8 / max(1, len(self._visible_daily_items))
@@ -733,8 +740,6 @@ class LocalAnalyticsDialog(QDialog):
         icon = fluent_icon("refresh", 16)
         self.scan_button.setIcon(icon if not icon.isNull() else self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
         self.options_button.setIcon(fluent_icon("chevron-down", 14))
-        from ui.qt_panel import refresh_usage_plot_theme
-
         refresh_usage_plot_theme(self.chart)
         refresh_usage_plot_theme(self.navigator)
         self.navigator_region.setBrush(pg.mkBrush(QColor(tokens.accent_soft)))
@@ -868,6 +873,8 @@ class LocalAnalyticsDialog(QDialog):
             self._aggregate_totals = (tokens, input_tokens, output_tokens, cache_read, cache_input)
             self._filtered = rows
             self._trend_points = self._aggregate_trend(rows) if mode == "trend" else []
+            # 与表格共用筛选结果，显隐图例和切换主题时仅重绘，不再解析表格文字或重复聚合。
+            self._daily_data = daily_model_series(rows) if daily else ([], {})
             self._record_rows = None
             if signature != self._aggregate_signature:
                 self._record_page = 0
@@ -1040,8 +1047,6 @@ class LocalAnalyticsDialog(QDialog):
             self.chart.setRange(xRange=previous_range[0], yRange=previous_range[1], padding=0)
 
     def _render_trend(self) -> None:
-        from ui.qt_panel import USAGE_AXIS_WIDTH, RoundedTrendBars
-
         dates = [key if ":" in key else key[5:].replace("-", "/") for key, _ in self._trend_points]
         values = [counts[0] for _, counts in self._trend_points]
         tokens = current_theme()
@@ -1066,30 +1071,15 @@ class LocalAnalyticsDialog(QDialog):
         self.chart.setTitle(tr(title), color=tokens.subtext, size="10pt")
 
     def _render_daily_chart(self):
-        from ui.qt_panel import USAGE_AXIS_WIDTH
-
         self.chart.getAxis("left").setWidth(USAGE_AXIS_WIDTH)
-        # 使用已聚合的日/模型分组生成图表，显隐图例时不再扫描数万条原始记录。
-        rows = []
-        for (provider, key), counts in self._groups.items():
-            day, model = key.split(" · ", 1)
-            rows.append(LocalUsage(provider, "", "", day, model, counts[1], counts[2], counts[3], counts[4], counts[0]))
-        period = int(self.period.currentData() or 0)
-        end = date.today()
-        if period == -1:
-            start, end = self.start_date.date().toPython(), self.end_date.date().toPython()
-        elif period:
-            start = end - timedelta(days=period - 1)
-        else:
-            start = date.fromisoformat(min((row.day for row in rows), default=end.isoformat()))
-        days, series = daily_model_series(rows, start, end)
+        days, series = self._daily_data
         self._update_legend(series)
         visible = {key: values for key, values in series.items() if key not in self._hidden_models}
         active = [index for index in range(len(days)) if any(values[index] > 0 for values in visible.values())]
         days = [days[index] for index in active]
         self._daily_days = days
         self._daily_series = {key: [values[index] for index in active] for key, values in series.items()}
-        self._visible_daily_series = {key: [values[index] for index in active] for key, values in visible.items()}
+        self._visible_daily_series = {key: self._daily_series[key] for key in visible}
         visible_series = self._visible_daily_series
         self._visible_daily_items = list(visible_series.items())
         slot = 0.8 / max(1, len(visible_series))
@@ -1110,8 +1100,6 @@ class LocalAnalyticsDialog(QDialog):
         ticks = [(maximum * fraction, _token_count(round(maximum * fraction), self._embedded))
                  for fraction in (0, 0.5, 1)]
         self.chart.getAxis("left").setTicks([ticks])
-        from ui.qt_panel import MinuteUsageChart
-
         # 按今日分时的默认可见柱数展示，而非把整个日期范围压进一屏；底部保留完整概览。
         right = max(0.5, len(days) - 0.5)
         span = min(max(1, len(days)), max(1, MinuteUsageChart.DEFAULT_VISIBLE_BUCKETS / max(1, len(visible_series))))
@@ -1196,11 +1184,7 @@ class LocalAnalyticsDialog(QDialog):
             self.hover_tooltip.total_label.setAccessibleDescription(f"{value:,} Token")
             for value_label, amount in zip(self.hover_tooltip.value_labels, values):
                 bind_text(value_label, f"{amount:,}" if counts is not None else "--")
-            from ui.qt_panel import MinuteUsageChart
-
             self.hover_tooltip.refresh_colors(MinuteUsageChart._colors())
-        from ui.qt_panel import show_usage_tooltip
-
         show_usage_tooltip(self.chart, self.hover_tooltip, self.chart.mapFromScene(position), refresh_layout=changed)
 
     def export(self):
