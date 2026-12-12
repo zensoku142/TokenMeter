@@ -1736,7 +1736,7 @@ class MainPanel(QFrame):
             self.codex_api_connect.setVisible(connect)
             bind_text(self.codex_api_connect, "复查" if expired else "设置")
             bind_text(self.codex_api_connect, "重新查询 API 余额" if expired else "API 连接设置", method="setAccessibleName")
-            bind_text(self.codex_api_connect, "在面板内检查 API 组织连接，不会自动打开浏览器。", method="setToolTip")
+            bind_text(self.codex_api_connect, "点击后选「手动填写」，可查看授权令牌和组织 ID 的填写说明。", method="setToolTip")
             self.codex_api_value.setVisible(not connect)
             self.codex_api_value.setText("" if connect else amount)
             bind_text(self.codex_api_title, "API · 未更新" if stale and not connect else "API 余额")

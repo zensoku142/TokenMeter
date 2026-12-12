@@ -155,6 +155,27 @@ MESSAGES = {
     "浏览器授权…": ("Authorize in browser…", "瀏覽器授權…", "ブラウザで認証…", "브라우저에서 인증…"),
     "手动填写": ("Enter manually", "手動填寫", "手動入力", "직접 입력"),
     "验证并保存": ("Verify and save", "驗證並儲存", "確認して保存", "확인 후 저장"),
+    "授权令牌 · Authorization": (
+        "Access token · Authorization", "授權權杖 · Authorization",
+        "認証トークン · Authorization", "인증 토큰 · Authorization",
+    ),
+    "组织 ID · OpenAI-Organization": (
+        "Organization ID · OpenAI-Organization", "組織 ID · OpenAI-Organization",
+        "組織 ID · OpenAI-Organization", "조직 ID · OpenAI-Organization",
+    ),
+    "打开组织设置": ("Open organization settings", "開啟組織設定", "組織設定を開く", "조직 설정 열기"),
+    "已有令牌可省略 Bearer 前缀。没有可用令牌？点「取消」再选「浏览器授权…」，登录并选择组织后点「完成采集」。": (
+        "The Bearer prefix is optional. No token? Select Cancel, then Authorize in browser… Sign in, choose your organization and finish collection.",
+        "已有權杖可省略 Bearer 前綴。沒有可用權杖？點「取消」再選「瀏覽器授權…」，登入並選擇組織後點「完成擷取」。",
+        "Bearer は省略できます。トークンがない場合は「キャンセル」→「ブラウザで認証…」を選び、ログインして組織を選択し、取得を完了してください。",
+        "Bearer 접두사는 생략할 수 있습니다. 토큰이 없으면 ‘취소’ 후 ‘브라우저에서 인증…’을 누르고 로그인한 뒤 조직을 선택하고 수집을 완료하세요.",
+    ),
+    "打开组织设置，切换到领取赠金的组织，在 General 中复制 Organization ID。请勿填写项目 ID。": (
+        "Open organization settings and select the organization that received the credits. Under General, copy the Organization ID. Leave out the project ID.",
+        "開啟組織設定，切換至領取贈金的組織，在 General 中複製 Organization ID。請勿填寫專案 ID。",
+        "組織設定でクレジットを受け取った組織に切り替え、General の Organization ID をコピーしてください。プロジェクト ID は使用できません。",
+        "조직 설정에서 크레딧을 받은 조직으로 전환하고 General에서 Organization ID를 복사하세요. 프로젝트 ID는 입력하지 마세요.",
+    ),
     "填写有权查询余额的 Bearer 令牌": (
         "Bearer token with balance access", "填寫有權查詢餘額的 Bearer 權杖",
         "残高を照会できる Bearer トークン", "잔액 조회 권한이 있는 Bearer 토큰",
@@ -203,11 +224,11 @@ MESSAGES = {
         "API 残高は組織ごとに管理されます。Codex へのログインだけでは確認できません。",
         "API 잔액은 조직별로 관리됩니다. Codex 로그인만으로는 조직 잔액을 볼 수 없습니다.",
     ),
-    "在面板内检查 API 组织连接，不会自动打开浏览器。": (
-        "Check the API organization connection in the panel without opening a browser.",
-        "在面板內檢查 API 組織連線，不會自動開啟瀏覽器。",
-        "パネル内で API 組織への接続を確認します。ブラウザは自動で開きません。",
-        "패널에서 API 조직 연결을 확인합니다. 브라우저가 자동으로 열리지 않습니다.",
+    "点击后选「手动填写」，可查看授权令牌和组织 ID 的填写说明。": (
+        "Choose Enter manually for help with the access token and organization ID.",
+        "點選「手動填寫」可查看授權權杖和組織 ID 的填寫說明。",
+        "「手動入力」を選ぶと、認証トークンと組織 ID の入力方法を確認できます。",
+        "‘직접 입력’을 선택하면 인증 토큰과 조직 ID 입력 방법을 확인할 수 있습니다.",
     ),
     "已保存连接，刷新时自动复用。仅在登录失效或换账号时重新连接。": (
         "Saved connection. Reconnect only when signed out or switching accounts.",

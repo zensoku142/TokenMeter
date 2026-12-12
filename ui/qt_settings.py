@@ -2513,20 +2513,41 @@ class SettingsWindow(QDialog):
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(8)
             auth_row, auth = self._build_credential_row(
-                "Authorization", "填写有权查询余额的 Bearer 令牌", True, False,
+                "授权令牌 · Authorization", "填写有权查询余额的 Bearer 令牌", True, False,
             )
             org_row, org = self._build_credential_row(
-                "OpenAI-Organization", "填写领取赠金的组织 ID", True, False,
+                "组织 ID · OpenAI-Organization", "填写领取赠金的组织 ID", True, False,
             )
             assert isinstance(auth, QLineEdit) and isinstance(org, QLineEdit)
             self._manual_auth, self._manual_org = auth, org
-            layout.addWidget(auth_row)
-            layout.addWidget(org_row)
+            # 在输入框下保留查找路径，粘贴后占位符消失也能核对字段来源。
+            for row, editor, guide in (
+                (auth_row, auth, "已有令牌可省略 Bearer 前缀。没有可用令牌？点「取消」再选「浏览器授权…」，登录并选择组织后点「完成采集」。"),
+                (org_row, org, "打开组织设置，切换到领取赠金的组织，在 General 中复制 Organization ID。请勿填写项目 ID。"),
+            ):
+                help_text = bind_text(QLabel(), guide)
+                help_text.setProperty("tone", "muted")
+                help_text.setWordWrap(True)
+                help_text.setStyleSheet("font-size: 12px;")
+                bind_text(editor, guide, method="setAccessibleDescription")
+                row.layout().addWidget(help_text)
+                layout.addWidget(row)
+
+            actions = QHBoxLayout()
+            org_link = bind_text(QToolButton(), lambda: tr("打开组织设置") + " ↗")
+            org_link.setObjectName("analyticsLink")
+            org_link.setCursor(Qt.CursorShape.PointingHandCursor)
+            org_link.clicked.connect(
+                lambda: self._open_external_url("https://platform.openai.com/settings/organization/general")
+            )
+            actions.addWidget(org_link)
+            actions.addStretch(1)
             save = bind_text(QPushButton(), "验证并保存")
             save.setObjectName("settingsAction")
             save.setAutoDefault(False)
             save.clicked.connect(self._verify_openai_manual)
-            layout.addWidget(save, 0, Qt.AlignmentFlag.AlignRight)
+            actions.addWidget(save)
+            layout.addLayout(actions)
             self.credentials_layout.addWidget(form)
             self._manual_auth.setFocus()
         elif self._openai_manual_form is not None:
