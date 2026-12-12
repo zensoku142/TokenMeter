@@ -20,6 +20,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QGuiApplication,
+    QIcon,
     QLinearGradient,
     QPainter,
     QPen,
@@ -40,6 +41,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStyle,
     QStyledItemDelegate,
     QToolButton,
@@ -79,8 +81,8 @@ class _ProviderCardDelegate(QStyledItemDelegate):
 
     @staticmethod
     def pin_rect(rect):
-        # 绘制和命中检测共用 40px 热区，避免只有星形细线附近才能明确操作。
-        return QRectF(rect).adjusted(rect.width() - 44, 6, -4, -rect.height() + 46)
+        # 绘制和命中检测共用 40px 热区，避免误点到平台切换。
+        return QRectF(rect.right() - 45, rect.center().y() - 20, 40, 40)
 
     def paint(self, painter, option, index) -> None:
         provider_id, connected, pinned = index.data(Qt.ItemDataRole.UserRole)
@@ -90,42 +92,45 @@ class _ProviderCardDelegate(QStyledItemDelegate):
         rect = QRectF(option.rect).adjusted(4, 4, -4, -4)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        border = QColor(tokens.accent if selected else tokens.border)
-        if not selected:
-            border.setAlpha(60 if hovered else 35)
-        painter.setPen(QPen(border, 1.3 if selected else 1))
-        painter.setBrush(QColor(tokens.accent_soft if selected else tokens.elevated if hovered else tokens.surface))
-        painter.drawRoundedRect(rect, 10, 10)
-        icon_rect = rect.adjusted(12, 11, 0, 0).toRect()
+        border = QColor(tokens.accent_text if selected else tokens.card_border)
+        painter.setPen(QPen(border, 1))
+        painter.setBrush(QColor(tokens.accent_soft if selected else tokens.glass_fill_hover if hovered else tokens.chip_fill))
+        painter.drawRoundedRect(rect, 12, 12)
+        icon_rect = rect.adjusted(12, (rect.height() - 26) / 2, 0, 0).toRect()
         icon_rect.setSize(QSize(26, 26))
         provider_icon(provider_id, 26).paint(painter, icon_rect)
         # 收藏采用矢量星形；品牌标记始终来自独立的品牌 SVG 资产。
         star_rect = self.pin_rect(option.rect)
         hovered_pin = self.hovered_pin == provider_id
         pressed_pin = hovered_pin and self.pressed_pin == provider_id
-        if pinned or hovered_pin:
-            painter.setPen(QPen(QColor(tokens.accent), 1) if hovered_pin else Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(tokens.accent if pressed_pin else tokens.accent_soft))
-            painter.drawRoundedRect(star_rect.adjusted(3, 3, -3, -3), 7, 7)
+        if hovered_pin:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(tokens.accent if pressed_pin else tokens.glass_fill_active))
+            painter.drawEllipse(star_rect.adjusted(4, 4, -4, -4))
         center = star_rect.center()
         points = QPolygonF([
             QPointF(center.x() + (7 if n % 2 == 0 else 3.1) * cos(-pi / 2 + n * pi / 5),
                     center.y() + (7 if n % 2 == 0 else 3.1) * sin(-pi / 2 + n * pi / 5))
             for n in range(10)
         ])
-        star_color = QColor(tokens.window if pressed_pin else tokens.accent if pinned or hovered_pin else tokens.subtext)
+        star_color = QColor(tokens.on_accent if pressed_pin else tokens.accent_text if pinned or hovered_pin else tokens.muted)
         painter.setPen(QPen(star_color, 1.4))
         painter.setBrush(star_color if pinned else Qt.BrushStyle.NoBrush)
         painter.drawPolygon(points)
-        painter.setFont(option.font)
+        font = option.font
+        font.setPixelSize(14)
+        font.setBold(True)
+        painter.setFont(font)
         painter.setPen(QColor(tokens.value))
-        name = painter.fontMetrics().elidedText(
-            provider_short_name(provider_id), Qt.TextElideMode.ElideRight, int(rect.width()) - 24
-        )
-        painter.drawText(rect.adjusted(12, 44, -12, -24), Qt.AlignmentFlag.AlignLeft, name)
+        text = rect.adjusted(49, 10, -43, -10)
+        name = painter.fontMetrics().elidedText(provider_short_name(provider_id), Qt.TextElideMode.ElideRight, int(text.width()))
+        painter.drawText(text, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, name)
         label = index.data(Qt.ItemDataRole.StatusTipRole) or tr("已配置" if connected else "未配置")
-        painter.setPen(QColor(tokens.success if connected else tokens.subtext))
-        painter.drawText(rect.adjusted(12, 67, -8, 0), Qt.AlignmentFlag.AlignLeft, label)
+        font.setPixelSize(11)
+        font.setBold(False)
+        painter.setFont(font)
+        painter.setPen(QColor(tokens.success if connected else tokens.accent_text))
+        painter.drawText(text, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, label)
         painter.restore()
 
 
@@ -142,9 +147,11 @@ class ProviderPicker(QComboBox):
 
     pins_changed = Signal()
     configuration_changed = Signal(str, bool)
+    connection_requested = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, *, quick=False):
         super().__init__(parent)
+        self._quick = quick
         self._popup_open = False
         self._configured: set[str] = set()
         self._disabled: set[str] = set()
@@ -161,7 +168,7 @@ class ProviderPicker(QComboBox):
         layout.setContentsMargins(16, 14, 16, 12)
         layout.setSpacing(10)
         title_row = QHBoxLayout()
-        title = bind_text(QLabel(), "切换 AI 平台")
+        title = bind_text(QLabel(), "切换 AI 平台" if quick else "管理连接")
         title.setObjectName("providerPickerTitle")
         title_row.addWidget(title)
         title_row.addStretch()
@@ -176,8 +183,11 @@ class ProviderPicker(QComboBox):
         bind_text(self.search, "搜索 AI 平台", method="setAccessibleName")
         self.search.textChanged.connect(self._populate)
         layout.addWidget(self.search)
-        filters = QHBoxLayout()
-        filters.setSpacing(6)
+        tabs = QFrame()
+        tabs.setObjectName("providerFilters")
+        filters = QHBoxLayout(tabs)
+        filters.setContentsMargins(3, 3, 3, 3)
+        filters.setSpacing(2)
         self.filter_buttons: dict[str, QToolButton] = {}
         group = QButtonGroup(self)
         group.setExclusive(True)
@@ -185,13 +195,14 @@ class ProviderPicker(QComboBox):
             button = bind_text(QToolButton(), label)
             button.setCheckable(True)
             button.setObjectName("providerPickerFilter")
-            button.setFixedHeight(30)
+            button.setFixedHeight(26)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _checked=False, selected=key: self._set_filter(selected))
             group.addButton(button)
-            filters.addWidget(button)
+            filters.addWidget(button, 1)
             self.filter_buttons[key] = button
-        filters.addStretch()
-        layout.addLayout(filters)
+        layout.addWidget(tabs)
         self.grid = QListWidget()
         self.grid.setObjectName("providerPickerGrid")
         self.grid.setViewMode(QListView.ViewMode.IconMode)
@@ -220,9 +231,18 @@ class ProviderPicker(QComboBox):
         self.empty_label.setObjectName("providerPickerEmpty")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.empty_label)
-        self.hint = bind_text(QLabel(), "Enter 切换 · Ctrl+D 收藏 · Esc 关闭")
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
         self.hint.setObjectName("providerPickerHint")
-        layout.addWidget(self.hint)
+        footer = QHBoxLayout()
+        footer.addWidget(self.hint, 1)
+        if quick:
+            manage = bind_text(QPushButton(), "管理连接")
+            manage.setObjectName("manageConnection")
+            manage.setCursor(Qt.CursorShape.PointingHandCursor)
+            manage.clicked.connect(self._manage_connection)
+            footer.addWidget(manage)
+        layout.addLayout(footer)
         self.currentIndexChanged.connect(self._selection_changed)
         theme_controller().changed.connect(self.refresh_theme)
         controller = language_controller()
@@ -273,14 +293,14 @@ class ProviderPicker(QComboBox):
             item = QListWidgetItem(provider_short_name(provider_id))
             item.setData(Qt.ItemDataRole.UserRole, (provider_id, connected, pinned))
             item.setSizeHint(self.grid.gridSize())
-            status = tr("已移除" if provider_id in self._disabled else "已配置" if connected else "未配置")
+            status = tr("已移除" if provider_id in self._disabled else "已配置" if connected else "添加连接")
             item.setData(Qt.ItemDataRole.StatusTipRole, status)
             item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{self.itemText(index)} · {status}")
             item.setToolTip(f"{self.itemText(index)}\n{tr(PROVIDERS[provider_id].support_description)}")
             if provider_id in self._disabled:
                 item.setToolTip(item.toolTip() + "\n" + tr("选择此平台可重新启用监控；已删除的凭据需重新配置。"))
             self.grid.addItem(item)
-            if connected:
+            if connected and not self._quick:
                 button = bind_text(QToolButton(self._grid_viewport), "删除")
                 button.setObjectName("providerRemoveButton")
                 button.setFixedSize(52, 24)
@@ -308,7 +328,7 @@ class ProviderPicker(QComboBox):
             button = self.remove_buttons.get(item.data(Qt.ItemDataRole.UserRole)[0])
             if button is not None:
                 rect = self.grid.visualItemRect(item)
-                button.move(rect.right() - button.width() - 10, rect.bottom() - button.height() - 6)
+                button.move(rect.right() - button.width() - 44, rect.bottom() - button.height() - 7)
                 button.show()
                 button.raise_()
 
@@ -351,10 +371,29 @@ class ProviderPicker(QComboBox):
         self.configuration_changed.emit(provider_id, True)
         self.pins_changed.emit()
 
+    def _manage_connection(self) -> None:
+        self.hidePopup()
+        self.connection_requested.emit(str(self.currentData() or ""))
+
     def _activate_item(self, item: QListWidgetItem) -> None:
         if not self._popup_open:
             return
-        self.select_provider(item.data(Qt.ItemDataRole.UserRole)[0])
+        provider_id, connected, pinned = item.data(Qt.ItemDataRole.UserRole)
+        if self._quick:
+            if not connected:
+                # 已移除的平台先沿用原有的重新启用流程，连接表单才允许保存凭据。
+                if provider_id in self._disabled:
+                    self.select_provider(provider_id)
+                    if provider_id in config_manager.get("DISABLED_PROVIDER_IDS", []):
+                        return
+                self.hidePopup()
+                self.connection_requested.emit(provider_id)
+                return
+            # 只有从主面板「＋」主动添加才固定入口。切换已有标签、查看设置不改变收藏。
+            if not pinned and not self.set_pinned(provider_id, True):
+                bind_text(self.hint, "常用平台保存失败，请检查数据目录")
+                return
+        self.select_provider(provider_id)
 
     def select_provider(self, provider_id: str) -> None:
         index = self.findData(provider_id)
@@ -385,25 +424,32 @@ class ProviderPicker(QComboBox):
             # 删除后的快捷入口保持关闭；收藏不应隐式恢复监控，也不能误报为落盘失败。
             bind_text(self.hint, "请先在全部平台中重新启用此平台。")
             return
-        pins = pinned_provider_ids()
-        if provider_id in pins:
-            pins.remove(provider_id)
-        else:
-            # 标题栏只容纳三个快捷入口，新收藏应立即出现在可见位置。
-            pins.insert(0, provider_id)
-        state = config_manager.load_panel_layout_state()
-        # 收藏属于界面偏好，沿用独立布局状态，避免提交账户草稿或重写所有密钥。
-        config_manager.save_panel_layout_state({**state, "pinned_providers": pins})
-        self._pins = pinned_provider_ids()
-        self._populate()
-        if self._pins != pins:
+        pinned = provider_id not in self._pins
+        if not self.set_pinned(provider_id, pinned):
             bind_text(self.hint, "常用平台保存失败，请检查数据目录")
             return
+        self._populate()
         bind_text(self.hint, lambda: tr(
-            "已收藏 {provider}" if provider_id in pins else "已取消收藏 {provider}",
+            "已收藏 {provider}" if pinned else "已取消收藏 {provider}",
             provider=provider_short_name(provider_id),
         ))
+
+    def set_pinned(self, provider_id: str, pinned: bool) -> bool:
+        if provider_id not in PROVIDERS or provider_id in config_manager.get("DISABLED_PROVIDER_IDS", []):
+            return False
+        state = config_manager.load_panel_layout_state()
+        pins = pinned_provider_ids(state)
+        # 收藏只写布局。连接页和「＋」可能交替打开，按最新列表设置目标状态，不能盲目反转。
+        if pinned and provider_id not in pins:
+            pins.insert(0, provider_id)
+        elif not pinned and provider_id in pins:
+            pins.remove(provider_id)
+        config_manager.save_panel_layout_state({**state, "pinned_providers": pins})
+        self._pins = pinned_provider_ids()
+        if self._pins != pins:
+            return False
         self.pins_changed.emit()
+        return True
 
     def eventFilter(self, watched, event) -> bool:
         # Qt 在构造/释放子控件时也会同步发事件，不能回调尚未建立或已销毁的列表。
@@ -434,7 +480,7 @@ class ProviderPicker(QComboBox):
             over_pin = item is not None and delegate.pin_rect(self.grid.visualItemRect(item)).contains(position)
             provider_id = item.data(Qt.ItemDataRole.UserRole)[0] if over_pin and item is not None else None
             delegate.hovered_pin = provider_id
-            self._grid_viewport.setCursor(Qt.CursorShape.PointingHandCursor if over_pin else Qt.CursorShape.ArrowCursor)
+            self._grid_viewport.setCursor(Qt.CursorShape.PointingHandCursor if item else Qt.CursorShape.ArrowCursor)
             self._grid_viewport.update()
             if event.type() == QEvent.Type.ToolTip and over_pin:
                 label = "请先在全部平台中重新启用此平台。" if provider_id in self._disabled else "取消收藏" if provider_id in self._pins else "收藏"
@@ -475,7 +521,7 @@ class ProviderPicker(QComboBox):
                 return True
         return super().eventFilter(watched, event)
 
-    def showPopup(self) -> None:
+    def showPopup(self, *, configured_only=False) -> None:
         if self._popup_open:
             self.hidePopup()
             return
@@ -483,21 +529,23 @@ class ProviderPicker(QComboBox):
         self._configured = set(configured_provider_ids(captured_config))
         self._disabled = set(captured_config.get("DISABLED_PROVIDER_IDS", []))
         self._pins = pinned_provider_ids()
-        bind_text(self.hint, "Enter 切换 · Ctrl+D 收藏 · Esc 关闭")
+        bind_text(self.hint, "选择已配置的平台后固定到顶部和细环，点星标取消。" if self._quick
+                  else "Enter 切换 · Ctrl+D 收藏 · Esc 关闭")
         self.search.clear()
         anchor = self.popup_anchor
         below = anchor.mapToGlobal(QPoint(0, anchor.height() + 6))
         screen = QGuiApplication.screenAt(below) or anchor.screen()
         available = screen.availableGeometry()
-        width = min(560, available.width() - 16)
-        columns = 3 if width >= 480 else 2
-        self.grid.setGridSize(QSize((width - 48) // columns, 98))
-        self._set_filter("configured" if self._configured else "all")
+        width = min(500, available.width() - 16)
+        columns = 2 if width >= 460 else 1
+        self.grid.setGridSize(QSize((width - 44) // columns, 68))
+        self._set_filter("configured" if configured_only else "all")
         # 打开时按可见行数定高。搜索和切换筛选时保持锚点与高度，避免键入时弹窗跳动。
         rows = max(1, (self.grid.count() + columns - 1) // columns)
-        height = min(458, 168 + rows * self.grid.gridSize().height(), available.height() - 16)
+        height = min(536, 188 + rows * self.grid.gridSize().height(), available.height() - 16)
         self.popup.setFixedSize(width, height)
-        x = max(available.left() + 8, min(below.x(), available.right() - width - 7))
+        left = below.x() + anchor.width() - width if self._quick else below.x()
+        x = max(available.left() + 8, min(left, available.right() - width - 7))
         y = below.y()
         if y + height > available.bottom() - 8:
             y = max(available.top() + 8, anchor.mapToGlobal(QPoint()).y() - height - 6)
@@ -537,9 +585,9 @@ class ProviderPicker(QComboBox):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         selected = self._popup_open or self.hasFocus()
-        painter.setPen(QPen(QColor(tokens.accent if self.hasFocus() else tokens.border), .8))
-        painter.setBrush(QColor(tokens.accent_soft if selected else tokens.surface))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 8, 8)
+        painter.setPen(QPen(QColor(tokens.accent_text if selected else tokens.glass_border), 1))
+        painter.setBrush(QColor(tokens.accent_soft if selected else tokens.chip_fill))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 9, 9)
         provider_id = str(self.currentData() or "")
         provider_icon(provider_id, 20).paint(painter, 9, (self.height() - 20) // 2, 20, 20)
         painter.setPen(QColor(tokens.value))
@@ -553,14 +601,17 @@ class ProviderPicker(QComboBox):
     def refresh_theme(self, *_args) -> None:
         tokens = current_theme()
         self.popup.setStyleSheet(f"""
-QFrame#providerPickerPopup {{ background: {tokens.window}; border: 1px solid {tokens.border}; border-radius: 14px; }}
+QFrame#providerPickerPopup {{ background: {tokens.glass_tint}; border: 1px solid {tokens.glass_border}; border-radius: 14px; }}
 QLabel {{ background: transparent; border: none; color: {tokens.subtext}; }}
 QLabel#providerPickerTitle {{ color: {tokens.value}; font-size: 16px; font-weight: 600; }}
-QLineEdit#providerPickerSearch {{ background: {tokens.surface}; color: {tokens.text}; border: 1px solid {tokens.border}; border-radius: 8px; padding: 8px 10px; }}
+QLineEdit#providerPickerSearch {{ background: {tokens.glass_fill}; color: {tokens.text}; border: 1px solid {tokens.card_border}; border-radius: 10px; padding: 8px 10px; }}
 QLineEdit#providerPickerSearch:focus {{ border-color: {tokens.accent}; }}
-QToolButton#providerPickerFilter {{ background: transparent; color: {tokens.subtext}; border: 0; border-radius: 7px; padding: 0 12px; min-height: 0; }}
-QToolButton#providerPickerFilter:checked {{ background: {tokens.accent_soft}; color: {tokens.accent_text}; }}
-QToolButton#providerPickerFilter:hover {{ color: {tokens.accent}; }}
+QFrame#providerFilters {{ background: {tokens.glass_fill}; border: 0; border-radius: 11px; }}
+QToolButton#providerPickerFilter, QPushButton#manageConnection {{ background: transparent; color: {tokens.subtext}; border: 0; border-radius: 8px; padding: 0 6px; min-height: 26px; }}
+QToolButton#providerPickerFilter:checked {{ background: {tokens.chip_active_fill}; color: {tokens.value}; font-weight: 600; }}
+QToolButton#providerPickerFilter:hover, QPushButton#manageConnection {{ color: {tokens.accent_text}; }}
+QPushButton#manageConnection:hover {{ background: {tokens.glass_fill_hover}; }}
+QLabel#providerPickerHint {{ font-size: 11px; }}
 QToolButton#providerRemoveButton {{ color: {tokens.subtext}; background: transparent; border: 0; padding: 0; font-size: 11px; min-width: 0; min-height: 0; }}
 QToolButton#providerRemoveButton:hover {{ color: {tokens.danger}; background: {tokens.surface}; border-radius: 5px; }}
 QToolButton#providerRemoveButton:disabled {{ color: {tokens.subtext}; }}
@@ -636,13 +687,12 @@ class ProviderShortcuts(QWidget):
         positions = layout.get("provider_shortcut_positions")
         if not isinstance(positions, dict):
             return {}
-        return {pid: slot for pid, slot in positions.items() if pid in PROVIDERS and type(slot) is int and 0 <= slot <= 4}
+        return {pid: slot for pid, slot in positions.items() if pid in PROVIDERS and type(slot) is int and 0 <= slot < len(PROVIDERS)}
 
     def _visible_ids(self, pins: list[str], positions: dict[str, int]) -> list[str]:
-        provider_ids = pins[:5]
+        provider_ids = pins.copy()
         if self._current in PROVIDERS and self._current not in provider_ids and self._current not in config_manager.get("DISABLED_PROVIDER_IDS", []):
             # 临时显示的当前平台也能排序，单独记位置以免拖动时改变收藏状态。
-            provider_ids = provider_ids[:4]
             provider_ids.insert(positions.get(self._current, 0), self._current)
         return provider_ids
 
@@ -672,14 +722,22 @@ class ProviderShortcuts(QWidget):
                 button.setIconSize(QSize(16, 16))
                 button.setCursor(Qt.CursorShape.PointingHandCursor)
                 button.clicked.connect(lambda _checked=False, value=provider_id: self.selected.emit(value))
-                bind_text(button, PROVIDERS[provider_id].name)
                 bind_text(button, PROVIDERS[provider_id].name, method="setToolTip")
                 bind_text(button, PROVIDERS[provider_id].name, method="setAccessibleName")
                 self._layout.addWidget(button)
                 button.show()
                 self.buttons[provider_id] = button
+        dense = len(provider_ids) >= 7
+        self._layout.setSpacing(2 if dense else 6)
+        icon_width = 26 if dense else 34
         for provider_id, button in self.buttons.items():
-            button.setIcon(provider_icon(provider_id, 16))
+            # 默认宽度只能排下三个完整名称。平台增多时保留当前名称和全部品牌图标。
+            compact = len(provider_ids) > 3 and provider_id != self._current
+            button.setMaximumWidth(icon_width if compact else 160)
+            # Codex 与 OpenAI 使用同一图标，收起名称时仍需区分订阅和 API 账户。
+            api = compact and provider_id == "openai"
+            bind_text(button, "API" if api else "" if compact else provider_short_name(provider_id))
+            button.setIcon(QIcon() if api else provider_icon(provider_id, 16))
             button.setChecked(provider_id == self._current)
         self._layout.activate()
         self.resize(self.sizeHint())
@@ -774,7 +832,7 @@ class ProviderShortcuts(QWidget):
             # 拖动期间收藏或启用状态发生变化，按最新状态重建，避免覆盖并行修改。
             self.refresh()
             return
-        visible_pins = set(pins[:5]).intersection(ordered)
+        visible_pins = set(pins).intersection(ordered)
         reordered_pins = iter(pid for pid in ordered if pid in visible_pins)
         layout["pinned_providers"] = [next(reordered_pins) if pid in visible_pins else pid for pid in pins]
         if self._current in ordered and self._current not in visible_pins:

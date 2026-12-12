@@ -32,7 +32,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 from config import runtime as config_manager
-from ui.formatting import WEEKLY_QUOTA_ALERTS, quota_tone
+from ui.formatting import WEEKLY_QUOTA_ALERTS, quota_percent, quota_tone
 from ui.i18n import bind_text, tr
 from ui.panel_card import CompactBackdrop, sync_panel_material
 from ui.qt_backdrop import acrylic_supported, transparency_allowed
@@ -42,6 +42,7 @@ from ui.qt_theme import (
     current_theme,
     paint_compact_glass,
     paint_panel_surface,
+    paint_quota_ring,
     theme_controller,
 )
 
@@ -712,7 +713,7 @@ class FloatingUsageBall(QWidget):
         # 阈值和缓存状态可能变化，即使读数相同也要重算颜色。绘制动画帧时不再访问配置。
         tone = quota_tone(remaining, stale=stale, resets_at=resets_at)
         secondary_tone = quota_tone(
-            secondary_remaining, stale=tone == "stale", resets_at=secondary_resets_at
+            secondary_remaining, stale=stale, resets_at=secondary_resets_at
         )
         state = (
             remaining,
@@ -767,7 +768,7 @@ class FloatingUsageBall(QWidget):
                 if self.realistic_motion_enabled
                 else self._idle_flow_speed(remaining / 100)
         )
-        remaining_text = quota_text or ("未知" if remaining is None else f"{remaining:.0f}%")
+        remaining_text = quota_text or ("未知" if remaining is None else quota_percent(remaining))
         bind_text(self, compact_title, method='setAccessibleName')
         secondary_label = WEEKLY_QUOTA_ALERTS.get(secondary_tone, compact_secondary_title)
 
@@ -1026,8 +1027,8 @@ class FloatingUsageBall(QWidget):
     def _secondary_quota_span(self) -> int:
         remaining = self._quota_secondary_remaining or 0
         magnitude = round(360 * 16 * remaining / 100)
-        # Qt 的屏幕坐标方向与数学坐标相反；正跨度在球面上顺时针绘制。
-        return -magnitude if self._quota_secondary_counterclockwise else magnitude
+        # 与细环和胶囊一致，Qt 正跨度表示逆时针。
+        return magnitude if self._quota_secondary_counterclockwise else -magnitude
 
     def enterEvent(self, event) -> None:
         self._hovered = True
@@ -1710,6 +1711,14 @@ class FloatingUsageBall(QWidget):
 
     def _paint_quota(self, painter: QPainter, theme, ball_radius: float) -> None:
         inner, clip = self._quota_geometry(ball_radius)
+        if theme.name == "dark":
+            # 深色磨砂底接近黑色，液面穿过数字时用主题色浅染空腔，保持水位边界清楚。
+            tint = QLinearGradient(0, inner.top(), 0, inner.bottom())
+            top = QColor(theme.accent_hover)
+            top.setAlpha(98)
+            tint.setColorAt(0, top)
+            tint.setColorAt(1, QColor(theme.accent_soft))
+            painter.fillPath(clip, tint)
         water_path = QPainterPath()
         if self._quota_remaining is not None and self._quota_remaining > 0:
             ratio = self._quota_remaining / 100
@@ -1792,7 +1801,7 @@ class FloatingUsageBall(QWidget):
         painter.drawEllipse(inner.adjusted(0.7, 0.7, -0.7, -0.7))
 
         percentage = self._quota_value_text or (
-            "--" if self._quota_remaining is None else f"{self._quota_remaining:.0f}%"
+            "--" if self._quota_remaining is None else quota_percent(self._quota_remaining)
         )
         value_size = 25 if len(percentage) <= 3 else 22 if len(percentage) <= 4 else 20
         value_font = self._quota_font_cache.get(value_size)
@@ -1801,7 +1810,7 @@ class FloatingUsageBall(QWidget):
             self._quota_font_cache[value_size] = value_font
         painter.setFont(value_font)
         display_value_font = value_font
-        if self._quota_value_text:
+        if self._quota_value_text or len(percentage) > 4:
             # 翻译后的 Unlimited 等文本比数字宽，按实际字宽适配现有绘制区域。
             text_width = painter.fontMetrics().horizontalAdvance(tr(percentage))
             if text_width > 96:
@@ -2020,7 +2029,7 @@ class FloatingUsagePill(FloatingUsageBall):
                 f"{tr(self._secondary_label)} {tr(self._balance)}",
             )
         percentage = tr(self._quota_value_text) if self._quota_value_text else (
-            "--" if self._quota_remaining is None else f"{self._quota_remaining:.0f}%"
+            "--" if self._quota_remaining is None else quota_percent(self._quota_remaining)
         )
         detail = self.reset_hint or self._quota_reset_clock or (
             tr(self._quota_reset_text) if self._quota_remaining is None else ""
@@ -2068,29 +2077,13 @@ class FloatingUsagePill(FloatingUsageBall):
         center_y = self.height() / 2
         if self._quota_mode and not self._quota_value_text:
             ring = QRectF(12, center_y - 9, 18, 18)
-            track = QColor(theme.glass_fill_active)
-            if self._quota_tone == "empty":
-                # 耗尽时没有可画的弧长，用危险色轨道与未知额度区分。
-                track = QColor(theme.danger)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(track, 2.6))
-            painter.drawEllipse(ring)
-            if self._quota_remaining is not None and self._quota_remaining > 0:
-                color = (theme.muted if self._quota_tone == "stale" else
-                         theme.warning if self._quota_tone == "low" else theme.success)
-                pen = QPen(QColor(color), 2.6)
-                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                painter.setPen(pen)
-                painter.drawArc(ring, 90 * 16, -round(self._quota_remaining * 3.6 * 16))
-            if self._quota_secondary_tone in WEEKLY_QUOTA_ALERTS:
-                # 环内留白承载周额度提示，不改变 5 小时弧长、数字和胶囊宽度。
-                color = theme.danger if self._quota_secondary_tone == "empty" else theme.warning
-                pen = QPen(QColor(color), 2)
-                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                painter.setPen(pen)
-                center = ring.center()
-                painter.drawLine(center - QPointF(0, 4), center + QPointF(0, 1))
-                painter.drawPoint(center + QPointF(0, 4))
+            paint_quota_ring(painter, ring, self._quota_remaining, self._quota_tone, theme.success, 2.4)
+            if self._quota_secondary_remaining is not None:
+                paint_quota_ring(
+                    painter, ring.adjusted(4, 4, -4, -4), self._quota_secondary_remaining,
+                    self._quota_secondary_tone, theme.success, 2,
+                    counterclockwise=self._quota_secondary_counterclockwise,
+                )
             x = ring.right() + 8
         else:
             painter.setPen(Qt.PenStyle.NoPen)

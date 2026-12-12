@@ -306,6 +306,15 @@ PROVIDER_MESSAGES = {
         "Antigravity CLI 응답 시간이 초과되었습니다. 나중에 다시 시도하세요.",
     ),
     "高级设置": ("Advanced settings", "進階設定", "詳細設定", "고급 설정"),
+    "本机登录": ("Local sign-in", "本機登入", "ローカルログイン", "로컬 로그인"),
+    "固定到顶部和细环": ("Pin to header and rings", "固定到頂部和細環", "上部とリングに固定", "상단과 링에 고정"),
+    "取消固定": ("Unpin", "取消固定", "固定を解除", "고정 해제"),
+    "先在 {provider} 登录，然后点击“测试连接”。默认读取本机登录，无需填写凭据。": (
+        "Sign in to {provider} on this device, then select Test connection. You can leave the credentials blank.",
+        "先在 {provider} 登入，然後按「測試連線」。預設讀取本機登入，無需填寫憑據。",
+        "この端末で {provider} にログインし、「接続テスト」を選択してください。認証情報の入力は不要です。",
+        "이 기기에서 {provider}에 로그인한 후 연결 테스트를 누르세요. 인증 정보를 입력할 필요가 없습니다.",
+    ),
     "已连接部分来源，其他来源暂不可用": (
         "Connected to available sources. Some sources are unavailable.", "已連接部分來源，其他來源暫時無法使用",
         "一部の接続先を利用できません。利用可能な接続先に接続しました。", "일부 소스만 연결되었습니다. 나머지 소스는 현재 사용할 수 없습니다.",
@@ -451,6 +460,12 @@ PROVIDER_MESSAGES = {
         "즐겨찾기를 저장하지 못했습니다. 데이터 디렉터리를 확인하세요",
     ),
     "切换 AI 平台": ("Switch AI provider", "切換 AI 平台", "AI プロバイダーを切り替え", "AI 공급업체 전환"),
+    "选择已配置的平台后固定到顶部和细环，点星标取消。": (
+        "Select a configured provider to pin it to the header and rings. Click the star to unpin.",
+        "選擇已設定的平台後固定到頂部和細環，點星號取消。",
+        "設定済みのサービスを選ぶと上部とリングに固定されます。星で解除できます。",
+        "설정된 플랫폼을 선택하면 상단과 링에 고정됩니다. 별을 눌러 해제하세요.",
+    ),
     "搜索平台名称，如 Claude、Cursor": (
         "Search providers, e.g. Claude, Cursor", "搜尋平台名稱，如 Claude、Cursor",
         "プロバイダーを検索（Claude、Cursor など）", "공급업체 검색: Claude, Cursor 등",
@@ -460,6 +475,12 @@ PROVIDER_MESSAGES = {
     "已连接": ("Connected", "已連線", "接続済み", "연결됨"),
     "已配置": ("Configured", "已設定", "設定済み", "설정됨"),
     "常用平台": ("Favorites", "常用平台", "お気に入り", "즐겨찾기"),
+    "外环和数字显示主额度剩余量，内环显示同组周额度。": (
+        "The outer ring and number show the primary quota left. The inner ring shows the matching weekly quota.",
+        "外環和數字顯示主額度剩餘量，內環顯示同組週額度。",
+        "外側のリングと数値は主な利用枠の残量、内側は同じグループの週間残量です。",
+        "바깥 링과 숫자는 기본 잔여 한도, 안쪽 링은 같은 그룹의 주간 잔여 한도입니다.",
+    ),
     "收藏": ("Add to favorites", "收藏", "お気に入りに追加", "즐겨찾기에 추가"),
     "取消收藏": ("Remove from favorites", "取消收藏", "お気に入りから削除", "즐겨찾기에서 제거"),
     "已收藏 {provider}": (
