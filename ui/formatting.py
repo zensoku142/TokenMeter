@@ -45,6 +45,14 @@ def compact_quota_windows(
     return primary, next((w for w in account if w.window_minutes == 10_080), None)
 
 
+def ordered_quota_windows(provider_id: str, windows: Sequence[QuotaWindow]) -> list[QuotaWindow]:
+    """主面板与详情均先展示双环对应的窗口，其他模型沿用接口顺序。"""
+    if not windows:
+        return []
+    primary, weekly = compact_quota_windows(provider_id, windows)
+    return sorted(windows, key=lambda w: 0 if w is primary else 1 if w is weekly else 2)
+
+
 def quota_used_percent(value) -> float | None:
     # 各展示面及提醒共用校验；未知值不能参与减法或被夹成满额，超过 100% 则保留真实超用量。
     if isinstance(value, bool):
@@ -54,6 +62,20 @@ def quota_used_percent(value) -> float | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return used if isfinite(used) and used >= 0 else None
+
+
+def quota_percent(value: float, *, label: str = "") -> str:
+    # 常规读数保留一位小数。临界值避免四舍五入成用尽或满额，原值留在提示中。
+    number = f"{value:.1f}".removesuffix(".0")
+    if value > 0 and number == "0":
+        number = "<0.1"
+    elif value < 100 and number == "100":
+        number = ">99.9"
+    if label == "剩余":
+        return tr("剩余 {remaining}%", remaining=number)
+    if label == "已用":
+        return tr("已用 {value}%", value=number)
+    return number + "%"
 
 
 def quota_tone(
@@ -213,6 +235,14 @@ def format_reset_countdown(value: datetime | None, now: datetime | None = None, 
     if compact:
         return f"{minutes}分后重置"
     return f"{minutes} 分钟后重置"
+
+
+def quota_reset_text(value: datetime | None) -> str:
+    if not value:
+        return tr("平台未提供重置时间")
+    # 周期已过时仍可查看上次的重置时刻，避免把旧额度说成即将重置。
+    countdown = "未更新" if quota_tone(None, resets_at=value) == "stale" else format_reset_countdown(value)
+    return f"{value.astimezone():%m/%d %H:%M}  ·  {tr(countdown)}"
 
 
 def format_codex_reset_time(value: datetime | None, *, compact: bool = False) -> str:

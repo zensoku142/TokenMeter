@@ -51,6 +51,7 @@ from ui.formatting import (
     format_money,
     format_openai_balance,
     format_quota_metric,
+    quota_percent,
     quota_tone,
     quota_used_percent,
 )
@@ -59,7 +60,13 @@ from ui.panel_card import CompactBackdrop, sync_panel_material
 from ui.provider_branding import provider_icon
 from ui.provider_overview import ProviderOverview, openai_balance_details, provider_status_message
 from ui.qt_backdrop import acrylic_supported, set_window_acrylic, transparency_allowed
-from ui.qt_theme import current_theme, paint_compact_glass, paint_panel_surface, theme_controller
+from ui.qt_theme import (
+    current_theme,
+    paint_compact_glass,
+    paint_panel_surface,
+    paint_quota_ring,
+    theme_controller,
+)
 
 _MIN_RAIL_WIDTH = 40
 _MAX_RAIL_WIDTH = 120
@@ -75,7 +82,7 @@ def ring_value(provider_id: str, data: TokenData | None) -> tuple[str, float | N
         primary, _ = compact_quota_windows(provider_id, data.quota_windows)
         used = quota_used_percent(primary.used_percent)
         remaining = max(0.0, 100 - used) if used is not None else None
-        return (f"{remaining:g}%", remaining) if remaining is not None else ("--", None)
+        return (quota_percent(remaining), remaining) if remaining is not None else ("--", None)
     if PROVIDERS[provider_id].supports_subscription_quota:
         metric = next((item for item in data.quota_metrics
                        if item.value_kind in {"unlimited", "credits", "remaining_amount"} or item.value in {"不限量", "不限额"}), None)
@@ -127,6 +134,7 @@ class _RingItem(QAbstractButton):
         self.rounded_value = ""
         self.coarse_value = ""
         self.remaining = None
+        self.weekly_remaining = None
         self.stale = False
         self._tone = "normal"
         self._weekly_tone = "normal"
@@ -173,22 +181,26 @@ class _RingItem(QAbstractButton):
                 self.rounded_value = prefix + _round_amount(data.balance_cny)
                 self.coarse_value = prefix + _compact_amount(data.balance_cny, digits=0)
         status = provider_status_message(data, provider_id=self.provider_id)
+        stale = bool(status)
         primary, week = (compact_quota_windows(self.provider_id, data.quota_windows)
                          if data and data.last_success_at and data.quota_windows else (None, None))
-        self._tone = quota_tone(self.remaining, stale=bool(status),
+        self._tone = quota_tone(self.remaining, stale=stale,
                                 resets_at=primary.resets_at if primary else None)
         self.stale = self._tone == "stale"
         if self.stale and not status:
             status = "当前显示上次记录，请留意成功更新时间"
         self._weekly_tone = "normal"
-        warning = ""
+        self.weekly_remaining = None
+        weekly_reading = ""
         used = quota_used_percent(week.used_percent) if week else None
         if week and used is not None:
             remaining = max(0.0, 100 - used)
-            self._weekly_tone = quota_tone(remaining, stale=self.stale, resets_at=week.resets_at)
-            if self.weekly_warning:
-                warning = tr("{window}：剩余 {remaining}%", window=WEEKLY_QUOTA_ALERTS[self._weekly_tone],
-                             remaining=f"{remaining:g}")
+            self.weekly_remaining = remaining
+            # 周周期独立过期，不能因短周期刚重置把有效周额度一并置灰。
+            self._weekly_tone = quota_tone(remaining, stale=stale, resets_at=week.resets_at)
+            weekly_reading = tr("{window}：剩余 {remaining}%",
+                                window=WEEKLY_QUOTA_ALERTS.get(self._weekly_tone, week.title),
+                                remaining=f"{remaining:g}")
         label = tr(PROVIDERS[self.provider_id].name) + (" · " + self.label if self.label else "")
         reading = (tr("{window}：剩余 {remaining}%", window=primary.title, remaining=f"{self.remaining:g}")
                    if primary and self.remaining is not None else self.value)
@@ -198,10 +210,10 @@ class _RingItem(QAbstractButton):
             bind_text(self, lambda: "<qt>" + escape(openai_balance_details(data)).replace("\n", "<br>")
                       + "<br>" + escape(tr("拖动可移动窗口；长按后上下拖动可排序。")) + "</qt>", method="setToolTip")
         else:
-            description = " · ".join(filter(None, (warning, tr(status))))
+            description = " · ".join(filter(None, (weekly_reading, tr(status))))
             self.setAccessibleDescription(description)
             # 复用同一按钮时要清掉上一轮告警，尤其是断网退回缓存后。
-            self.setToolTip("\n".join(filter(None, (description, tr("拖动可移动窗口；长按后上下拖动可排序。")))))
+            self.setToolTip("\n".join(filter(None, (reading, description, tr("拖动可移动窗口；长按后上下拖动可排序。")))))
         self.update()
 
     @staticmethod
@@ -217,6 +229,13 @@ class _RingItem(QAbstractButton):
         截断的读数。完整数值仍在详情与无障碍名中。
         """
         minimum = 10 if self.rail._rail_width < _DEFAULT_RAIL_WIDTH else 12
+        if self.remaining is not None and minimum == 10:
+            # 最窄的 40px 栏仍须保留百分号，极小/极大值不能取整到 0 或 100。
+            for size in range(14, 9, -1):
+                if self._fits(base, self.value, size, available):
+                    return self.value, size
+            return ("<1%" if 0 < self.remaining < 1 else ">99%" if 99 < self.remaining < 100
+                    else f"{self.remaining:.0f}%"), minimum
         tiers = {}
         for text, floor in ((self.value, 12), (self.rounded_value, 12),
                             (self.display_value, 12), (self.coarse_value, minimum)):
@@ -234,7 +253,7 @@ class _RingItem(QAbstractButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         # 缩窄时缩小圆环而不是裁掉边缘；扩宽只增加文字空间，保持原有行高。
-        diameter = min(38, self.width() - 4)
+        diameter = min(40, self.width() - 4)
         ring = QRectF((self.width() - diameter) / 2, 4, diameter, diameter)
         # 只让图标和圆环轻微上浮，数字始终对齐；长按排序时继续跟手。
         lift = self._lift.currentValue()
@@ -246,28 +265,26 @@ class _RingItem(QAbstractButton):
             painter.setBrush(tint)
             painter.drawEllipse(ring)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-        track = QColor(theme.border)
-        track.setAlpha(95)
         openai = self.provider_id == "openai"
-        painter.setPen(QPen(track, 1.6 if openai else 3.2))
+        paired = self.weekly_remaining is not None
         if openai:
             # 圆环在六点钟方向留出缺口，给 API 标签两侧留白。
+            painter.setPen(QPen(QColor(theme.glass_fill_active), 1.6))
             gap_half_angle = 28
             painter.drawArc(ring, (-90 + gap_half_angle) * 16, (360 - 2 * gap_half_angle) * 16)
         else:
-            painter.drawEllipse(ring)
-        if self.remaining is not None:
-            accent = QColor(theme.accent if config_manager.get("FLOATING_RING_FOLLOW_THEME", True)
-                            else config_manager.get("FLOATING_RING_COLOR", theme.accent))
-            if self.stale:
-                accent = QColor(theme.muted)
-            elif self._tone == "low":
-                accent = QColor(theme.warning)
-            pen = QPen(accent, 3.2)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen)
-            painter.drawArc(ring, 90 * 16, -round(min(100, self.remaining) * 3.6 * 16))
-        icon_size = round(22 * diameter / 38)
+            accent = (theme.accent if config_manager.get("FLOATING_RING_FOLLOW_THEME", True)
+                      else config_manager.get("FLOATING_RING_COLOR", theme.accent))
+            paint_quota_ring(painter, ring, self.remaining, self._tone, accent, 3.2)
+            if paired:
+                # 内环只使用同组周额度，单周期或纯金额平台不补第二圈。
+                inset = diameter / 8
+                paint_quota_ring(
+                    painter, ring.adjusted(inset, inset, -inset, -inset),
+                    self.weekly_remaining, self._weekly_tone, accent, 2.6,
+                    counterclockwise=config_manager.get("QUOTA_WEEKLY_RING_COUNTERCLOCKWISE", False),
+                )
+        icon_size = round((19 if paired else 22) * diameter / 40)
         self._brand_icon.paint(painter, round(ring.center().x() - icon_size / 2),
                                round(ring.center().y() - icon_size / 2), icon_size, icon_size)
         if openai:
@@ -280,7 +297,7 @@ class _RingItem(QAbstractButton):
             painter.drawText(label, Qt.AlignmentFlag.AlignCenter, "API")
         font = QFont("Segoe UI")
         font.setPixelSize(14)
-        font.setWeight(QFont.Weight.Medium)
+        font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
         value_color = {"low": theme.warning, "empty": theme.danger, "stale": theme.muted}
         painter.setPen(QColor(value_color.get(self._tone, theme.value)))
@@ -296,14 +313,6 @@ class _RingItem(QAbstractButton):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(theme.warning))
             painter.drawEllipse(QRectF(ring.right() - 3, 3, 5, 5))
-        elif self.weekly_warning:
-            # 右上角只画窄叹号，40px 贴边时也不会挡住主进度和品牌图标；圆点仍专指旧读数。
-            pen = QPen(QColor(theme.danger if self._weekly_tone == "empty" else theme.warning), 2)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen)
-            x = round(ring.right())
-            painter.drawLine(x, 2, x, 5)
-            painter.drawPoint(x, 9)
         if self.hasFocus() and self._keyboard_focus and not self.rail._dragging:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(theme.accent), 1, Qt.PenStyle.DotLine))
@@ -445,7 +454,7 @@ class _RingPopup(_RingWindow):
             QFrame#ringPopup QFrame#overviewCard {{ background: transparent; border: 0; }}
             QFrame#ringPopup QLabel#overviewReset {{ color: {theme.subtext}; font-size: 12px; }}
             QFrame#ringPopup QLabel#overviewValue {{ font-size: 18px; }}
-            QFrame#ringPopup QProgressBar, QFrame#ringPopup QProgressBar::chunk {{ border-radius: 2px; }}
+            QFrame#ringPopup QProgressBar, QFrame#ringPopup QProgressBar::chunk {{ border-radius: 3px; }}
         """)
 
 
@@ -882,14 +891,15 @@ class LightRingWidget(_RingWindow):
         self.details.cards_layout.removeWidget(card)
         layout.addWidget(card)
         card.show()
-        card.setFixedWidth(330)
+        width = min(360, self.screen().availableGeometry().width() - 24)
+        card.setFixedWidth(width)
         card.ensurePolished()
         card.layout().invalidate()
         # 按固定宽度下的换行高度收紧窗口，不能沿用总览滚动区的最小高度或留白。
         content_height = max(card.minimumSizeHint().height(),
-                             card.heightForWidth(330) if card.hasHeightForWidth() else card.sizeHint().height())
+                             card.heightForWidth(width) if card.hasHeightForWidth() else card.sizeHint().height())
         height = min(content_height, self.screen().availableGeometry().height() - 24)
-        self.popup.setFixedSize(330, height)
+        self.popup.setFixedSize(width, height)
         area = self.screen().availableGeometry()
         x = self.x() - self.popup.width() - 12
         if x < area.left():

@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QStyle,
+    QStyledItemDelegate,
     QStyleOptionButton,
     QStyleOptionSpinBox,
     QTabBar,
@@ -95,7 +96,7 @@ from ui.i18n import (
     tr,
 )
 from ui.panel_card import PanelCard
-from ui.provider_picker import ProviderPicker
+from ui.provider_picker import ProviderPicker, pinned_provider_ids
 from ui.qt_backdrop import acrylic_supported
 from ui.qt_theme import DARK_THEME, LIGHT_THEME, current_theme, fluent_icon, theme_controller
 from ui.qt_update import AppUpdateController, PetExtensionWorker
@@ -233,6 +234,12 @@ class _SettingsSpinBox(_FocusWheelMixin, QSpinBox):
 
 
 class _SettingsComboBox(_FocusWheelMixin, QComboBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # 系统菜单委托会覆盖选中行的颜色和圆角，统一使用列表的主题样式。
+        self.setItemDelegate(QStyledItemDelegate(self))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         # 去掉原生箭头按钮的直角底板后，复用项目的 Fluent 箭头保留清晰的下拉提示。
@@ -292,13 +299,13 @@ class _SettingsTabBar(QTabBar):
             painter.setFont(font)
             if selected:
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(tokens.accent_soft))
+                painter.setBrush(QColor(tokens.chip_active_fill))
                 painter.drawRoundedRect(rect, 7, 7)
                 if self.hasFocus():
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.setPen(QPen(QColor(tokens.accent_text), 1))
                     painter.drawRoundedRect(rect, 7, 7)
-            painter.setPen(QColor(tokens.accent_text if selected else tokens.text))
+            painter.setPen(QColor(tokens.value if selected else tokens.subtext))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, tr(self.tabText(index)))
 
 
@@ -649,6 +656,12 @@ class SettingsWindow(QDialog):
         self.test_button.clicked.connect(self._test_connection)
         connection_actions.addWidget(self.test_button)
         connection_actions.addStretch(1)
+        self.pin_provider = QPushButton()
+        self.pin_provider.setAutoDefault(False)
+        self.pin_provider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pin_provider.clicked.connect(self._toggle_provider_pin)
+        self.provider_combo.pins_changed.connect(self._sync_provider_pin)
+        connection_actions.addWidget(self.pin_provider)
         self.openai_dashboard_link = bind_text(
             QPushButton(), lambda: tr("打开官方用量页面") + " ↗"
         )
@@ -921,6 +934,7 @@ class SettingsWindow(QDialog):
         ring_sources_layout.setSpacing(10)
         for text in (
             "细环跟随收藏的平台，没有收藏时显示当前平台。",
+            "外环和数字显示主额度剩余量，内环显示同组周额度。",
             "悬停在轻底细环上时，按住 Ctrl 并滚动鼠标滚轮即可调整宽度。",
         ):
             hint = bind_text(QLabel(), text)
@@ -1244,8 +1258,8 @@ class SettingsWindow(QDialog):
         add_tab(self.tabs, home_scroll, "设置")
         self._settings_pages["设置"] = home_scroll
         self.home.page_requested.connect(self.open_section)
-        # 「+N」先进入账户页，再以已显示的平台选择器为锚点展开已配置列表。
-        self.home.more.clicked.connect(self.provider_combo.showPopup)
+        # 「+N」只展开已配置列表，主面板「+」仍可直接添加新平台。
+        self.home.more.clicked.connect(lambda: self.provider_combo.showPopup(configured_only=True))
         self.home.provider_requested.connect(self._view_provider_connection)
         self.section_tabs.currentChanged.connect(self._switch_section_tab)
         self.tabs.currentChanged.connect(self._ensure_account_profiles)
@@ -1345,6 +1359,9 @@ class SettingsWindow(QDialog):
             self.navigation_title.setText(tr(title))
         if is_home:
             self._refresh_home_state()
+        elif current is self.scroll_area:
+            # 从主面板切换收藏后，连接页可能仍复用上次的表单。
+            self._sync_provider_pin()
         self.navigation_changed.emit(tr(title))
         self._sync_window_size()
 
@@ -1713,8 +1730,6 @@ class SettingsWindow(QDialog):
         ball = self.floating_style_combo.currentData() == "ball"
         self.ring_sources_widget.setVisible(rings)
         self.ball_size_hint.setVisible(ball)
-        # 仅悬浮球绘制第二道周额度环。细环贴边仍保留数字，隐藏无效控件但不改原有偏好。
-        self._ring_direction_row.setVisible(ball)
         self._edge_hide_row.setVisible(not rings)
         self.edge_hide_check.setEnabled(not rings)
 
@@ -1898,6 +1913,16 @@ class SettingsWindow(QDialog):
 
     def _on_provider_activated(self, _index: int) -> None:
         self._viewing_connection = False
+
+    def _sync_provider_pin(self) -> None:
+        provider_id = self.provider_combo.currentData()
+        bind_text(self.pin_provider, "取消固定" if provider_id in pinned_provider_ids() else "固定到顶部和细环")
+        self.pin_provider.setEnabled(provider_id not in config_manager.get("DISABLED_PROVIDER_IDS", []))
+
+    def _toggle_provider_pin(self) -> None:
+        provider_id = self.provider_combo.currentData()
+        if not self.provider_combo.set_pinned(provider_id, provider_id not in pinned_provider_ids()):
+            self._set_feedback(self.connection_feedback, "常用平台保存失败，请检查数据目录", "warning")
 
     def reload_provider_configuration(self, provider_id: str, removed: bool) -> None:
         # 删除后清掉对应草稿与延迟保存，避免一次失焦把刚删除的密钥写回凭据库。
@@ -2835,7 +2860,8 @@ class SettingsWindow(QDialog):
         self._cookie_finish_button = None
         self._cookie_acquire_status = None
         self.openai_dashboard_link.setVisible(provider_id == "openai")
-        self.connection_hint.setVisible(provider_id != "openai")
+        local_login = provider_id in {"antigravity", "codex", "claude", "cursor"}
+        self.connection_hint.setVisible(not local_login and provider_id != "openai")
         self.test_button.setVisible(provider_id != "openai")
 
         provider_cls = PROVIDERS.get(provider_id)
@@ -2849,7 +2875,12 @@ class SettingsWindow(QDialog):
         upper_id = provider_id.upper()
 
         # 字段和说明是类元数据；构建表单无需创建带网络会话的 Provider。
-        header = bind_text(QLabel(), provider_cls.name if provider_id == "antigravity" else f"{provider_cls.name} 凭据")
+        custom = local_login and any(
+            draft.get(field, cached.get(provider_cls.credential_key(field), ""))
+            for field in provider_cls.credential_fields
+        )
+        header_text = "本机登录" if local_login and not custom else f"{provider_cls.name} 凭据"
+        header = bind_text(QLabel(), header_text)
         header.setObjectName("cardTitle")
         if provider_id == "openai":
             bind_text(header, "API 余额")
@@ -2866,6 +2897,8 @@ class SettingsWindow(QDialog):
             self.credentials_layout.addWidget(header)
 
         description = getattr(provider_cls, "support_description", "")
+        if local_login and not custom and provider_id != "antigravity":
+            description = f"先在 {provider_cls.name} 登录，然后点击“测试连接”。默认读取本机登录，无需填写凭据。"
         if description and (provider_id != "openai" or not all(self._openai_credentials_snapshot())):
             support_label = bind_text(QLabel(), description)
             support_label.setObjectName("providerSupportDescription")
@@ -2879,7 +2912,7 @@ class SettingsWindow(QDialog):
             dashboard_button.clicked.connect(
                 lambda _checked=False, url=dashboard_url: self._open_external_url(url)
             )
-            self.credentials_layout.addWidget(dashboard_button)
+            self.credentials_layout.addWidget(dashboard_button, 0, Qt.AlignmentFlag.AlignLeft)
 
         if provider_id == "openai":
             self._openai_manual_button = bind_text(QPushButton(), "手动填写")
@@ -2891,10 +2924,10 @@ class SettingsWindow(QDialog):
                 provider_cls.credential_acquisition_automatic, manual_button=self._openai_manual_button,
             )
         fields_layout = self.credentials_layout
-        if provider_id == "antigravity":
-            # 默认跟随本机登录。高级字段折叠时也保留已填的值，避免切换平台后覆盖凭据。
+        if local_login:
+            # 本机登录无需手填。只折叠空表单，已配置的路径、手动凭据和未保存草稿仍可核对。
             advanced = bind_text(QToolButton(), "高级设置")
-            advanced.setObjectName("googleAdvanced")
+            advanced.setObjectName("loginAdvanced")
             advanced.setCheckable(True)
             advanced.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             advanced.setArrowType(Qt.ArrowType.RightArrow)
@@ -2909,6 +2942,7 @@ class SettingsWindow(QDialog):
             advanced.toggled.connect(lambda opened: advanced.setArrowType(
                 Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow
             ))
+            advanced.setChecked(custom)
         for field, meta in (provider_cls.credential_fields or {}).items():
             if provider_id == "openai" and meta.get("browser_only"):
                 continue
@@ -2977,6 +3011,7 @@ class SettingsWindow(QDialog):
                         else:
                             ph_widget.setText(ph_in_cookie)
         self._rendered_provider_id = provider_id
+        self._sync_provider_pin()
         if provider_id == "openai":
             if self._openai_acquire_token is not None:
                 message = (

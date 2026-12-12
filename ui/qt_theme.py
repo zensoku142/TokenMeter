@@ -416,6 +416,27 @@ def paint_panel_surface(
     )
 
 
+def paint_quota_ring(
+    painter: QPainter, rect: QRectF, remaining: float | None, tone: str,
+    color: str, width: float, *, counterclockwise: bool = False,
+) -> None:
+    theme = current_theme()
+    active = {"low": theme.warning, "empty": theme.danger, "stale": theme.muted}.get(tone, color)
+    # 耗尽时没有弧长，用红色空轨区别于没有读数的灰轨。
+    track = QColor(theme.danger if tone == "empty" else theme.glass_fill_active)
+    if tone == "empty":
+        track.setAlpha(150)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(track, width))
+    painter.drawEllipse(rect)
+    if remaining is not None and remaining > 0:
+        pen = QPen(QColor(active), width)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        span = round(remaining * 3.6 * 16)
+        painter.drawArc(rect, 90 * 16, span if counterclockwise else -span)
+
+
 def paint_compact_glass(
     painter: QPainter, path: QPainterPath, tokens: ThemeTokens, *,
     blur: bool = False, basic_transparency: int | None = None,
@@ -602,6 +623,23 @@ QDialog#settingsPage QLabel#settingsRowTitle, QDialog#settingsPage QLabel#cardTi
 }}
 QDialog#settingsPage QLabel#cardTitle {{ font-size: 14px; }}
 QDialog#settingsPage QLabel#settingsField {{ font-size: 13px; }}
+QDialog[objectName="settingsPage"] QPushButton, QDialog#settingsPage QToolButton#loginAdvanced {{
+    background: {round_button_css};
+    border: 1px solid transparent;
+    border-radius: 9px;
+    color: {tokens.text};
+}}
+QDialog[objectName="settingsPage"] QPushButton:hover, QDialog#settingsPage QToolButton#loginAdvanced:hover {{
+    background: {glass_fill_active_css};
+}}
+QDialog[objectName="settingsPage"] QPushButton:focus, QDialog#settingsPage QToolButton#loginAdvanced:focus {{
+    border-color: {tokens.accent_text};
+}}
+QDialog[objectName="settingsPage"] QPushButton:disabled {{ color: {tokens.disabled}; }}
+QDialog#settingsPage QToolButton#loginAdvanced, QDialog#settingsPage QPushButton#providerDashboardButton {{
+    color: {tokens.accent_text}; background: transparent; min-height: 26px; padding: 0 6px;
+}}
+QDialog#settingsPage QPushButton#providerDashboardButton:hover {{ background: {glass_fill_hover_css}; }}
 QPushButton#settingsAction {{
     color: {tokens.accent_text};
     background: {tokens.accent_soft};
@@ -675,6 +713,7 @@ QDialog#settingsPage QTimeEdit, QDialog#settingsPage QDateEdit {{
 }}
 QDialog#settingsPage QComboBox {{ padding-right: 28px; }}
 QDialog#settingsPage QComboBox::drop-down {{ border: 0; width: 24px; }}
+QDialog#settingsPage QComboBox::down-arrow {{ width: 0; height: 0; }}
 /* Qt 会自动扣除箭头按钮宽度，这里只留文字间距，避免重复预留导致百分比被裁切。 */
 QDialog#settingsPage QSpinBox {{ padding: 5px 4px 5px 10px; }}
 QDialog#settingsPage QSpinBox::up-button,
@@ -791,7 +830,7 @@ QLabel#metricDetail {{
     color: {tokens.subtext};
     font-size: 11px;
 }}
-QLabel#quotaRowValue {{ color: {tokens.text}; font-size: 11px; }}
+QLabel#quotaRowValue {{ color: {tokens.value}; font-size: 12px; font-weight: 600; }}
 QProgressBar#quotaBar, QProgressBar#quotaMiniBar {{
     background: {glass_fill_active_css};
     border: 0;
@@ -925,6 +964,7 @@ QToolButton#providerChip, QPushButton#providerChip {{
     font-size: 12px;
 }}
 QPushButton#providerChip {{ padding: 0 8px; font-weight: 400; }}
+QPushButton#providerChip:!checked {{ padding: 0 3px; border-radius: 12px; }}
 QToolButton#providerChip:hover, QPushButton#providerChip:hover {{
     background: {glass_fill_hover_css};
 }}
@@ -945,6 +985,17 @@ QToolButton#analyticsLink {{
 }}
 QToolButton#analyticsLink:hover {{ background: {glass_fill_hover_css}; }}
 QToolButton#analyticsLink:focus {{ border-color: {tokens.accent}; }}
+QToolButton#quotaDetailsButton {{
+    color: {panel_link};
+    background: {chip_css};
+    border: 1px solid transparent;
+    border-radius: 9px;
+    min-height: 28px;
+    padding: 0 6px;
+    font-weight: 600;
+}}
+QToolButton#quotaDetailsButton:hover {{ background: {glass_fill_hover_css}; }}
+QToolButton#quotaDetailsButton:focus {{ border-color: {panel_link}; }}
 QToolButton#providerChip:focus, QPushButton#providerChip:focus {{
     border-color: {tokens.accent};
 }}
@@ -1146,31 +1197,37 @@ QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QComboBox:focus {{
 }}
 QComboBox QAbstractItemView {{
     color: {tokens.text};
-    background: {tokens.elevated};
-    border: 1px solid {tokens.border};
-    selection-background-color: {tokens.accent};
-    selection-color: {tokens.on_accent};
+    background: {tokens.glass_tint};
+    border: 1px solid {divider_color};
+    border-radius: 10px;
+    selection-background-color: {tokens.accent_soft};
+    selection-color: {tokens.accent_text};
     outline: 0;
     padding: 4px;
 }}
 QComboBox QAbstractItemView::item {{
-    padding: 6px 10px;
-    min-height: 24px;
+    padding: 5px 10px;
+    min-height: 22px;
+    border-radius: 7px;
 }}
 QComboBox QAbstractItemView::item:hover {{
-    background: {tokens.accent_soft};
+    background: {glass_fill_hover_css};
 }}
+QComboBox QAbstractItemView::item:selected {{ background: {tokens.accent_soft}; color: {tokens.accent_text}; }}
 QScrollArea {{ background: transparent; border: 0; }}
-QScrollBar:horizontal {{ background: {glass_fill_css}; height: 8px; border-radius: 4px; }}
-QScrollBar:vertical {{ background: {glass_fill_css}; width: 8px; border-radius: 4px; }}
-QScrollBar::handle:horizontal {{ background: {tokens.border_hover}; min-width: 36px; border-radius: 4px; }}
-QScrollBar::handle:vertical {{ background: {tokens.border_hover}; min-height: 36px; border-radius: 4px; }}
+QScrollBar:horizontal {{ background: transparent; height: 6px; }}
+QScrollBar:vertical {{ background: transparent; width: 6px; }}
+QScrollBar::handle:horizontal {{ background: {divider_color}; min-width: 36px; border-radius: 3px; }}
+QScrollBar::handle:vertical {{ background: {divider_color}; min-height: 36px; border-radius: 3px; }}
+QScrollBar::handle:hover {{ background: {tokens.border_hover}; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QMenu {{
     color: {tokens.text};
-    background: {tokens.surface};
-    border: 1px solid {tokens.border};
+    background: {tokens.glass_tint};
+    border: 1px solid {divider_color};
+    border-radius: 10px;
     padding: 6px;
 }}
 QMenu::item {{
@@ -1184,7 +1241,7 @@ QMenu::item:selected {{
 QMenu::item:disabled {{ color: {tokens.disabled}; }}
 QMenu::separator {{
     height: 1px;
-    background: {tokens.border};
+    background: {divider_color};
     margin: 5px 8px;
 }}
 QToolTip {{

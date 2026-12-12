@@ -75,31 +75,33 @@ from ui.formatting import (  # noqa: F401 - 保留原面板导入入口
     format_quota_reset_day,
     format_reset_countdown,
     format_token_axis,
-    is_codex_spark_quota,
     is_codex_pro,
+    is_codex_spark_quota,
+    ordered_quota_windows,
     quota_forecast_available,
+    quota_percent,
+    quota_reset_text,
     quota_tone,
     quota_used_percent,
 )
 from ui.geometry import PANEL_DEFAULT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH
 from ui.i18n import add_item, bind_text, current_language, tr, ui_locale
 from ui.panel_card import ElidedLabel, PanelCard, sync_panel_material
-from ui.qt_heatmap import TokenActivityHeatmap
+from ui.provider_branding import provider_icon
+from ui.provider_overview import openai_balance_details, openai_status_message, set_quota_tone
 from ui.provider_picker import (
     ProviderChipScroll,
     ProviderManagerButton,
-    ProviderPicker as ProviderQuickCombo,
     ProviderShortcuts,
 )
-from ui.provider_overview import openai_balance_details, openai_status_message, set_quota_tone
-from ui.provider_branding import provider_icon
+from ui.provider_picker import ProviderPicker as ProviderQuickCombo
+from ui.qt_heatmap import TokenActivityHeatmap
 from ui.qt_theme import (
     current_theme,
     fluent_icon,
     paint_panel_surface,
     theme_controller,
 )
-
 from ui.trend_chart import (  # noqa: F401 - 保留原面板导入入口
     ModelCreditPanel,
     ModelCreditRow,
@@ -840,7 +842,7 @@ class MetricCard(QFrame):
 def quota_progress_bar(name: str, height: int) -> QProgressBar:
     bar = QProgressBar()
     bar.setObjectName(name)
-    bar.setRange(0, 100)
+    bar.setRange(0, 1000)
     bar.setTextVisible(False)
     bar.setFixedHeight(height)
     # Qt 默认按带百分比文字的进度条预留宽度，会把并排的账户卡挤窄。
@@ -853,36 +855,40 @@ def set_quota_progress(
     bar: QProgressBar, remaining: float | None, *, value: QLabel | None = None,
     stale: bool = False, resets_at: datetime | None = None,
 ) -> None:
-    bar.setValue(0 if remaining is None else round(remaining))
+    bar.setValue(0 if remaining is None else round(remaining * 10))
     set_quota_tone(bar, value, quota_tone(remaining, stale=stale, resets_at=resets_at))
 
 
 class QuotaRow(QWidget):
-    """次要额度在同一行显示剩余量与重置日期，完整时间保留在悬停提示。"""
+    """次要额度与主额度使用同宽的轨道，便于直接比较两个周期。"""
 
     TITLE_WIDTH = 66
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(3)
+        line = QHBoxLayout()
+        line.setSpacing(6)
         self.title_label = QLabel()
         self.title_label.setObjectName("metricDetail")
         self.title_label.setTextFormat(Qt.TextFormat.PlainText)
         self.title_label.setFixedWidth(self.TITLE_WIDTH)
-        self.bar = quota_progress_bar("quotaMiniBar", 4)
+        self.bar = quota_progress_bar("quotaMiniBar", 5)
         self.value = QLabel()
         self.value.setObjectName("quotaRowValue")
         self.value.setTextFormat(Qt.TextFormat.PlainText)
-        self.value.setFixedWidth(34)
+        self.value.setFixedWidth(48)
         self.value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.reset = QLabel()
         self.reset.setObjectName("metricDetail")
-        layout.addWidget(self.title_label)
-        layout.addWidget(self.bar, 1, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.value)
-        layout.addWidget(self.reset)
+        line.addWidget(self.title_label)
+        line.addStretch()
+        line.addWidget(self.reset)
+        line.addWidget(self.value)
+        layout.addLayout(line)
+        layout.addWidget(self.bar)
         self.hide()
 
     def _elided_title(self, title: str) -> str:
@@ -892,7 +898,7 @@ class QuotaRow(QWidget):
         label = tr(title)
         # 两个模型组都带周期，直接截断会把 5 小时和周额度显示成同一个名称。
         if title == "Gemini · 周额度":
-            label = "Gemini 7d"
+            label = tr("周额度")
         elif title == "Claude/GPT · 5 小时额度":
             label = "C/G 5h"
         elif title == "Claude/GPT · 周额度":
@@ -908,12 +914,13 @@ class QuotaRow(QWidget):
         *, stale: bool = False, resets_at: datetime | None = None,
     ) -> None:
         self.title_label.setFixedWidth(self.TITLE_WIDTH)
-        self.value.setFixedWidth(34)
-        self.bar.show()
+        self.value.setFixedWidth(48)
+        self.bar.setVisible(remaining is not None)
         bind_text(self.title_label, lambda: self._elided_title(title))
-        bind_text(self.value, "--" if remaining is None else f"{remaining:.0f}%")
+        bind_text(self.value, "--" if remaining is None else quota_percent(remaining))
         bind_text(self, lambda: f"{tr(title)} · {tr(tooltip)}", method="setToolTip")
-        bind_text(self.reset, f"{reset} 重置" if reset else "")
+        expired = quota_tone(None, resets_at=resets_at) == "stale"
+        bind_text(self.reset, "未更新" if expired else f"{reset} 重置" if reset else "")
         self.reset.setVisible(bool(reset))
         set_quota_progress(self.bar, remaining, value=self.value, stale=stale, resets_at=resets_at)
         self.show()
@@ -1076,7 +1083,7 @@ class StatisticsCard(QFrame):
                 metrics = [
                     QuotaMetric(default_names[0], str(len(limits))),
                     QuotaMetric(default_names[1], str(sum(used >= 100 for used, _ in limits))),
-                    QuotaMetric(default_names[2], f"{max(0.0, 100 - highest):.0f}%", title),
+                    QuotaMetric(default_names[2], quota_percent(max(0.0, 100 - highest)), title),
                 ]
         items = [(metric.title, metric.value, metric.detail) for metric in metrics]
         source_tooltip = {
@@ -1173,7 +1180,8 @@ class MainPanel(QFrame):
         bind_text(self.header, APP_DISPLAY_NAME, method="setAccessibleName")
         provider_id = str(config_manager.get("ACTIVE_PROVIDER", "deepseek"))
         # 保留选择模型和设置页复用的搜索面板，顶部仅通过胶囊入口访问。
-        self.provider_quick_combo = ProviderQuickCombo(self.header)
+        self.provider_quick_combo = ProviderQuickCombo(self.header, quick=True)
+        self.provider_quick_combo.connection_requested.connect(self.connection_requested)
         self.provider_quick_combo.setObjectName("headerProviderCombo")
         bind_text(self.provider_quick_combo, "快速切换数据平台", method='setAccessibleName')
         bind_text(self.provider_quick_combo, "一键切换订阅或 API 数据平台", method='setToolTip')
@@ -1327,7 +1335,8 @@ class MainPanel(QFrame):
         self.pricing_badge.setParent(self.today_card)
         self.today_card.title_row.addWidget(self.pricing_badge, 0, Qt.AlignmentFlag.AlignRight)
         # 主额度窗口的重置时间放在标题行右侧，省出一行给进度条和次要窗口。
-        self.quota_reset_label = QLabel()
+        self.quota_reset_label = ElidedLabel()
+        self.quota_reset_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.quota_reset_label.setObjectName("metricLabel")
         self.quota_reset_label.setTextFormat(Qt.TextFormat.PlainText)
         self.quota_reset_label.hide()
@@ -1347,14 +1356,14 @@ class MainPanel(QFrame):
         self.quota_hint.hide()
         quota_block_layout.addWidget(self.quota_hint)
         self.quota_block.hide()
-        main_card_divider = QFrame()
-        main_card_divider.setObjectName("divider")
-        main_card_divider.setFrameShape(QFrame.Shape.HLine)
-        main_card_divider.setFixedHeight(1)
+        self.main_card_divider = QFrame()
+        self.main_card_divider.setObjectName("divider")
+        self.main_card_divider.setFrameShape(QFrame.Shape.HLine)
+        self.main_card_divider.setFixedHeight(1)
         self.statistics = StatisticsCard()
         self.main_card.layout().addWidget(self.today_card)
         self.main_card.layout().addWidget(self.quota_block)
-        self.main_card.layout().addWidget(main_card_divider)
+        self.main_card.layout().addWidget(self.main_card_divider)
         self.main_card.layout().addWidget(self.statistics)
         self.main_card.layout().addStretch(1)
 
@@ -1413,12 +1422,14 @@ class MainPanel(QFrame):
         self.account_card.layout().addWidget(self.account_metric)
         self._quota_details = None
         self.all_quotas_button = bind_text(QToolButton(), "全部额度")
-        self.all_quotas_button.setObjectName("analyticsLink")
+        self.all_quotas_button.setObjectName("quotaDetailsButton")
+        self.all_quotas_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.all_quotas_button.setCursor(Qt.CursorShape.PointingHandCursor)
         bind_text(self.all_quotas_button, "查看全部额度窗口和账户指标", method="setToolTip")
         self.all_quotas_button.clicked.connect(self._show_all_quotas)
         self.all_quotas_button.hide()
-        self.account_card.layout().addWidget(self.all_quotas_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.account_card.layout().addStretch(1)
+        self.account_card.layout().addWidget(self.all_quotas_button)
 
         self.main_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.account_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -2911,8 +2922,12 @@ class MainPanel(QFrame):
             or (provider_cls and provider_cls.supports_subscription_quota)
         )
         self._quota_data = data if quota_mode else None
+        # 部分订阅只返回周期额度，不用三列空占位挤压实际可读的数字。
+        has_stats = provider_id not in {"codex", "claude"} or bool(data.quota_statistics)
+        self.main_card_divider.setVisible(has_stats)
+        self.statistics.setVisible(has_stats)
         # 保留标准订阅面板的三项摘要。完整模型列表复用账户详情，仅使用本轮已获取的数据。
-        show_limits = provider_id in {"antigravity", "gemini", "gemini_web"} and bool(
+        show_limits = provider_id in {"codex", "claude", "antigravity", "gemini", "gemini_web"} and bool(
             data.quota_windows or data.quota_metrics or data.quota_statistics
         )
         self.all_quotas_button.setVisible(show_limits)
@@ -2939,7 +2954,8 @@ class MainPanel(QFrame):
         bind_text(self.account_title, "上次记录" if cached else "账户")
         if provider_id == "antigravity" and data.account_label == "Antigravity Desktop" and not cached:
             bind_text(self.account_title, "Antigravity 桌面版")
-        if cached and not quota_mode:
+        # 有额度明细时把空间留给套餐、重置时间和详情入口。
+        if show_limits or (cached and not quota_mode):
             self.account_art.hide()
         self.quota_hint.hide()
         self.account_metric.hide()
@@ -3070,15 +3086,11 @@ class MainPanel(QFrame):
         models = provider_id in {"gemini", "gemini_web", "antigravity"}
         metrics = list(data.quota_metrics)
         summaries: list[tuple[str, str, str, str]] = []
-        visible_windows = [
+        visible_windows = ordered_quota_windows(provider_id, [
             window
             for window in data.quota_windows
             if not (provider_id == "codex" and is_codex_spark_quota(window.title))
-        ]
-        if visible_windows and provider_id in {"codex", "claude"}:
-            # 固定常驻窗口使用的两项通用读数；专属模型不能把账号周额度挤出主面板。
-            primary_window, weekly = compact_quota_windows(provider_id, visible_windows)
-            visible_windows.sort(key=lambda window: 0 if window is primary_window else 1 if window is weekly else 2)
+        ])
         window_views = []
         for window in visible_windows[:3]:
             used = quota_used_percent(window.used_percent)
@@ -3088,17 +3100,17 @@ class MainPanel(QFrame):
                 else format_reset_countdown(window.resets_at)
             )
             detail_parts = [
-                "--" if used is None or loading else f"已用 {used:.0f}%",
+                "--" if used is None or loading else f"已用 {used:g}%",
                 reset_text,
             ]
             if window.detail:
                 detail_parts.append(window.detail)
             remaining = None if loading or used is None else max(0.0, 100 - used)
-            window_views.append((window.title, remaining, reset_text, " · ".join(detail_parts)))
+            window_views.append((window.title, remaining, " · ".join(detail_parts)))
         # 主额度窗口占主卡；其余最多两个窗口在主卡里显示为细进度行，账户卡只放账户信息。
-        for title, remaining, _reset_text, detail in window_views[:1]:
+        for title, remaining, detail in window_views[:1]:
             summaries.append(
-                (title, "--" if remaining is None else f"{remaining:.0f}%", detail, detail)
+                (title, "--" if remaining is None else quota_percent(remaining), detail, detail)
             )
         plan_first = bool(window_views and data.account_plan and provider_id != "workbuddy")
         if plan_first:
@@ -3178,19 +3190,26 @@ class MainPanel(QFrame):
         if primary is not None:
             self.today_card.detail.hide()
             primary_window = visible_windows[0]
-            if provider_id == "gemini" or primary_window.id.startswith("cli:"):
+            if primary_window.id in {"gemini-5h", "gemini-weekly"}:
+                # 顶部已标明 Gemini，省下重复的平台名，窄面板也能放下完整倒计时。
+                self.today_card.set_title(primary_window.title.removeprefix("Gemini · "))
+                bind_text(self.today_card.title_label, primary_window.title, method="setToolTip")
+            elif provider_id == "gemini" or primary_window.id.startswith("cli:"):
                 # 主卡保留完整模型名的提示，短标题留出右侧倒计时的位置。
                 model = primary_window.title.removeprefix("Gemini CLI · ").removeprefix("gemini-")
                 self.today_card.set_title(model.split("-preview")[0] or primary_window.title)
                 bind_text(self.today_card.title_label, primary_window.title, method="setToolTip")
-            reset = format_reset_countdown(primary_window.resets_at) if primary_window.window_minutes == 300 else primary[2]
+            reset = format_reset_countdown(primary_window.resets_at)
+            if quota_tone(None, resets_at=primary_window.resets_at) == "stale":
+                reset = "未更新"
             bind_text(self.quota_reset_label, reset)
-            bind_text(self.quota_reset_label, primary[2], method="setToolTip")
+            bind_text(self.quota_reset_label, lambda: quota_reset_text(primary_window.resets_at), method="setToolTip")
             self.quota_remaining_label.setVisible(primary[1] is not None)
             self.quota_used_label.setVisible(primary[1] is not None)
+            self.quota_bar.setVisible(primary[1] is not None)
             if primary[1] is not None:
                 # 剩余量已截到零，已用量仍须保留服务商返回的超额比例。
-                bind_text(self.quota_used_label, f"已用 {float(primary_window.used_percent):.0f}%")
+                bind_text(self.quota_used_label, lambda: quota_percent(float(primary_window.used_percent), label="已用"))
             set_quota_progress(
                 self.quota_bar, primary[1], value=self.today_card.value,
                 stale=stale, resets_at=primary_window.resets_at,
@@ -3199,7 +3218,7 @@ class MainPanel(QFrame):
             set_quota_tone(self.quota_bar, self.today_card.value, "normal")
         for index, row in enumerate(self.quota_rows):
             if index + 1 < len(window_views):
-                title, remaining, _reset_text, detail = window_views[index + 1]
+                title, remaining, detail = window_views[index + 1]
                 resets_at = visible_windows[index + 1].resets_at
                 row.set_window(
                     title, remaining, detail, format_quota_reset_day(resets_at, codex=provider_id == "codex"),
