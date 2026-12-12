@@ -1,8 +1,6 @@
 .venv/
 pet_host/bin/
 pet_host/obj/
-tests/*/bin/
-tests/*/obj/
 third_party/VPet/**/bin/
 third_party/VPet/**/obj/
 .venv-build/
@@ -56,17 +54,17 @@ design-qa.md
 *_Codex提示词.md
 /assets/TokenMeter-icon-*.png
 
-# docs 默认只作为本地过程资料；公开仓库仅保留 README 依赖的文件。
-docs/*
-!docs/PROJECT_STRUCTURE.md
-!docs/provider-support-research-2026-09-05.md
-!docs/gemini-quota-2026-09-05.md
-!docs/antigravity-statusline-2026-09-07.md
-!docs/workbuddy.md
-!docs/images/
-docs/images/*
-!docs/images/readme/
-docs/images/readme/*
-!docs/images/readme/README.md
-!docs/images/readme/pet-vpet-current.png
+# 测试、示例和过程资料留在本机，构建和发布只依赖仓库中的文件。
+/tests/
+/docs/
+/examples/
+/pytest.ini
+/requirements-dev.txt
+
+# 官网及其素材生成工具独立于桌面应用。
+/site/
+/.github/workflows/pages.yml
+/scripts/check_pages.py
+/scripts/render_site_localized_panels.py
+/README.*.md
 

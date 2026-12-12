@@ -1,11 +1,3 @@
-<p align="center">
-  <a href="./README.md">简体中文</a> |
-  <a href="./README.en.md">English</a> |
-  <a href="./README.zh-TW.md">繁體中文</a> |
-  <a href="./README.ja.md">日本語</a> |
-  <a href="./README.ko.md">한국어</a>
-</p>
-
 <h1 align="center">TokenMeter</h1>
 <p align="center"><strong>适用于 Windows 的 AI 用量监控工具</strong></p>
 
@@ -18,22 +10,11 @@
 
 <p align="center">
   <a href="https://github.com/zensoku142/TokenMeter/releases/latest"><strong>下载 Windows 版</strong></a> ·
-  <a href="https://zensoku142.github.io/TokenMeter/">产品官网</a> ·
   <a href="https://github.com/zensoku142/TokenMeter/releases">发布说明</a> ·
   <a href="https://github.com/zensoku142/TokenMeter/discussions">反馈与讨论</a>
 </p>
 
 在 Windows 桌面查看剩余额度、重置时间和 API 费用，按日期和模型对比 Token 用量。
-
-<table>
-  <tr>
-    <td align="center" width="33%"><a href="site/assets/panel-light.webp"><img src="site/assets/panel-light.webp" alt="订阅额度" width="300"></a><br>订阅额度</td>
-    <td align="center" width="33%"><a href="site/assets/panel-deepseek.webp"><img src="site/assets/panel-deepseek.webp" alt="API 费用" width="300"></a><br>API 费用</td>
-    <td align="center" width="33%"><a href="site/assets/panel-analytics.webp"><img src="site/assets/panel-analytics.webp" alt="本机统计" width="300"></a><br>本机统计</td>
-  </tr>
-</table>
-
-源码预览 · 演示数据 · 点击图片查看原图 · [截图与来源](docs/images/readme/README.md)
 
 > 下载版本为 v1.17.3。新版竖向面板、胶囊和 Gemini 接入请使用源码版。
 
@@ -54,15 +35,15 @@
 | Codex · Claude Code · Cursor | 查看剩余额度和重置时间，可设置低额度提醒与恢复通知。 |
 | DeepSeek · MiMo · NayutoAI | 查看余额、用量与费用趋势。DeepSeek 仅查余额时可使用官方 API Key。 |
 | OpenAI API | 显示所选组织的美元可用余额，与 Codex 订阅额度分开计算。 |
-| [WorkBuddy](docs/workbuddy.md) | 查看剩余积分、每日消耗与模型排行，切换今日或本月。 |
-| [Gemini · Antigravity](docs/antigravity-statusline-2026-09-07.md) (源码版) | 在 Gemini 入口查看 Gemini CLI 与 Antigravity 各自的额度，按模型查看本机用量和估算费用。 |
+| WorkBuddy | 查看剩余积分、每日消耗与模型排行，切换今日或本月。 |
+| Gemini · Antigravity (源码版) | 在 Gemini 入口查看 Gemini CLI 与 Antigravity 各自的额度，按模型查看本机用量和估算费用。 |
 
 ### 本机统计与导出
 
 按日期、项目和模型筛选 Codex、Claude Code、ZCode 的本机记录。日志无法确认账号归属，实际费用以平台账单为准。
 
 - 在本机统计中打开「日志与导出」，可将筛选结果导出为 Excel，包含汇总和用量明细。
-- [输出速度](site/assets/panel-token-speed.webp) · Codex 和 NayutoAI 可估算模型输出速度，包含首字等待时间。
+- 输出速度 · Codex 和 NayutoAI 可估算模型输出速度，包含首字等待时间。
 
 ### 桌面与提醒
 
@@ -90,17 +71,9 @@
 
 </details>
 
-主面板和设置中的账户连接页共用品牌卡片选择器，支持名称搜索与已配置/常用筛选。Claude Code 默认只读本机 OAuth 登录，也可手动填写 Access Token。显式指定[状态栏快照文件](docs/provider-support-research-2026-09-05.md#个人订阅官方状态栏快照)仍优先使用快照。平台未提供的明细显示为不可用。本程序不自动续期或改写其他客户端的 OAuth 登录。
+主面板和设置中的账户连接页共用品牌卡片选择器，支持名称搜索与已配置/常用筛选。Claude Code 默认只读本机 OAuth 登录，也可手动填写 Access Token。显式指定状态栏快照文件仍优先使用快照。平台未提供的明细显示为不可用。本程序不自动续期或改写其他客户端的 OAuth 登录。
 
 ## 桌宠（可选）
-
-<table>
-  <tr>
-    <td align="center" width="33%"><a href="docs/images/readme/pet-vpet-current.png"><img src="docs/images/readme/pet-vpet-current.png" alt="萝莉斯（VPet）" width="160"></a><br>萝莉斯（VPet）</td>
-    <td align="center" width="33%"><a href="site/assets/pet-whale-transparent.png"><img src="site/assets/pet-whale-transparent.png" alt="鲸鱼娘" width="160"></a><br>鲸鱼娘</td>
-    <td align="center" width="34%"><a href="site/assets/pet-bailong.png"><img src="site/assets/pet-bailong.png" alt="小龙娘" width="160"></a><br>小龙娘</td>
-  </tr>
-</table>
 
 在“设置 → 悬浮与桌宠 → 桌宠”下载角色并启用，无需另装 .NET。桌宠可替代悬浮球或与其同时显示，关闭后恢复悬浮球。
 
@@ -121,7 +94,7 @@
 需要 Python 3.12+。源码版与安装版共用单实例限制，请先退出已运行的 TokenMeter。
 
 ```powershell
-git clone https://github.com/zensoku142/TokenMeter.git
+git clone --depth 1 https://github.com/zensoku142/TokenMeter.git
 cd TokenMeter
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -130,23 +103,18 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-<details>
-<summary>开发、测试与构建</summary>
+### 构建与发布
+
+运行 `python main.py --smoke-test` 可检查悬浮球和主面板能否正常渲染，无需登录。
 
 ```powershell
-python -m pip install -r requirements-dev.txt
-python -m pytest -q
-python -m ruff check .
-python -m pyright
 python -m pip install -r requirements-build.txt
 python scripts/build_release.py
 ```
 
-Qt 测试需要可用的 Windows 桌面会话；生成安装器需要 Inno Setup。桌宠构建需要 .NET SDK 8+，详见 [桌宠开发说明](pet_host/README.md)。
+主程序输出到 `dist/TokenMeter/`，安装 Inno Setup 6 后还会在 `dist-installer/` 生成安装包。桌宠单独构建，需要 Git、.NET SDK 8+ 和 FFmpeg，详见[桌宠开发说明](pet_host/README.md)。
 
-[项目结构](docs/PROJECT_STRUCTURE.md) · [配置示例](examples/config.example.py)（无需复制为 `config.py`）
-
-</details>
+GitHub Actions 根据标签自动打包。主程序使用 `vX.Y.Z`，桌宠使用 `pet-vX.Y.Z`，发布说明放在 [release-notes/](release-notes/)。
 
 ## 常见问题
 
