@@ -6,7 +6,8 @@
   <a href="./README.ko.md">한국어</a>
 </p>
 
-# TokenMeter — Windows 向け AI Token 使用量・サブスクリプション枠モニター
+<h1 align="center">TokenMeter</h1>
+<p align="center"><strong>Windows 向け AI 使用量モニター</strong></p>
 
 <p align="center">
   <a href="https://github.com/zensoku142/TokenMeter/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/zensoku142/TokenMeter?style=flat-square"></a>
@@ -16,42 +17,63 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zensoku142/TokenMeter/releases/latest"><strong>最新版をダウンロード</strong></a> ·
-  <a href="https://github.com/zensoku142/TokenMeter/stargazers">Star で応援</a> ·
-  <a href="https://github.com/zensoku142/TokenMeter/discussions">フィードバックと議論</a>
+  <a href="https://github.com/zensoku142/TokenMeter/releases/latest"><strong>Windows 版を入手</strong></a> ·
+  <a href="https://zensoku142.github.io/TokenMeter/">製品サイト</a> ·
+  <a href="https://github.com/zensoku142/TokenMeter/releases">リリースノート</a> ·
+  <a href="https://github.com/zensoku142/TokenMeter/discussions">フィードバック</a>
 </p>
 
-<p align="center">
-  <strong>Windows 向け AI Token 使用量・コスト・残高モニター</strong><br>
-  <sub>Codex · Claude · Cursor · Gemini CLI · Antigravity · DeepSeek · MiMo · NayutoAI</sub>
-</p>
-
-TokenMeter は Windows 10/11 向けの軽量な AI 使用量モニターです。複数のサービスの契約利用枠、リセット時刻、API コスト、残高と履歴を、フローティングウィジェット、ライトリング、ペットで確認できます。
+Windows デスクトップで残りの利用枠、リセット時刻、API 料金を確認。ウィジェットを開くと、日別・モデル別のトークン使用量も比較できます。
 
 <table>
   <tr>
-    <td align="center" width="46%"><a href="docs/images/readme-hero.webp"><img src="docs/images/readme-hero.webp" alt="製品の全体像" width="440"></a><br>製品の全体像</td>
-    <td align="center" width="46%"><a href="site/assets/panel-token-speed.png"><img src="site/assets/panel-token-speed.png" alt="Token 速度" width="440"></a><br>Token 速度</td>
-    <td align="center" width="8%"><a href="site/assets/light-ring.png"><img src="site/assets/light-ring.png" alt="ライトリング" width="42"></a><br>ライトリング</td>
+    <td align="center" width="33%"><a href="site/assets/panel-light-ja.webp"><img src="site/assets/panel-light-ja.webp" alt="サブスクリプション枠" width="300"></a><br>サブスクリプション枠</td>
+    <td align="center" width="33%"><a href="site/assets/panel-deepseek-ja.webp"><img src="site/assets/panel-deepseek-ja.webp" alt="API 料金" width="300"></a><br>API 料金</td>
+    <td align="center" width="33%"><a href="site/assets/panel-analytics-ja.webp"><img src="site/assets/panel-analytics-ja.webp" alt="ローカル統計" width="300"></a><br>ローカル統計</td>
   </tr>
 </table>
 
-実際のコンポーネント画面です。中国語 UI とデモデータを使用。クリックで拡大できます。[画像と出典](docs/images/readme/README.md)。
+開発版の画面 · デモデータ · 画像をクリックして拡大 · [画面と出典](docs/images/readme/README.md)
 
-現在のバージョン：**v1.17.3** · ペット **v0.3.2** · [GitHub Pages](https://zensoku142.github.io/TokenMeter/)
+> 配布版は v1.17.3 です。縦型パネル、横長ウィジェット、Gemini 連携は開発版で利用できます。
 
-## 機能
+## インストールと設定
 
-- **利用枠と残高**：Codex / Claude Code / Cursor の契約利用枠、WorkBuddy のクレジット、DeepSeek / MiMo / NayutoAI の費用・残高・履歴。通貨・クレジット・Token は分けて表示します。
-- **[Gemini と Antigravity](docs/antigravity-statusline-2026-09-07.md)** 「Gemini」を選ぶとログインと Magpie スナップショットを自動検出します。接続先別の利用枠、ローカルの Token 推移、モデル別利用量、推定費用を確認できます。
-- **統計と速度**：WorkBuddy の当月日別クレジットとモデル別クレジット、Codex の時間別表示、Codex / Claude / ZCode のローカル統計・絞り込み・Excel 出力。Codex / NayutoAI はモデルの出力速度も表示します。
+**Windows 10 / 11 x64** · TokenMeter **v1.17.3** · ペット拡張 **v0.3.2**
+
+1. [GitHub Releases](https://github.com/zensoku142/TokenMeter/releases/latest) から `TokenMeter-Setup-vX.Y.Z-x64.exe` をダウンロードしてインストールします。チェックサムは `SHA256SUMS.txt` にあります。
+2. フローティングウィジェットをクリックし、「設定」の「接続を追加」または「接続を管理」からサービスを選択します。Codex / Cursor はローカルのログイン情報を利用できます。DeepSeek は資格情報または任意の API Key、MiMo は Cookie 取得機能、NayutoAI は専用の資格情報を使用します。
+3. 設定は自動保存され、既定の更新間隔は 60 秒です。テーマは「外観」、言語は「システムとデータ → ストレージ」、起動と画面端の動作は「フローティング表示とペット → デスクトップ」で変更できます。
+
+> データはサービスの API とログイン状態に依存します。API やアクセス制限の変更で取得できなくなる場合があります。自分の資格情報のみを使用してください。
+
+## 対応サービス
+
+| サービス・データ元 | 確認できる内容 |
+| --- | --- |
+| Codex · Claude Code · Cursor | 利用枠の残りとリセット時刻を表示。残量低下時や回復時に通知できます。 |
+| DeepSeek · MiMo · NayutoAI | 残高、使用量、料金の推移を確認できます。DeepSeek の残高照会には公式 API キーが使えます。 |
+| OpenAI API | 選択した組織の利用可能残高を米ドルで表示します。Codex のサブスクリプション枠とは別に集計します。 |
+| [WorkBuddy](docs/workbuddy.md) | 残りポイント、日別の消費量、今日・今月のモデル別ランキングを確認できます。 |
+| [Gemini · Antigravity](docs/antigravity-statusline-2026-09-07.md) (開発版) | Gemini を選ぶと Gemini CLI と Antigravity の利用枠を個別に表示し、モデル別のローカル使用量と推定料金を確認できます。 |
+
+### ローカル統計と出力
+
+Codex、Claude Code、ZCode のログを日付、プロジェクト、モデルで絞り込めます。アカウントは特定できないため、実際の料金は各サービスの請求書でご確認ください。
+
+- ローカル統計で絞り込んだ結果を、集計と明細を含む Excel ファイルに出力できます。
+- [生成速度](site/assets/panel-token-speed-ja.webp) · Codex と NayutoAI では、最初のトークンを待つ時間を含めて生成速度を推定します。
+
+### デスクトップと通知
+
+フローティングボールで残量を確認したり、お気に入りのリングを縦に並べたりできます。長押ししてドラッグで並べ替え、Ctrl＋ホイールで幅を調整。開発版には横長の表示もあります。
+
 - **複数アカウント**は既定でオフです。有効にすると、各アカウントを個別に監視できます。
 - **CC Switch**：複数アカウントと CC 連携を有効にすると、管理下の Codex OAuth アカウントを検出・自動取得。トークン更新・照会は CC が担当し、切断時はキャッシュを保持します。
-- **フローティング表示**：従来の利用枠・残高ウィジェットとライトリング。ドラッグ、サイズ変更、画面端への移動に対応し、リングは複数サービス・アカウント、順序・色・幅を設定できます。
 - **取得と通知**では、バックグラウンド同期、失敗時の間隔延長、キャッシュ、時間帯別料金ヒント、Cookie 取得に対応します。残量低下・回復の通知、消費予測、通知休止時間、Codex リセット情報の通知も設定できます。
 - **外観と連携**：明暗・システムテーマ、色、透明度、5 言語、サービス検索・お気に入り、自動起動・更新、データ移行。
 
-ローカル統計のアカウント帰属は不明で、利用枠や請求額ではありません。速度は最初の応答待ちを含む推定値で、データ不足時は不明です。コミュニティ情報は個人の利用枠回復を保証しません。
+サンプルが不足すると速度は不明と表示されます。Codex のリセット情報は参考です。個人の利用枠は更新してご確認ください。
 
 <details>
 <summary>操作と接続の詳細</summary>
@@ -67,16 +89,6 @@ TokenMeter は Windows 10/11 向けの軽量な AI 使用量モニターです�
 - 回復通知には残量低下通知の有効化と更新による回復の確認が必要です。通知状態は再起動後も保持し、接続を削除しても CLI ログインと履歴は残ります。
 
 </details>
-
-## インストールと設定
-
-Windows 10 / 11 と、対応サービスのアカウントが 1 つ以上必要です。
-
-1. [GitHub Releases](https://github.com/zensoku142/TokenMeter/releases/latest) から `TokenMeter-Setup-vX.Y.Z-x64.exe` をダウンロードしてインストールします。チェックサムは `SHA256SUMS.txt` にあります。
-2. フローティングウィジェットをクリックし、「設定」の「接続を追加」または「接続を管理」からサービスを選択します。Codex / Cursor はローカルのログイン情報を利用できます。DeepSeek は資格情報または任意の API Key、MiMo は Cookie 取得機能、NayutoAI は専用の資格情報を使用します。
-3. 設定は自動保存され、既定の更新間隔は 60 秒です。テーマは「外観」、言語は「システムとデータ → ストレージ」、起動と画面端の動作は「フローティング表示とペット → デスクトップ」で変更できます。
-
-> データはサービスの API とログイン状態に依存します。API やアクセス制限の変更で取得できなくなる場合があります。自分の資格情報のみを使用してください。
 
 ## デスクトップペット（任意）
 
@@ -104,7 +116,7 @@ Windows 10 / 11 と、対応サービスのアカウントが 1 つ以上必要�
 
 ## ソースから実行
 
-Python 3.11+ が必要です。ソース版とインストール版は同時に起動できないため、実行中の TokenMeter を先に終了してください。
+Python 3.12+ が必要です。ソース版とインストール版は同時に起動できないため、実行中の TokenMeter を先に終了してください。
 
 ```powershell
 git clone https://github.com/zensoku142/TokenMeter.git
@@ -123,7 +135,7 @@ python main.py
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
 python -m ruff check .
-pyright
+python -m pyright
 python -m pip install -r requirements-build.txt
 python scripts/build_release.py
 ```
@@ -139,10 +151,6 @@ Qt テストには利用可能な Windows デスクトップセッション、�
 - ウィンドウがない：システムトレイと二重起動を確認してください。
 - 資格情報の期限切れ・アクセス制限：ログインや Cookie を更新するか、時間を置いて再試行してください。
 - データの問題：現在のデータディレクトリにある `TokenSpider.log` を確認し、報告前に機密情報を除去してください。
-
-## バージョン
-
-本体 `1.17.3`、任意のペット拡張 `0.3.2`。変更履歴とチェックサムは [GitHub Releases](https://github.com/zensoku142/TokenMeter/releases) にあります。
 
 ## ライセンスと謝辞
 

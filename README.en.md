@@ -6,7 +6,8 @@
   <a href="./README.ko.md">한국어</a>
 </p>
 
-# TokenMeter — Windows AI Token Usage & Subscription Quota Monitor
+<h1 align="center">TokenMeter</h1>
+<p align="center"><strong>AI usage monitor for Windows</strong></p>
 
 <p align="center">
   <a href="https://github.com/zensoku142/TokenMeter/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/zensoku142/TokenMeter?style=flat-square"></a>
@@ -16,42 +17,63 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zensoku142/TokenMeter/releases/latest"><strong>Download latest</strong></a> ·
-  <a href="https://github.com/zensoku142/TokenMeter/stargazers">Star the project</a> ·
-  <a href="https://github.com/zensoku142/TokenMeter/discussions">Feedback & discussions</a>
+  <a href="https://github.com/zensoku142/TokenMeter/releases/latest"><strong>Download for Windows</strong></a> ·
+  <a href="https://zensoku142.github.io/TokenMeter/">Website</a> ·
+  <a href="https://github.com/zensoku142/TokenMeter/releases">Release notes</a> ·
+  <a href="https://github.com/zensoku142/TokenMeter/discussions">Discussions</a>
 </p>
 
-<p align="center">
-  <strong>AI Token Usage, Cost & Balance Monitor for Windows</strong><br>
-  <sub>Codex · Claude · Cursor · Gemini CLI · Antigravity · DeepSeek · MiMo · NayutoAI</sub>
-</p>
-
-TokenMeter is a lightweight AI usage monitor for Windows 10/11. Track subscription quotas, reset times, API costs, balances and history across multiple providers, with a floating widget, light ring or desktop pet.
+See remaining quotas, reset times and API spend on your Windows desktop. Open the widget to compare token usage by day and model.
 
 <table>
   <tr>
-    <td align="center" width="46%"><a href="docs/images/readme-hero.webp"><img src="docs/images/readme-hero.webp" alt="Product overview" width="440"></a><br>Product overview</td>
-    <td align="center" width="46%"><a href="site/assets/panel-token-speed.png"><img src="site/assets/panel-token-speed.png" alt="Token speed" width="440"></a><br>Token speed</td>
-    <td align="center" width="8%"><a href="site/assets/light-ring.png"><img src="site/assets/light-ring.png" alt="Light ring" width="42"></a><br>Light ring</td>
+    <td align="center" width="33%"><a href="site/assets/panel-light-en.webp"><img src="site/assets/panel-light-en.webp" alt="Subscription quota" width="300"></a><br>Subscription quota</td>
+    <td align="center" width="33%"><a href="site/assets/panel-deepseek-en.webp"><img src="site/assets/panel-deepseek-en.webp" alt="API costs" width="300"></a><br>API costs</td>
+    <td align="center" width="33%"><a href="site/assets/panel-analytics-en.webp"><img src="site/assets/panel-analytics-en.webp" alt="Local usage" width="300"></a><br>Local usage</td>
   </tr>
 </table>
 
-Actual component screenshots in Chinese with demo data; click to enlarge. [Images and sources](docs/images/readme/README.md).
+Source preview · Sample data · Select an image to enlarge · [Screenshots and sources](docs/images/readme/README.md)
 
-Current version：**v1.17.3** · Pet **v0.3.2** · [GitHub Pages](https://zensoku142.github.io/TokenMeter/)
+> The v1.17.3 installer predates the portrait panel, pill and Gemini integration shown in the source build.
 
-## Features
+## Installation and setup
 
-- **Quotas and balances**: Codex / Claude Code / Cursor quotas; WorkBuddy credits; DeepSeek / MiMo / NayutoAI costs, balances and history. Currencies, credits and tokens stay separate.
-- **[Gemini and Antigravity](docs/antigravity-statusline-2026-09-07.md)** Choose Gemini to detect local sign-ins and Magpie snapshots. Quotas are shown separately alongside local token trends, model breakdowns and cost estimates.
-- **Analytics and speed**: WorkBuddy monthly daily credits and per-model credit usage; Codex intraday usage; local Codex / Claude / ZCode statistics, filters and Excel export. Codex / NayutoAI also show model output speed.
+**Windows 10 / 11 x64** · TokenMeter **v1.17.3** · Pet extension **v0.3.2**
+
+1. Download and run `TokenMeter-Setup-vX.Y.Z-x64.exe` from [GitHub Releases](https://github.com/zensoku142/TokenMeter/releases/latest). Checksums are in `SHA256SUMS.txt`.
+2. Click the floating widget, open Settings and choose **Add connection** or **Manage connections** to select a provider. Codex / Cursor can read local login data. Enter DeepSeek credentials or an optional API key, use MiMo’s Cookie collection, or enter NayutoAI credentials.
+3. Settings save automatically. The default refresh interval is 60 seconds. Change the theme under **Appearance**, the language under **System and data → Storage**, and startup and edge behavior under **Floating widget and pets → Desktop**.
+
+> Data depends on platform endpoints and login state. API or risk-control changes may interrupt collection. Use only your own credentials.
+
+## Platforms
+
+| Platform or source | What you can see |
+| --- | --- |
+| Codex · Claude Code · Cursor | See remaining quota and reset times. Get notified when quota is low or recovers. |
+| DeepSeek · MiMo · NayutoAI | Track balances, token usage and costs. A DeepSeek API key is enough for balance checks. |
+| OpenAI API | Check the selected organization’s available USD balance separately from Codex subscription quotas. |
+| [WorkBuddy](docs/workbuddy.md) | See remaining credits, daily spend and model rankings for today or this month. |
+| [Gemini · Antigravity](docs/antigravity-statusline-2026-09-07.md) (Source build) | Choose Gemini to see Gemini CLI and Antigravity quotas separately, with local usage and estimated costs by model. |
+
+### Local analytics and export
+
+Filter Codex, Claude Code and ZCode logs by date, project or model. Logs cannot identify the account. Check the provider’s bill for actual charges.
+
+- Export the filtered results from Local usage to an Excel workbook with summaries and individual records.
+- [Speed](site/assets/panel-token-speed-en.webp) · Codex and NayutoAI show estimated output speed, including time to first token.
+
+### Widgets and alerts
+
+Use the floating ball for one reading or stack rings for your favorites. Drag an icon after a long press to reorder. Ctrl + scroll adjusts the width. The source build also offers a compact pill.
+
 - **Multiple accounts** are off by default. Enabling them lets you monitor each account independently.
 - **CC Switch**: enable multi-account and the CC connection to discover and refresh managed Codex OAuth accounts. CC handles renewal and queries; disconnects retain cached quotas.
-- **Floating displays**: quota/balance widget or light ring, with dragging, resizing and edge docking. The ring supports multiple providers/accounts, ordering, colors and width adjustment.
 - **Refresh and alerts** include background sync, retry backoff, offline caching, peak/off-peak hints and Cookie collection. Enable quota forecasts, quiet hours, low-quota and recovery alerts, or Codex reset news.
 - **Appearance and integration**: light/dark/system themes, colors, opacity, five languages, provider search/favorites, startup, automatic updates and data migration.
 
-Local logs have unknown account attribution and are not quotas or bills. Speed estimates include first-token wait; insufficient data stays unknown. Community reset news does not confirm a personal reset.
+Speed is unavailable when there are too few samples. Refresh your account to confirm a reset reported by the Codex community.
 
 <details>
 <summary>Controls and connection details</summary>
@@ -67,16 +89,6 @@ Local logs have unknown account attribution and are not quotas or bills. Speed e
 - Recovery alerts require low-quota alerts and a refresh confirming recovery. Alert state survives restarts. Removing a connection preserves CLI logins and history.
 
 </details>
-
-## Installation and setup
-
-Requires Windows 10 / 11 and at least one supported account.
-
-1. Download and run `TokenMeter-Setup-vX.Y.Z-x64.exe` from [GitHub Releases](https://github.com/zensoku142/TokenMeter/releases/latest). Checksums are in `SHA256SUMS.txt`.
-2. Click the floating widget, open Settings and choose **Add connection** or **Manage connections** to select a provider. Codex / Cursor can read local login data. Enter DeepSeek credentials or an optional API key, use MiMo’s Cookie collection, or enter NayutoAI credentials.
-3. Settings save automatically. The default refresh interval is 60 seconds. Change the theme under **Appearance**, the language under **System and data → Storage**, and startup and edge behavior under **Floating widget and pets → Desktop**.
-
-> Data depends on platform endpoints and login state. API or risk-control changes may interrupt collection. Use only your own credentials.
 
 ## Desktop pet (optional)
 
@@ -104,7 +116,7 @@ Sizes: Xiaolong 80–320, others 160–320. Pet menus are in Chinese. No progres
 
 ## Run from source
 
-Requires Python 3.11+. Source and installed builds share a single-instance limit; exit any running TokenMeter first.
+Requires Python 3.12+. Source and installed builds share a single-instance limit; exit any running TokenMeter first.
 
 ```powershell
 git clone https://github.com/zensoku142/TokenMeter.git
@@ -123,7 +135,7 @@ python main.py
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
 python -m ruff check .
-pyright
+python -m pyright
 python -m pip install -r requirements-build.txt
 python scripts/build_release.py
 ```
@@ -139,10 +151,6 @@ Qt tests need an available Windows desktop session; installer builds require Inn
 - No window: check the system tray and avoid starting a second instance.
 - Expired credentials or rate limits: renew the login / Cookie, or wait before refreshing.
 - Data problems: inspect `TokenSpider.log` in the active data directory; remove sensitive information before reporting an issue.
-
-## Versions
-
-Main app: `1.17.3`; optional pet extension: `0.3.2`. See [GitHub Releases](https://github.com/zensoku142/TokenMeter/releases) for changes and checksums.
 
 ## License and acknowledgments
 

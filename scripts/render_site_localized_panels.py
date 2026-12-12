@@ -2,19 +2,24 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-# Website screenshots must use production widgets without reading the user's Qt state.
-os.environ.setdefault("QT_QPA_PLATFORM", "windows" if os.name == "nt" else "offscreen")
+# 仅在独立截图进程隔离用户目录，避免真实收藏、账号和本机记录进入公开图片。
+if __name__ == "__main__":
+    sandbox = tempfile.TemporaryDirectory(prefix="tokenmeter-captures-")
+    os.environ.update(APPDATA=sandbox.name, LOCALAPPDATA=sandbox.name, USERPROFILE=sandbox.name,
+                      HOME=sandbox.name, CODEX_HOME=sandbox.name, CLAUDE_CONFIG_DIR=sandbox.name)
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if os.name == "nt":
+    os.environ.setdefault("QT_QPA_FONTDIR", (Path(os.environ["WINDIR"]) / "Fonts").as_posix())
 os.environ.setdefault("QT_SCALE_FACTOR", "2")
-os.environ.setdefault("APPDATA", str(ROOT / ".test-appdata"))
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
@@ -22,11 +27,12 @@ from PySide6.QtWidgets import QApplication
 from api.providers.base import QuotaMetric, QuotaWindow
 from config import runtime as config_manager
 from config.defaults import DEFAULT_CONFIG
+from data.local_usage import LocalUsage
 from data.store import PerProviderData, TokenData
+from ui.formatting import format_codex_tokens
 from ui.i18n import configure_language
 from ui.qt_panel import PANEL_DEFAULT_WIDTH, MainPanel
 from ui.qt_theme import DARK_THEME, LIGHT_THEME, configure_theme
-
 
 OUTPUT_DIR = ROOT / "site" / "assets"
 LOCALES = ("zh-cn", "zh-tw", "en", "ja", "ko")
@@ -52,12 +58,15 @@ def codex_demo() -> TokenData:
         }
         for index, tokens in enumerate(weekly_tokens)
     ]
+    daily_usage[-7:] = weekly_usage
+    total = sum(row["tokens"] for row in daily_usage)
+    peak = max(row["tokens"] for row in daily_usage)
     reset = datetime.combine(today + timedelta(days=4), datetime.min.time(), tzinfo=timezone.utc)
     active_until = datetime.combine(today + timedelta(days=30), datetime.min.time(), tzinfo=timezone.utc)
     windows = [QuotaWindow("codex-weekly", "每周额度", 35, resets_at=reset)]
     statistics = [
-        QuotaMetric("累计 Token 数", "11.4亿", raw_value=1_140_000_000, value_kind="tokens"),
-        QuotaMetric("峰值 Token 数", "799.5万", raw_value=7_995_000, value_kind="tokens"),
+        QuotaMetric("累计 Token 数", format_codex_tokens(total), raw_value=total, value_kind="tokens"),
+        QuotaMetric("峰值 Token 数", format_codex_tokens(peak), raw_value=peak, value_kind="tokens"),
         QuotaMetric("最长任务时长", "52分 35秒", raw_value=3_155, value_kind="seconds"),
         QuotaMetric("当前连续天数", "7 天", raw_value=7, value_kind="days"),
         QuotaMetric("最长连续天数", "27 天", raw_value=27, value_kind="days"),
@@ -98,7 +107,7 @@ def deepseek_demo() -> TokenData:
     daily_usage = [
         {
             "date": (today - timedelta(days=6 - index)).isoformat(),
-            "tokens": 1_600_000 + index * 370_000,
+            "tokens": 160_000 + index * 37_000,
             "cost_cny": cost,
         }
         for index, cost in enumerate(costs)
@@ -120,6 +129,8 @@ def deepseek_demo() -> TokenData:
             {"minute": minute, "cost_cny": Decimal(cache_hit + cache_miss + output) / Decimal("100000")}
         )
 
+    today_tokens = sum(row["token_amount"] for row in minute_usage)
+    daily_usage[-1]["tokens"] = today_tokens
     provider = PerProviderData(
         "deepseek",
         "DeepSeek",
@@ -127,7 +138,7 @@ def deepseek_demo() -> TokenData:
         monthly_cost_cny=50.69,
         monthly_usage_tokens=9_742_800,
         today_cost_cny=3.94,
-        today_tokens=279_978,
+        today_tokens=today_tokens,
         total_cost_cny=570.92,
         status="ok",
     )
@@ -140,7 +151,7 @@ def deepseek_demo() -> TokenData:
         monthly_cost_cny=50.69,
         monthly_usage_tokens=9_742_800,
         today_cost_cny=3.94,
-        today_tokens=279_978,
+        today_tokens=today_tokens,
         total_cost_cny=570.92,
         daily_usage=daily_usage,
         minute_usage=minute_usage,
@@ -154,7 +165,7 @@ def deepseek_demo() -> TokenData:
 
 
 def render_panel(app: QApplication, locale: str, theme: str, kind: str) -> Path:
-    config_manager._config = {**DEFAULT_CONFIG, "ACTIVE_PROVIDER": "codex" if kind == "codex" else "deepseek"}
+    config_manager._config = {**DEFAULT_CONFIG, "ACTIVE_PROVIDER": "deepseek" if kind == "deepseek" else "codex"}
     configure_language(app, locale)
     configure_theme(
         app,
@@ -167,10 +178,37 @@ def render_panel(app: QApplication, locale: str, theme: str, kind: str) -> Path:
 
     panel = MainPanel()
     panel.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
-    data = codex_demo() if kind == "codex" else deepseek_demo()
+    data = deepseek_demo() if kind == "deepseek" else codex_demo()
+    if kind == "token-speed":
+        start = datetime.combine(date.today(), datetime.min.time()).replace(hour=9)
+        data.minute_usage_date = start.date().isoformat()
+        data.minute_usage_days = [data.minute_usage_date]
+        data.minute_usage_status = "recorded"
+        data.minute_usage_source = "local"
+        data.token_speed_usage = [
+            dict(usage_date=start.date(), timestamp=(start + timedelta(minutes=i)).isoformat(),
+                 model="gpt-5", output_tokens=300 + (i * 137 % 660), duration_ms=10000,
+                 first_token_ms=850 + i % 120)
+            for i in range(120)
+        ]
     panel.update_data(data)
     if kind == "deepseek":
         panel._set_activity_view("minute")
+    elif kind == "token-speed":
+        panel._set_activity_view("speed")
+    elif kind == "analytics":
+        # 在显示窗口前交付合成记录，阻止显示事件启动实际的本机日志扫描。
+        panel._open_local_analytics()
+        analytics = panel._local_analytics_dialog
+        analytics.chart_mode.setCurrentIndex(analytics.chart_mode.findData("daily"))
+        rows = []
+        for i in range(7):
+            day = (date.today() - timedelta(days=6 - i)).isoformat()
+            for j, model in enumerate(("gpt-5", "sonnet", "gemini")):
+                n = (3 + (i * 7 + j * 3) % 11) * 160_000
+                rows.append(LocalUsage(("codex", "claude", "gemini")[j], "sample", "demo", day,
+                                       model, n, n // 5, n // 2, 0, n + n // 5))
+        analytics._finished(rows, 0, False)
     # 官网使用实际展开尺寸，避免宽版预览掩盖默认宽度下的截断。
     height = panel.preferred_height()
     panel.setFixedSize(PANEL_DEFAULT_WIDTH, height)
@@ -178,11 +216,11 @@ def render_panel(app: QApplication, locale: str, theme: str, kind: str) -> Path:
     for _ in range(4):
         app.processEvents()
 
-    stem = "panel-light" if kind == "codex" and theme == "light" else "panel-dark" if kind == "codex" else "panel-deepseek"
+    stem = f"panel-{theme if kind == 'codex' else kind}"
     suffix = "" if locale == "zh-cn" else f"-{locale}"
-    output = OUTPUT_DIR / f"{stem}{suffix}.png"
+    output = OUTPUT_DIR / f"{stem}{suffix}.webp"
     pixmap = panel.grab()
-    if not pixmap.save(str(output), "PNG"):
+    if not pixmap.save(str(output), "WEBP", 94):
         raise RuntimeError(f"Unable to save {output}")
     expected = (PANEL_DEFAULT_WIDTH * 2, height * 2)
     if (pixmap.width(), pixmap.height()) != expected:
@@ -203,6 +241,8 @@ def main() -> int:
                 render_panel(app, locale, "light", "codex"),
                 render_panel(app, locale, "dark", "codex"),
                 render_panel(app, locale, "dark", "deepseek"),
+                render_panel(app, locale, "light", "analytics"),
+                render_panel(app, locale, "dark", "token-speed"),
             )
         )
     print("\n".join(str(path.relative_to(ROOT)) for path in outputs))

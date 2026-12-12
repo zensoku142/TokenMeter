@@ -6,7 +6,8 @@
   <a href="./README.ko.md">한국어</a>
 </p>
 
-# TokenMeter — Windows AI Token 用量與訂閱額度監控工具
+<h1 align="center">TokenMeter</h1>
+<p align="center"><strong>適用於 Windows 的 AI 用量監控工具</strong></p>
 
 <p align="center">
   <a href="https://github.com/zensoku142/TokenMeter/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/zensoku142/TokenMeter?style=flat-square"></a>
@@ -16,42 +17,63 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zensoku142/TokenMeter/releases/latest"><strong>下載最新版</strong></a> ·
-  <a href="https://github.com/zensoku142/TokenMeter/stargazers">如果有幫助，請點 Star</a> ·
+  <a href="https://github.com/zensoku142/TokenMeter/releases/latest"><strong>下載 Windows 版</strong></a> ·
+  <a href="https://zensoku142.github.io/TokenMeter/">產品官網</a> ·
+  <a href="https://github.com/zensoku142/TokenMeter/releases">發行說明</a> ·
   <a href="https://github.com/zensoku142/TokenMeter/discussions">意見與討論</a>
 </p>
 
-<p align="center">
-  <strong>Windows AI Token 用量、費用與餘額監控工具</strong><br>
-  <sub>Codex · Claude · Cursor · Gemini CLI · Antigravity · DeepSeek · MiMo · NayutoAI</sub>
-</p>
-
-TokenMeter 是適用於 Windows 10/11 的輕量級 AI 用量監控工具，支援 多個平台的訂閱額度、重設時間、API 費用、餘額與歷史趨勢，可透過懸浮球、輕底細環或桌寵常駐查看。
+在 Windows 桌面查看剩餘額度、重設時間與 API 費用，依日期和模型比較 Token 用量。
 
 <table>
   <tr>
-    <td align="center" width="46%"><a href="docs/images/readme-hero.webp"><img src="docs/images/readme-hero.webp" alt="產品總覽" width="440"></a><br>產品總覽</td>
-    <td align="center" width="46%"><a href="site/assets/panel-token-speed.png"><img src="site/assets/panel-token-speed.png" alt="Token 速度" width="440"></a><br>Token 速度</td>
-    <td align="center" width="8%"><a href="site/assets/light-ring.png"><img src="site/assets/light-ring.png" alt="輕底細環" width="42"></a><br>輕底細環</td>
+    <td align="center" width="33%"><a href="site/assets/panel-light-zh-tw.webp"><img src="site/assets/panel-light-zh-tw.webp" alt="訂閱額度" width="300"></a><br>訂閱額度</td>
+    <td align="center" width="33%"><a href="site/assets/panel-deepseek-zh-tw.webp"><img src="site/assets/panel-deepseek-zh-tw.webp" alt="API 費用" width="300"></a><br>API 費用</td>
+    <td align="center" width="33%"><a href="site/assets/panel-analytics-zh-tw.webp"><img src="site/assets/panel-analytics-zh-tw.webp" alt="本機統計" width="300"></a><br>本機統計</td>
   </tr>
 </table>
 
-真實元件截圖，使用簡體中文介面與示範資料；點擊查看原圖。[截圖與來源](docs/images/readme/README.md)。
+原始碼預覽 · 示範資料 · 點擊圖片查看原圖 · [截圖與來源](docs/images/readme/README.md)
 
-目前版本：**v1.17.2** · 桌寵 **v0.3.2** · [GitHub Pages](https://zensoku142.github.io/TokenMeter/)
+> 下載版本為 v1.17.3。新版直式面板、膠囊和 Gemini 連線請使用原始碼版。
 
-## 功能
+## 安裝與設定
 
-- **額度與餘額**：Codex / Claude Code / Cursor 訂閱額度，DeepSeek / MiMo / NayutoAI 費用、餘額與歷史趨勢；幣別、積分和 Token 分開顯示。
-- **[Gemini 與 Antigravity](docs/antigravity-statusline-2026-09-07.md)** 選擇「Gemini」即可自動辨識本機登入和 Magpie 快照，分開顯示各來源的額度。支援本機 Token 趨勢、模型明細和費用估算。
-- **統計與速度**：Codex 今日分時，Codex / Claude / ZCode 本機日誌統計、篩選與 Excel 匯出；Codex / NayutoAI 支援模型輸出速度。
+**Windows 10 / 11 x64** · TokenMeter **v1.17.3** · 桌寵擴充套件 **v0.3.2**
+
+1. 從 [GitHub Releases](https://github.com/zensoku142/TokenMeter/releases/latest) 下載並安裝 `TokenMeter-Setup-vX.Y.Z-x64.exe`；校驗檔為 `SHA256SUMS.txt`。
+2. 點擊懸浮球，在「設定」中點選「新增連線」或「管理連線」選擇平台。Codex / Cursor 可讀取本機登入。DeepSeek 填寫憑據或選用的 API Key，MiMo 可一鍵取得 Cookie，NayutoAI 使用其平台憑據。
+3. 設定自動儲存，預設每 60 秒更新。主題在「外觀」中調整，語言在「系統與資料 → 資料儲存」中切換，啟動與貼邊選項位於「懸浮與桌寵 → 懸浮與啟動」。
+
+> 資料依賴平台介面與登入狀態，介面變更或風控可能暫時影響取得。請只使用自己的帳戶憑據。
+
+## 支援平台
+
+| 平台或資料來源 | 可查看的內容 |
+| --- | --- |
+| Codex · Claude Code · Cursor | 查看剩餘額度和重設時間，可設定低額度提醒與恢復通知。 |
+| DeepSeek · MiMo · NayutoAI | 查看餘額、用量與費用趨勢。DeepSeek 僅查餘額時可使用官方 API Key。 |
+| OpenAI API | 顯示所選組織的美元可用餘額，與 Codex 訂閱額度分開計算。 |
+| [WorkBuddy](docs/workbuddy.md) | 查看剩餘點數、每日用量和模型排行，可切換今天或本月。 |
+| [Gemini · Antigravity](docs/antigravity-statusline-2026-09-07.md) (原始碼版) | 在 Gemini 入口查看 Gemini CLI 與 Antigravity 各自的額度，依模型查看本機用量與估算費用。 |
+
+### 本機統計與匯出
+
+依日期、專案和模型篩選 Codex、Claude Code、ZCode 的本機記錄。記錄無法確認帳號歸屬，實際費用以平台帳單為準。
+
+- 在本機統計開啟「記錄與匯出」，可將篩選結果匯出為 Excel，包含摘要與用量明細。
+- [輸出速度](site/assets/panel-token-speed-zh-tw.webp) · Codex 和 NayutoAI 可估算模型輸出速度，含首字等待時間。
+
+### 桌面與提醒
+
+用懸浮球查看目前讀數，或將收藏的平台排成一列細環。長按圖示拖曳排序，按住 Ctrl 滾動滾輪調整寬度。原始碼版也支援橫向膠囊。
+
 - **多帳戶**預設關閉。開啟後可獨立監控各帳戶。
 - **CC Switch**：啟用多帳戶及 CC 連線，自動發現並在背景更新託管 Codex OAuth 帳號；CC 負責續期與查詢，斷線保留快取。
-- **懸浮顯示**：原有額度／餘額懸浮球與輕底細環，支援拖曳、縮放和貼邊；細環可顯示多平台、多帳號，並調整順序、顏色與寬度。
 - **擷取與提醒**支援背景同步、失敗退避、離線快取、峰谷提示與 Cookie 取得。可設定低額度和恢復提醒、靜默時段、消耗預測及 Codex 公開重設消息提醒。
 - **外觀與整合**：明暗／系統主題、調色、透明度、五種語言，平台搜尋與收藏、開機啟動、自動更新和資料遷移。
 
-本機統計帳戶歸屬未知，不代表訂閱額度或帳單；速度估算含首字等待，資料不足時顯示未知；社群重設消息不代表個人額度已恢復。
+速度樣本不足時會顯示未知。Codex 社群重設消息僅供參考，個人額度以實際更新結果為準。
 
 <details>
 <summary>操作與連線說明</summary>
@@ -67,16 +89,6 @@ TokenMeter 是適用於 Windows 10/11 的輕量級 AI 用量監控工具，支�
 - 恢復提醒需先開啟低額度提醒，並以實際更新為準。提醒狀態跨重啟保留。移除平台連線會保留 CLI 登入與歷史。
 
 </details>
-
-## 安裝與設定
-
-需要 Windows 10 / 11 和至少一個支援的平台帳戶。
-
-1. 從 [GitHub Releases](https://github.com/zensoku142/TokenMeter/releases/latest) 下載並安裝 `TokenMeter-Setup-vX.Y.Z-x64.exe`；校驗檔為 `SHA256SUMS.txt`。
-2. 點擊懸浮球，在「設定」中點選「新增連線」或「管理連線」選擇平台。Codex / Cursor 可讀取本機登入。DeepSeek 填寫憑據或選用的 API Key，MiMo 可一鍵取得 Cookie，NayutoAI 使用其平台憑據。
-3. 設定自動儲存，預設每 60 秒更新。主題在「外觀」中調整，語言在「系統與資料 → 資料儲存」中切換，啟動與貼邊選項位於「懸浮與桌寵 → 懸浮與啟動」。
-
-> 資料依賴平台介面與登入狀態，介面變更或風控可能暫時影響取得。請只使用自己的帳戶憑據。
 
 ## 桌寵（選用）
 
@@ -104,7 +116,7 @@ TokenMeter 是適用於 Windows 10/11 的輕量級 AI 用量監控工具，支�
 
 ## 從原始碼執行
 
-需要 Python 3.11+。原始碼版與安裝版共用單一執行個體限制，請先結束已執行的 TokenMeter。
+需要 Python 3.12+。原始碼版與安裝版共用單一執行個體限制，請先結束已執行的 TokenMeter。
 
 ```powershell
 git clone https://github.com/zensoku142/TokenMeter.git
@@ -123,7 +135,7 @@ python main.py
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
 python -m ruff check .
-pyright
+python -m pyright
 python -m pip install -r requirements-build.txt
 python scripts/build_release.py
 ```
@@ -139,10 +151,6 @@ Qt 測試需要可用的 Windows 桌面工作階段；產生安裝程式需要 I
 - 無視窗：檢查系統匣，並確認未重複啟動。
 - 憑據失效或請求受限：更新登入 / Cookie，或稍後再更新資料。
 - 資料異常：查看目前資料目錄的 `TokenSpider.log`；回報問題前請移除敏感資訊。
-
-## 版本
-
-主程式 `1.17.2`，選用桌寵擴充套件 `0.3.2`。更新記錄與校驗檔見 [GitHub Releases](https://github.com/zensoku142/TokenMeter/releases)。
 
 ## 授權與致謝
 

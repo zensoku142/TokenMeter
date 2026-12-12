@@ -3,136 +3,248 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#f7f9fc">
+    <meta name="theme-color" content="#f7faff">
     <meta name="color-scheme" content="light dark">
     <meta name="robots" content="index,follow,max-image-preview:large">
-    <title>TokenMeter — AI Usage Monitor for Windows</title>
-    <meta name="description" content="TokenMeter 为 Windows 提供 6 个 AI 平台入口、多账户额度总览、Codex / Claude 本机统计、Excel 导出与额度提醒。各平台数据范围不同。">
+    <title>TokenMeter · Windows AI 用量与额度监控</title>
+    <meta name="description" content="在 Windows 桌面查看 Codex、Claude Code、Cursor 的剩余额度，跟踪 API 费用、WorkBuddy 积分和本机 Token 用量。">
     <link rel="canonical" href="https://zensoku142.github.io/TokenMeter/">
     <link rel="icon" type="image/png" href="./assets/app-icon.png">
     <link rel="apple-touch-icon" href="./assets/app-icon.png">
     <script>
-      (() => {
-        document.documentElement.classList.add("js");
-        try {
-          const preference = localStorage.getItem("tokenmeter-site-theme") || "auto";
-          const dark = preference === "dark" || (preference === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
-          document.documentElement.dataset.theme = dark ? "dark" : "light";
-        } catch { document.documentElement.dataset.theme = "light"; }
-      })();
+      try {
+        const theme = localStorage.getItem("tokenmeter-site-theme");
+        if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
+      } catch { /* 浏览器禁止存储时跟随系统。 */ }
     </script>
     <meta property="og:type" content="website">
     <meta property="og:locale" content="zh_CN">
     <meta property="og:site_name" content="TokenMeter">
-    <meta property="og:title" content="TokenMeter — AI Usage Monitor for Windows">
-    <meta property="og:description" content="TokenMeter 为 Windows 提供 6 个 AI 平台入口、多账户额度总览、Codex / Claude 本机统计、Excel 导出与额度提醒。各平台数据范围不同。">
+    <meta property="og:title" content="TokenMeter · Windows AI 用量与额度监控">
+    <meta property="og:description" content="在 Windows 桌面查看 Codex、Claude Code、Cursor 的剩余额度，跟踪 API 费用、WorkBuddy 积分和本机 Token 用量。">
     <meta property="og:url" content="https://zensoku142.github.io/TokenMeter/">
-    <meta property="og:image" content="https://zensoku142.github.io/TokenMeter/assets/social-preview.webp">
-    <meta property="og:image:width" content="1920"><meta property="og:image:height" content="1624">
-    <meta property="og:image:alt" content="TokenMeter 的额度面板、用量分析、悬浮球与可选桌宠">
+    <meta property="og:image" content="https://zensoku142.github.io/TokenMeter/assets/social-preview.jpg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Codex 每周剩余额度、近 7 天 Token 趋势和活动日历">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="TokenMeter — AI Usage Monitor for Windows">
-    <meta name="twitter:description" content="TokenMeter 为 Windows 提供 6 个 AI 平台入口、多账户额度总览、Codex / Claude 本机统计、Excel 导出与额度提醒。各平台数据范围不同。">
-    <meta name="twitter:image" content="https://zensoku142.github.io/TokenMeter/assets/social-preview.webp">
+    <meta name="twitter:title" content="TokenMeter · Windows AI 用量与额度监控">
+    <meta name="twitter:description" content="在 Windows 桌面查看 Codex、Claude Code、Cursor 的剩余额度，跟踪 API 费用、WorkBuddy 积分和本机 Token 用量。">
+    <meta name="twitter:image" content="https://zensoku142.github.io/TokenMeter/assets/social-preview.jpg">
     <link rel="stylesheet" href="./styles.css">
     <script src="./script.js" defer></script>
-    <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","@id":"https://zensoku142.github.io/TokenMeter/#software","name":"TokenMeter","url":"https://zensoku142.github.io/TokenMeter/","description":"适用于 Windows 10/11 的 AI Token 用量、费用、余额与订阅额度监控工具。","applicationCategory":"UtilitiesApplication","operatingSystem":["Windows 10","Windows 11"],"softwareVersion":"1.17.2","downloadUrl":"https://github.com/zensoku142/TokenMeter/releases/latest","sameAs":"https://github.com/zensoku142/TokenMeter","license":"https://github.com/zensoku142/TokenMeter/blob/master/LICENSE","isAccessibleForFree":true,"image":"https://zensoku142.github.io/TokenMeter/assets/social-preview.webp","screenshot":["https://zensoku142.github.io/TokenMeter/assets/panel-light.png","https://zensoku142.github.io/TokenMeter/assets/panel-deepseek.png"],"inLanguage":["zh-CN","zh-TW","en","ja","ko"]}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"TokenMeter","url":"https://zensoku142.github.io/TokenMeter/","description":"在 Windows 桌面查看 Codex、Claude Code、Cursor 的剩余额度，跟踪 API 费用、WorkBuddy 积分和本机 Token 用量。","applicationCategory":"UtilitiesApplication","operatingSystem":["Windows 10","Windows 11"],"softwareVersion":"1.17.3","downloadUrl":"https://github.com/zensoku142/TokenMeter/releases/latest","sameAs":"https://github.com/zensoku142/TokenMeter","license":"https://github.com/zensoku142/TokenMeter/blob/master/LICENSE","isAccessibleForFree":true,"image":"https://zensoku142.github.io/TokenMeter/assets/social-preview.jpg","screenshot":["https://zensoku142.github.io/TokenMeter/assets/panel-light.webp","https://zensoku142.github.io/TokenMeter/assets/panel-analytics.webp"],"inLanguage":["zh-CN","zh-TW","en","ja","ko"]}</script>
   </head>
   <body>
     <a class="skip-link" href="#main-content" data-i18n="skip_link">跳到主要内容</a>
-    <header class="site-header" data-header>
+    <header class="site-header">
       <div class="container header-inner">
-        <a class="brand" href="./" aria-label="TokenMeter 首页" data-i18n-aria="home_aria"><img src="./assets/app-icon.png" alt="" width="40" height="40"><span>TokenMeter</span></a>
-        <button class="menu-button" type="button" aria-expanded="false" aria-controls="site-navigation" data-menu-button><span data-i18n="menu">菜单</span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 8h14M5 16h14"/></svg></button>
-        <nav class="site-nav" id="site-navigation" aria-label="主要导航" data-site-nav data-i18n-aria="nav_aria">
-          <a href="#product" data-nav-link data-i18n="nav_product">产品功能</a><a href="#privacy" data-nav-link data-i18n="nav_privacy">隐私与安全</a><a href="#download" data-nav-link data-i18n="action_download_short">下载</a><a href="https://github.com/zensoku142/TokenMeter">GitHub</a>
-          <a class="nav-download" href="https://github.com/zensoku142/TokenMeter/releases/latest"><span data-i18n="action_download">下载 Windows 版</span><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 20h14"/></svg></a>
+        <a class="brand" href="./" aria-label="TokenMeter 首页" data-i18n-aria="home_aria"><img src="./assets/app-icon.png" alt="" width="42" height="42">TokenMeter</a>
+        <nav id="navigation" aria-label="主要导航" data-i18n-aria="nav_aria">
+          <a href="#advantages" data-i18n="nav_platforms">支持平台</a>
+          <a href="#personalization" data-i18n="nav_desktop">桌面显示</a>
+          <a href="#privacy" data-i18n="nav_privacy">数据与隐私</a>
+          <a href="#download" data-i18n="nav_start">快速上手</a>
         </nav>
+        <div class="preferences">
+          <label class="language">
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0M3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z"/></svg>
+            <span id="language-name">简体中文</span><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            <select data-language-select aria-label="选择语言" data-i18n-aria="language_aria">
+              <option value="auto" data-i18n="language_auto">跟随系统</option>
+              <option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option>
+              <option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option>
+            </select>
+          </label>
+          <label class="theme">
+            <svg class="sun" viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+            <svg class="moon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M21 13a9 9 0 1 1-10-10 7.6 7.6 0 0 0 10 10Z"/></svg>
+            <select data-theme-select aria-label="选择主题" data-i18n-aria="theme_aria">
+              <option value="auto" data-i18n="theme_auto">跟随系统</option>
+              <option value="light" data-i18n="theme_light">浅色</option>
+              <option value="dark" data-i18n="theme_dark">深色</option>
+            </select>
+          </label>
+          <button id="menu" type="button" aria-controls="navigation" aria-expanded="false" aria-label="菜单" data-i18n-aria="menu"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+        </div>
       </div>
     </header>
 
     <main id="main-content">
-      <section class="hero" aria-labelledby="hero-title" data-section="hero">
+      <section class="hero" id="product">
+        <svg class="wave" viewBox="0 0 1440 700" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="ink" x1="0" y1="0" x2="1" y2="0">
+              <stop stop-color="currentColor" stop-opacity="0"/>
+              <stop offset=".46" stop-color="currentColor" stop-opacity=".22"/>
+              <stop offset="1" stop-color="currentColor" stop-opacity=".65"/>
+            </linearGradient>
+          </defs>
+          <g id="waves" stroke="url(#ink)"></g>
+        </svg>
         <div class="container hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow hero-enter" style="--enter-order:0" data-i18n="hero_eyebrow">Windows 10 / 11 · 开源 · 本地存储</p>
-            <h1 class="hero-enter" style="--enter-order:1" id="hero-title" data-i18n-html="hero_title">一眼掌握你的<br><span class="hero-highlight">AI 用量</span></h1>
-            <p class="hero-lead hero-enter" style="--enter-order:2" data-i18n="hero_lead">统一查看订阅额度、Token 消耗、费用与账户余额，让每一次 AI 使用都清晰可见。</p>
-            <div class="hero-actions hero-enter" style="--enter-order:3">
-              <a class="button button-primary" href="https://github.com/zensoku142/TokenMeter/releases/latest"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 20h14"/></svg><span data-i18n="action_download">下载 Windows 版</span></a>
-              <a class="button button-secondary" href="https://github.com/zensoku142/TokenMeter"><span data-i18n="action_github">查看 GitHub</span><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></a>
+            <a class="version" href="https://github.com/zensoku142/TokenMeter/releases/tag/v1.17.3"><i></i>v1.17.3 <span>Windows 10 / 11 x64</span><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+            <h1><span data-i18n="hero_first">AI 用量与额度</span><br><span data-i18n="hero_second">一眼看清</span></h1>
+            <p class="hero-lead" data-i18n="hero_lead">在 Windows 桌面查看剩余额度、重置时间和 API 费用，按日期和模型对比 Token 用量。</p>
+            <div class="actions">
+              <a class="button primary" href="https://github.com/zensoku142/TokenMeter/releases/latest"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" stroke="none" d="M2 4.8 10.4 3.6V11H2zm9.6-1.4L22 2v9H11.6zM2 12.2h8.4v7.4L2 18.4zm9.6 0H22v9l-10.4-1.4z"/></svg><span data-i18n="action_download">下载 Windows 版</span></a>
+              <a class="button secondary" href="https://github.com/zensoku142/TokenMeter"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" stroke="none" d="M12 .8a11.5 11.5 0 0 0-3.64 22.4c.58.1.79-.25.79-.56v-2.22c-3.2.69-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.56-.3-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.18-3.1-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18A11 11 0 0 1 12 6.24c.98 0 1.96.13 2.88.38 2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05a4.46 4.46 0 0 1 1.18 3.1c0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.23c0 .31.21.67.79.56A11.5 11.5 0 0 0 12 .8Z"/></svg><span data-i18n="action_github">查看源码</span></a>
             </div>
-            <ul class="hero-facts hero-enter" style="--enter-order:4" aria-label="产品信息" data-i18n-aria="product_info_aria">
-              <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><span data-i18n="fact_windows">Windows 10 / 11</span></li>
-              <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><span data-i18n="open_label">自有代码 MIT</span></li>
-              <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><span data-i18n="benefit_5_title">数据留在本机</span></li>
+            <ul class="facts">
+              <li><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M8 6 2 12l6 6m8-12 6 6-6 6M14 4l-4 16"/></svg><span data-i18n="free">免费开源</span></li>
+              <li><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM8 12l3 3 5-6"/></svg><span data-i18n="local">本地存储</span></li>
+              <li><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0M3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z"/></svg><span data-i18n="languages">五种语言</span></li>
             </ul>
-            <div class="provider-row hero-enter" style="--enter-order:5"><span class="provider-label" data-i18n="providers_intro">6 个平台入口 · 按各平台能力展示</span><ul class="hero-providers" aria-label="支持的平台" data-i18n-aria="providers_aria"><li><span class="provider-mark" aria-hidden="true">C</span>Codex</li><li><span class="provider-mark" aria-hidden="true">C</span>Cursor</li><li><span class="provider-mark" aria-hidden="true">D</span>DeepSeek</li><li><span class="provider-mark" aria-hidden="true">M</span>MiMo</li><li><span class="provider-mark" aria-hidden="true">N</span>NayutoAI</li></ul></div>
           </div>
-          <div class="hero-visual hero-enter" style="--enter-order:5" aria-label="TokenMeter 产品界面组合展示">
-            <div class="visual-glow" aria-hidden="true"></div>
-            <figure class="hero-panel"><img src="./assets/panel-light.png" alt="TokenMeter 的 Codex 额度、近七天 Token 和年度活动面板" data-i18n-alt="quota_image_alt" data-i18n-src="panel_light_src" width="1640" height="992" fetchpriority="high"></figure>
-            <img class="hero-ball" src="./assets/ball-light.png" alt="显示剩余 65% 额度的 TokenMeter 悬浮球" data-i18n-alt="ball_quota_alt" width="248" height="248">
-            <div class="hero-provider-stack" aria-hidden="true"><span>Codex</span><span>Cursor</span><span>DeepSeek</span><span>MiMo</span><span>NayutoAI</span></div>
-          </div>
-        </div>
-      </section>
-
-      <section class="section product-section" id="product" aria-labelledby="product-title" data-reveal data-section="product">
-        <div class="container">
-          <div class="section-heading product-heading"><div><h2 id="product-title" data-i18n="screenshots_title">从额度到费用，都在同一个面板。</h2></div><p data-i18n="screenshots_intro">订阅平台显示已用、剩余与重置时间；API 平台显示 Token 构成、费用、余额与趋势。</p></div>
-          <div class="product-showcase" data-product-showcase>
-            <div class="product-tabs" role="tablist" aria-label="产品演示切换" data-i18n-aria="demo_tabs_aria">
-              <button type="button" role="tab" id="tab-quota" aria-selected="true" aria-controls="panel-quota" tabindex="0" data-demo-tab="quota" data-i18n="benefit_1_title">订阅额度</button>
-              <button type="button" role="tab" id="tab-analytics" aria-selected="false" aria-controls="panel-analytics" tabindex="-1" data-demo-tab="analytics" data-i18n="demo_tab_analytics">Token 与费用</button>
-              <button type="button" role="tab" id="tab-floating" aria-selected="false" aria-controls="panel-floating" tabindex="-1" data-demo-tab="floating" data-i18n="demo_tab_floating">悬浮球</button>
-              <button type="button" role="tab" id="tab-theme" aria-selected="false" aria-controls="panel-theme" tabindex="-1" data-demo-tab="theme" data-i18n="theme_label">主题外观</button>
+          <div class="showcase">
+            <div class="panels">
+              <figure role="tabpanel" id="panel-quota" aria-labelledby="tab-quota">
+                <a class="shot" href="./assets/panel-light.webp" target="_blank" rel="noopener">
+                  <img width="920" height="1154" src="./assets/panel-light.webp" alt="Codex 每周剩余额度、近 7 天 Token 趋势和活动日历" data-i18n-alt="quota_alt" data-i18n-src="panel_light_src" fetchpriority="high">
+                  <svg class="expand" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 3H3v5m18 0V3h-5M3 16v5h5m8 0h5v-5"/></svg>
+                </a>
+              </figure>
+              <figure role="tabpanel" id="panel-cost" aria-labelledby="tab-cost" hidden>
+                <a class="shot" href="./assets/panel-deepseek.webp" target="_blank" rel="noopener">
+                  <img width="920" height="1154" src="./assets/panel-deepseek.webp" alt="DeepSeek 账户余额、每日费用与分时 Token 明细" data-i18n-alt="cost_alt" data-i18n-src="panel_deepseek_src" loading="lazy">
+                  <svg class="expand" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 3H3v5m18 0V3h-5M3 16v5h5m8 0h5v-5"/></svg>
+                </a>
+              </figure>
+              <figure role="tabpanel" id="panel-analytics" aria-labelledby="tab-analytics" hidden>
+                <a class="shot" href="./assets/panel-analytics.webp" target="_blank" rel="noopener">
+                  <img width="920" height="1154" src="./assets/panel-analytics.webp" alt="本机统计中按日期和模型对比 Token 用量" data-i18n-alt="analytics_alt" data-i18n-src="panel_analytics_src" loading="lazy">
+                  <svg class="expand" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 3H3v5m18 0V3h-5M3 16v5h5m8 0h5v-5"/></svg>
+                </a>
+              </figure>
+              <figure role="tabpanel" id="panel-speed" aria-labelledby="tab-speed" hidden>
+                <a class="shot" href="./assets/panel-token-speed.webp" target="_blank" rel="noopener">
+                  <img width="920" height="1154" src="./assets/panel-token-speed.webp" alt="Codex 模型输出速度和区间均速" data-i18n-alt="speed_alt" data-i18n-src="panel_token_speed_src" loading="lazy">
+                  <svg class="expand" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 3H3v5m18 0V3h-5M3 16v5h5m8 0h5v-5"/></svg>
+                </a>
+              </figure>
+              <img class="orb" src="./assets/ball-light.png" alt="" width="248" height="248">
             </div>
-            <div class="product-panels">
-              <article class="product-panel is-active" role="tabpanel" id="panel-quota" aria-labelledby="tab-quota" data-demo-panel="quota">
-                <div class="product-panel-copy"><p class="section-label">Codex / Claude / Cursor</p><h3 data-i18n="benefit_1_title">订阅额度一眼可见</h3><p data-i18n="benefit_1_desc">查看 Codex、Claude、Cursor 的额度及重置时间。</p><ul class="feature-points"><li><span></span><span data-i18n="benefit_1_desc">查看 Codex、Claude、Cursor 的额度及重置时间。</span></li><li><span></span><span data-i18n="benefit_4_desc">额度消耗预测、低额度与恢复提醒，支持通知静默时段。</span></li><li><span></span><span data-i18n="analytics_point_3">离线时恢复最后成功数据</span></li></ul><div class="inline-metrics" aria-label="演示数据" data-i18n-aria="demo_metrics_aria"><span><small data-i18n="demo_quota_label">剩余额度</small><strong><span data-counter="65">0</span>%</strong></span><span><small data-i18n="fact_version">主程序版本</small><strong>v1.17.2</strong></span></div></div>
-                <figure class="product-panel-visual surface-light"><a href="./assets/panel-light.png" aria-label="查看 Codex 额度面板原图" data-i18n-aria="quota_image_link_aria"><img src="./assets/panel-light.png" alt="TokenMeter 浅色主题下的 Codex 额度、近七天 Token 和年度活动面板" data-i18n-alt="quota_image_alt" data-i18n-src="panel_light_src" width="1640" height="992" loading="lazy" decoding="async"></a><div class="visual-caption"><span>Codex</span><span data-i18n="screenshot_caption">真实界面 · 演示数据</span></div></figure>
-              </article>
-              <article class="product-panel" role="tabpanel" id="panel-analytics" aria-labelledby="tab-analytics" data-demo-panel="analytics" hidden>
-                <div class="product-panel-copy"><p class="section-label">API · Codex / Claude</p><h3 data-i18n="analytics_title">看见每个时段的消耗。</h3><p data-i18n="analytics_desc">查看 API 费用与余额，分析 Codex / Claude 本机日志，按日期、项目和模型筛选并导出 Excel。本机统计不代表订阅额度或实际账单。</p><ul class="feature-points"><li><span></span><span data-i18n="analytics_point_1">交互图表、每日模型对比与项目筛选</span></li><li><span></span><span data-i18n="analytics_point_2">后台导出 Excel 汇总、明细与口径说明</span></li><li><span></span><span data-i18n="analytics_point_3">断网时恢复最后成功数据</span></li></ul><div class="inline-metrics" aria-label="演示数据" data-i18n-aria="demo_metrics_aria"><span><small data-i18n="demo_cost_label">今日费用</small><strong>¥<span data-counter="18.42" data-decimals="2">0</span></strong></span><span><small data-i18n="demo_balance_label">账户余额</small><strong>¥<span data-counter="286.70" data-decimals="2">0</span></strong></span></div></div>
-                <figure class="product-panel-visual surface-dark"><a href="./assets/panel-token-speed.png" aria-label="查看 Token 速度 K 线图原图" data-i18n-aria="speed_image_alt"><img src="./assets/panel-token-speed.png" alt="Token 速度 K 线图，简体中文界面，演示数据" data-i18n-alt="speed_image_alt" width="1640" height="1100" loading="lazy" decoding="async"></a><div class="visual-caption"><span>Token Speed · K-line</span><span data-i18n="screenshot_caption">真实界面 · 演示数据</span></div></figure>
-              </article>
-              <article class="product-panel" role="tabpanel" id="panel-floating" aria-labelledby="tab-floating" data-demo-panel="floating" hidden>
-                <div class="product-panel-copy"><p class="section-label" data-i18n="floating_label">Always on your desktop</p><h3 data-i18n="floating_title">信息常驻，工作不被打断。</h3><p data-i18n="floating_desc">轻底细环可常驻显示多平台与多账号，支持拖动排序和自定义环色；也可使用原有悬浮球。Codex 公开重置动态来自社区，不代表个人额度到账。</p><ul class="feature-points"><li><span></span><span data-i18n="floating_point_1">额度水位或余额显示</span></li><li><span></span><span data-i18n="floating_point_2">拖动、缩放、贴边隐藏与托盘常驻</span></li><li><span></span><span data-i18n="benefit_3_desc">无需打开完整面板</span></li></ul></div>
-                <figure class="product-panel-visual floating-visual"><div class="desktop-backdrop" aria-hidden="true"><span></span><span></span><span></span><div class="desktop-window"><i></i><i></i><i></i><i></i></div></div><img class="floating-ball ball-one" src="./assets/ball-light.png" alt="显示剩余 65% 额度的浅色 TokenMeter 悬浮球" data-i18n-alt="ball_quota_alt" width="248" height="248" loading="lazy" decoding="async"><img class="floating-ring" src="./assets/light-ring.png" alt="显示三个平台演示额度的轻底细环" data-i18n-alt="light_ring_alt" width="116" height="492" loading="lazy" decoding="async"><div class="floating-status"><span></span><strong>TokenMeter</strong><small data-i18n="floating_point_2">已在系统托盘运行</small></div></figure>
-              </article>
-              <article class="product-panel" role="tabpanel" id="panel-theme" aria-labelledby="tab-theme" data-demo-panel="theme" hidden>
-                <div class="product-panel-copy"><p class="section-label" data-i18n="theme_demo_label">按你的方式</p><h3 data-i18n="benefit_6_title">浅色、深色，都保持清晰。</h3><p data-i18n="benefit_6_desc">支持浅色与深色主题、品牌蓝主题色、透明度和五种界面语言。</p><ul class="feature-points"><li><span></span><span data-i18n="theme_light">浅色主题</span> / <span data-i18n="theme_dark">深色主题</span></li><li><span></span><span data-i18n="lightweight_languages">5 种界面语言</span></li><li><span></span><span data-i18n="floating_point_3">主题色、透明度与外观设置</span></li></ul></div>
-                <figure class="product-panel-visual theme-visual"><img class="theme-panel-light" src="./assets/panel-light.png" alt="TokenMeter 浅色主题面板" data-i18n-alt="quota_image_alt" data-i18n-src="panel_light_src" width="1640" height="992" loading="lazy" decoding="async"><img class="theme-panel-dark" src="./assets/panel-dark.png" alt="TokenMeter 深色主题面板" data-i18n-alt="theme_dark_image_alt" data-i18n-src="panel_dark_src" width="1640" height="992" loading="lazy" decoding="async"><div class="theme-toggle-demo" aria-hidden="true"><span></span><b></b></div></figure>
-              </article>
+            <div class="tabs" role="tablist" aria-label="产品演示切换" data-i18n-aria="demo_tabs_aria">
+              <button role="tab" id="tab-quota" aria-controls="panel-quota" aria-selected="true" tabindex="0"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0M12 7v5l3 2"/></svg><span data-i18n="tab_quota">订阅额度</span></button>
+              <button role="tab" id="tab-cost" aria-controls="panel-cost" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 19h18M5 15l5-6 4 3 6-8m-5 0h5v5"/></svg><span data-i18n="tab_cost">API 费用</span></button>
+              <button role="tab" id="tab-analytics" aria-controls="panel-analytics" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M5 20v-8m7 8V4m7 16V9"/></svg><span data-i18n="tab_analytics">本机统计</span></button>
+              <button role="tab" id="tab-speed" aria-controls="panel-speed" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 17a10 10 0 1 1 18 0M12 13l5-5M5 19h14"/></svg><span data-i18n="tab_speed">输出速度</span></button>
             </div>
+            <p class="caption" data-i18n="preview">源码预览 · 演示数据</p>
           </div>
         </div>
       </section>
 
-      <section class="section advantages-section" id="advantages" aria-labelledby="advantages-title" data-reveal data-section="advantages">
+      <section class="container platforms split" id="advantages">
+        <div>
+          <p class="eyebrow" data-i18n="nav_platforms">支持平台</p>
+          <h2 data-i18n="platform_title">各平台能看什么？</h2>
+          <p data-i18n="platform_intro">按平台分别显示订阅额度、账户余额和积分。可选多账户模式，为不同账号单独刷新。</p>
+          <h3 data-i18n="logs_title">本机日志与 Excel 导出</h3>
+          <p data-i18n="logs_desc">按日期、项目和模型筛选 Codex、Claude Code、ZCode 的本机记录。日志无法确认账号归属，实际费用以平台账单为准。</p>
+          <p data-i18n="speed_desc">Codex 和 NayutoAI 可估算模型输出速度，包含首字等待时间。</p>
+          <a class="text-link" href="https://github.com/zensoku142/TokenMeter#readme"><span data-i18n="docs">使用说明</span><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+        </div>
+        <div class="provider-list">
+          <article>
+            <svg class="feature-icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0M12 7v5l3 2"/></svg>
+            <div><h3>Codex · Claude Code · Cursor</h3>
+              <p data-i18n="subscription_desc">查看剩余额度和重置时间，可设置低额度提醒与恢复通知。</p>
+            </div>
+          </article>
+          <article>
+            <svg class="feature-icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M3 19h18M5 15l5-6 4 3 6-8m-5 0h5v5"/></svg>
+            <div><h3>DeepSeek · MiMo · NayutoAI</h3>
+              <p data-i18n="billing_desc">查看余额、用量与费用趋势。DeepSeek 仅查余额时可使用官方 API Key。</p>
+            </div>
+          </article>
+          <article>
+            <svg class="feature-icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M19 9V6H5a2 2 0 1 1 0-4h12v4M3 4v14a2 2 0 0 0 2 2h15V9H5m15 4h-5v3h5"/></svg>
+            <div><h3>OpenAI API</h3>
+              <p data-i18n="openai_desc">显示所选组织的美元可用余额，与 Codex 订阅额度分开计算。</p>
+            </div>
+          </article>
+          <article>
+            <svg class="feature-icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M3 17V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3M3 9h18M7 15h4"/></svg>
+            <div><h3>WorkBuddy</h3>
+              <p data-i18n="workbuddy_desc">查看剩余积分、每日消耗与模型排行，切换今日或本月。</p>
+            </div>
+          </article>
+          <article>
+            <svg class="feature-icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M12 2c.8 6.9 3.1 9.2 10 10-6.9.8-9.2 3.1-10 10-.8-6.9-3.1-9.2-10-10 6.9-.8 9.2-3.1 10-10Z"/></svg>
+            <div><h3>Gemini · Antigravity <span class="source" data-i18n="source_tag">源码版</span></h3>
+              <p data-i18n="source_desc">在 Gemini 入口查看 Gemini CLI 与 Antigravity 各自的额度，按模型查看本机用量和估算费用。</p>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section class="desktop" id="personalization">
+        <div class="container split">
+          <div class="stage" aria-hidden="true">
+            <img class="ball" src="./assets/ball-light.png" width="248" height="248" alt="显示剩余 65% 额度的浅色 TokenMeter 悬浮球" data-i18n-alt="ball_quota_alt" loading="lazy">
+            <img class="ring" src="./assets/light-ring.png" width="116" height="492" alt="显示三个平台演示额度的轻底细环" data-i18n-alt="light_ring_alt" loading="lazy">
+            <img class="loris" src="./assets/pet-floating-transparent.png" width="244" height="286" alt="显示额度气泡的 TokenMeter VPet 桌宠" data-i18n-alt="pet_floating_alt" loading="lazy">
+            <img class="whale" src="./assets/pet-whale-transparent.png" width="250" height="250" alt="TokenMeter 鲸鱼娘桌宠角色" data-i18n-alt="pet_whale_alt" loading="lazy">
+            <img class="dragon" src="./assets/pet-bailong.png" width="220" height="220" alt="小龙娘桌宠角色" data-i18n-alt="pet_bailong_alt" loading="lazy">
+          </div>
+          <div>
+            <p class="eyebrow" data-i18n="nav_desktop">桌面显示</p>
+            <h2 data-i18n="desktop_title">收起面板，额度依然可见</h2>
+            <p data-i18n="desktop_desc">用悬浮球查看当前读数，或把收藏的平台排成一列细环。长按图标拖动排序，按住 Ctrl 滚动滚轮调整宽度。源码版还支持横向胶囊。</p>
+            <h3><span data-i18n="pet_title">可选桌宠扩展</span> <small>v0.3.2</small></h3>
+            <p data-i18n="pet_desc">在设置中单独下载萝莉斯、鲸鱼娘或小龙娘。双击额度气泡即可打开面板。桌宠只接收展示数据。</p>
+            <a class="text-link" href="https://github.com/zensoku142/TokenMeter/blob/master/pet_host/THIRD_PARTY_NOTICES.md"><span data-i18n="license_note">角色来源与授权（鲸鱼娘仅限非商业用途）</span><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+          </div>
+        </div>
+      </section>
+
+      <section class="container privacy" id="privacy">
+        <p class="eyebrow" data-i18n="nav_privacy">数据与隐私</p>
+        <h2 data-i18n="privacy_title">数据保存在哪里？</h2>
+        <div class="privacy-grid">
+          <article>
+            <svg class="feature-icon" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M4 6c0-5 16-5 16 0S4 11 4 6Zm0 0v12c0 5 16 5 16 0V6M4 12c0 5 16 5 16 0"/></svg>
+            <h3 data-i18n="history_label">本机历史</h3>
+            <p data-i18n="history_desc">用量历史保存在本机 SQLite 数据库，可在设置中迁移数据目录。</p>
+          </article>
+          <article>
+            <svg class="feature-icon" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M6 10V7a6 6 0 0 1 12 0v3M4 10h16v11H4zm8 4v3"/></svg>
+            <h3 data-i18n="credential_label">账户凭据</h3>
+            <p data-i18n="credential_desc">应用管理的 API Key、Token 和 Cookie 存入 Windows 凭据管理器。</p>
+          </article>
+          <article>
+            <svg class="feature-icon" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0M3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z"/></svg>
+            <h3 data-i18n="connect_label">网络连接</h3>
+            <p data-i18n="connect_desc">查询用量会访问对应平台或配置的服务地址，检查更新会访问 GitHub Releases。</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="download" id="download">
         <div class="container">
-          <div class="section-heading centered-heading"><p class="section-label" data-i18n="features_label">为什么使用 TokenMeter</p><h2 id="advantages-title" data-i18n="features_title">少开几个后台，多留一点专注。</h2><p data-i18n="features_intro">不用在多个 AI 平台之间反复切换。需要的数据以一致的方式留在桌面上。</p></div>
-          <div class="advantage-grid">
-            <article class="advantage-card advantage-primary" data-reveal><div class="advantage-copy"><span class="number-label">01</span><h3 data-i18n="advantage_multi_title">多平台统一监控</h3><p data-i18n="advantage_multi_desc">6 个平台入口，多平台总览与独立账户档案；已配置平台可组成置顶双平台看板。</p><ul class="compact-tags"><li>Codex</li><li>Claude Code</li><li>Cursor</li><li>DeepSeek</li><li>MiMo</li><li>NayutoAI</li></ul></div><figure class="advantage-image"><img src="./assets/panel-deepseek.png" alt="TokenMeter 多平台用量面板" data-i18n-alt="analytics_image_alt" data-i18n-src="panel_deepseek_src" width="1640" height="1100" loading="lazy" decoding="async"></figure></article>
-            <article class="advantage-card security-card" id="privacy" data-reveal><div class="security-visual" aria-hidden="true"><svg viewBox="0 0 72 72"><path d="M36 7 60 17v18c0 15-10 25-24 31C22 60 12 50 12 35V17L36 7Z"/><path d="m25 36 7 7 15-16"/></svg><div><span data-i18n="privacy_2_title">Windows 凭据管理器</span><strong>API Key · Token · Cookie</strong></div></div><div class="advantage-copy"><span class="number-label">02</span><h3 data-i18n="advantage_security_title">凭据本地安全保存</h3><p data-i18n="advantage_security_desc">由 TokenMeter 管理的凭据存入 Windows 凭据管理器，不直接写入普通配置文件或应用日志。</p><span class="status-pill"><i></i><span data-i18n="privacy_1_title">历史数据本地保存</span></span></div></article>
-            <article class="advantage-card tray-card" data-reveal><div class="tray-visual"><img src="./assets/ball-light.png" alt="TokenMeter 悬浮球" width="248" height="248" loading="lazy" decoding="async"><div aria-hidden="true"><span></span><span></span><span class="tray-active"></span><span></span></div></div><div class="advantage-copy"><span class="number-label">03</span><h3 data-i18n="advantage_tray_title">悬浮球与系统托盘</h3><p data-i18n="advantage_tray_desc">悬浮球、系统托盘与双平台看板；自动刷新支持失败退避，低额度与恢复提醒可按需开启。</p></div></article>
+          <p class="eyebrow" data-i18n="nav_start">快速上手</p>
+          <h2 data-i18n="start_title">安装后，连接第一个平台</h2>
+          <p data-i18n="start_desc">在 GitHub Releases 下载 x64 安装包。启动后点击悬浮球，打开设置，选择「添加连接」。默认每 60 秒刷新一次。</p>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/zensoku142/TokenMeter/releases/latest"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" stroke="none" d="M2 4.8 10.4 3.6V11H2zm9.6-1.4L22 2v9H11.6zM2 12.2h8.4v7.4L2 18.4zm9.6 0H22v9l-10.4-1.4z"/></svg><span data-i18n="action_download">下载 Windows 版</span></a>
+            <a class="button secondary" href="https://github.com/zensoku142/TokenMeter/releases/download/v1.17.3/SHA256SUMS.txt">SHA256SUMS.txt <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
           </div>
+          <p class="release-note" data-i18n="release_note">下载版本为 v1.17.3。新版竖向面板、胶囊和 Gemini 接入请使用源码版。</p>
         </div>
-      </section>
-
-      <section class="section personalization-section" id="personalization" aria-labelledby="personalization-title" data-reveal data-section="personalization">
-        <div class="container personalization-shell"><div class="pet-stage" aria-label="TokenMeter VPet 与鲸鱼娘桌宠展示" data-i18n-aria="pet_stage_aria"><div class="pet-screen" aria-hidden="true"><span></span><span></span><span></span></div><img class="pet-main" src="./assets/pet-floating-transparent.png" alt="显示额度气泡的 TokenMeter VPet 桌宠" data-i18n-alt="pet_floating_alt" width="244" height="286" loading="lazy" decoding="async"><img class="pet-whale" src="./assets/pet-whale-transparent.png" alt="TokenMeter 鲸鱼娘桌宠角色" data-i18n-alt="pet_whale_alt" width="250" height="250" loading="lazy" decoding="async"><img class="pet-bailong" src="./assets/pet-bailong.png" alt="小龙娘桌宠角色" data-i18n-alt="pet_bailong_alt" width="220" height="220" loading="lazy" decoding="async"><div class="pet-theme-card"><span data-i18n="theme_label">主题</span><div><i></i><i></i><i></i></div></div></div><div class="personalization-copy"><p class="section-label" data-i18n="pet_label">可选扩展与个性化</p><h2 id="personalization-title" data-i18n="pet_title">想要一点个性？换成桌宠。</h2><p data-i18n="pet_desc">桌宠扩展可选择 VPet、鲸鱼娘或小龙娘，支持额度气泡、轻触、拖动和自主活动。小龙娘包含 35 段动画，不含 AI 对话或历史会话；角色需单独下载安装。</p><ul class="personalization-tags"><li data-i18n="theme_light">浅色主题</li><li data-i18n="theme_dark">深色主题</li><li data-i18n="theme_label">品牌蓝主题色</li><li data-i18n="lightweight_languages">5 种界面语言</li><li data-i18n="floating_point_3">透明度与外观</li></ul><p class="license-note"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.01"/></svg><span data-i18n="pet_note_before">桌宠只接收展示字段，不接收账户凭据。角色素材来源：</span> <a href="https://github.com/LorisYounger/VPet">LorisYounger/VPet</a> · <a href="https://github.com/PC2005-cloud/dsh-pet">PC2005-cloud/dsh-pet</a> · <a href="https://github.com/jingh12312-rgb/bailong-desktop-pet">jingh12312-rgb/bailong-desktop-pet</a><span data-i18n="pet_note_after">；鲸鱼娘素材仅限非商业用途。</span></p></div></div>
-      </section>
-
-      <section class="section download-section" id="download" aria-labelledby="download-title" data-reveal data-section="download">
-        <div class="container download-shell"><div class="download-copy"><img src="./assets/app-icon.png" alt="" width="68" height="68"><p class="section-label" data-i18n="install_label">开始使用</p><h2 id="download-title" data-i18n="download_title_compact">把 AI 用量放到桌面。</h2><p data-i18n="download_desc">下载 Windows x64 安装包，选择平台，然后点击悬浮球查看额度、Token、费用与余额。</p><div class="hero-actions"><a class="button button-primary button-light" href="https://github.com/zensoku142/TokenMeter/releases/latest"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 20h14"/></svg><span data-i18n="action_download">下载 Windows 版</span></a><a class="button button-ghost" href="https://github.com/zensoku142/TokenMeter/releases"><span>GitHub Releases</span><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></a></div></div><div class="download-meta" aria-label="下载信息"><div><span data-i18n="fact_version">主程序版本</span><strong>v1.17.2</strong></div><div><span data-i18n="fact_windows">系统要求</span><strong>Windows 10 / 11 x64</strong></div><div><span data-i18n="lightweight_license">开源许可</span><strong>MIT License</strong></div><div><span data-i18n="fact_sha">安装包校验</span><strong>SHA256SUMS.txt</strong></div></div></div>
       </section>
     </main>
 
-    <footer class="site-footer">
-        <div class="container footer-main"><div class="footer-brand"><a class="brand" href="./"><img src="./assets/app-icon.png" alt="" width="38" height="38"><span>TokenMeter</span></a><p data-i18n="footer_desc">Windows AI Token 用量与订阅额度监控工具。</p></div><nav aria-label="页脚导航" data-i18n-aria="footer_nav_aria"><a href="https://github.com/zensoku142/TokenMeter">GitHub</a><a href="https://github.com/zensoku142/TokenMeter/releases">Releases</a><a href="https://github.com/zensoku142/TokenMeter#readme" data-i18n="nav_docs">文档</a><a href="https://github.com/zensoku142/TokenMeter/issues">Issues</a><a href="https://github.com/zensoku142/TokenMeter/blob/master/LICENSE">License</a></nav><div class="footer-preferences"><label class="footer-select"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9c0-.7-.08-1.38-.23-2.03A7 7 0 0 1 12 3Z"/></svg><span class="visually-hidden" data-i18n="theme_label">主题</span><select data-theme-select aria-label="选择主题" data-i18n-aria="theme_aria"><option value="auto" data-i18n="theme_auto">跟随系统</option><option value="light" data-i18n="theme_light">浅色</option><option value="dark" data-i18n="theme_dark">深色</option></select></label><label class="footer-select"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.4 3 14.6 0 18M12 3c-3 3.4-3 14.6 0 18"/></svg><span class="visually-hidden" data-i18n="language_label">语言</span><select data-language-select aria-label="选择语言" data-i18n-aria="language_aria"><option value="auto" data-i18n="language_auto">跟随系统</option><option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label></div></div>
-      <div class="container footer-bottom"><span data-i18n="footer_copyright">© TokenMeter contributors</span><span data-i18n="footer_demo">产品截图使用演示数据</span></div>
+    <footer class="container">
+      <a class="brand" href="./" aria-label="TokenMeter 首页" data-i18n-aria="home_aria"><img src="./assets/app-icon.png" alt="" width="42" height="42">TokenMeter</a>
+      <span data-i18n="footer_copyright">© TokenMeter contributors</span>
+      <nav aria-label="页脚导航" data-i18n-aria="footer_nav_aria">
+        <a href="https://github.com/zensoku142/TokenMeter">GitHub</a>
+        <a href="https://github.com/zensoku142/TokenMeter/releases" data-i18n="release_notes">发布说明</a>
+        <a href="https://github.com/zensoku142/TokenMeter/discussions" data-i18n="feedback">反馈与讨论</a>
+        <a href="https://github.com/zensoku142/TokenMeter/blob/master/LICENSE">MIT License</a>
+      </nav>
     </footer>
   </body>
 </html>
