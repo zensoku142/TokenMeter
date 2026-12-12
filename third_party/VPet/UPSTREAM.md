@@ -12,12 +12,11 @@
 在仓库根目录执行：
 
 ```powershell
+python -m pip install -r requirements-build.txt
 python scripts/build_vpet.py
-python -m pytest tests/test_packaging.py -q
-python examples/vpet_preview.py --verify
 ```
 
-需要 Python、Git 和 .NET SDK 8 或更新版本；首次构建会下载 NuGet 依赖、运行时及固定版本动画。`bin/`、`obj/` 和 `build/` 下的缓存不纳入版本管理。只编译核心时可运行 `dotnet build third_party/VPet/VPet-Simulator.Core/VPet-Simulator.Core.csproj -c Release`，无需先下载动画。
+需要 Python 3.12+、Git、FFmpeg 和 .NET SDK 8+。首次构建会下载 NuGet 依赖、运行时及固定版本动画。`bin/`、`obj/` 和 `build/` 下的缓存不纳入版本管理。只编译核心时可运行 `dotnet build third_party/VPet/VPet-Simulator.Core/VPet-Simulator.Core.csproj -c Release`，无需先下载动画。
 
 ## 更新上游
 

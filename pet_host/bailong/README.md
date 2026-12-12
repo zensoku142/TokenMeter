@@ -19,13 +19,13 @@
 拖动、菜单、提醒、隐藏、休眠和切换角色会取消当前自主动作与移动；贴边时继续暂停自主活动。
 关闭自主活动后仍可通过右键手动播放动作。
 
-构建和预览：
+在仓库根目录构建本地预览版，需要 .NET 8 桌面运行时。
 
 ```powershell
+python -m pip install -r requirements-build.txt
 python scripts/build_vpet.py --output build/vpet-bailong --framework-dependent
-python examples/bailong_preview.py
+python main.py
 ```
 
-独立预览使用构建目录和演示用量，不修改真实用户设置。首次构建需要 FFmpeg，
-通过 `TOKENMETER_BUILD_FFMPEG` 指定其可执行文件；发布包无需安装 FFmpeg。
+源码启动会使用本机配置。构建时需要 FFmpeg，可通过 `TOKENMETER_BUILD_FFMPEG` 指定其可执行文件。发布包无需安装 FFmpeg。
 主程序和桌宠的公开版本号仅在准备发布时统一调整。

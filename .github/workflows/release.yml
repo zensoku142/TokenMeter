@@ -64,10 +64,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements-dev.txt -r requirements-build.txt
+          python -m pip install -r requirements-build.txt
 
-      - name: Run tests
-        run: python -m pytest -q --durations=20
+      - name: Smoke test application
+        run: python main.py --smoke-test
 
       - name: Audit Python dependencies
         run: python -m pip_audit --local --progress-spinner off

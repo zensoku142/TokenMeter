@@ -8,8 +8,6 @@ Codex 会话或独立托盘。素材、动作映射与验证方式见[小龙娘�
 
 鲸鱼娘与白龙娘（小龙娘）支持弹簧跟手拖动和快速松手抛掷，碰到屏幕外缘时按撞击方向挤压回弹。各实例独立运动，角色之间可以穿过，不检测互撞或传递推力。慢拖或停顿后松手仍使用原有普通放下和贴边规则。
 
-Windows 下可运行 `python -m pytest tests/test_whale_physics.py -q` 检查真实 WPF 进程的拖拽、抛掷、实例运动独立性与屏幕边缘反馈；需 .NET SDK。白龙娘用例还需先构建其 APNG 素材，默认使用 `build/vpet-bailong/resources`，也可通过 `TOKENMETER_TEST_PET_RESOURCES` 指定资源目录。
-
 主程序“设置 → 桌宠”可分别安装或卸载角色，并为已安装角色设置默认形象；它与桌宠右键菜单共用 `layout.json` 中的角色偏好。鲸鱼娘素材来源：[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)，仅限非商业用途。
 
 桌宠右键菜单中的“再开一只桌宠”可按已安装角色即时增加实例，“关闭这只桌宠”只关闭当前实例；全部关闭后恢复悬浮球。额外实例固定角色并将布局与缓存保存在各自的 `vpet/instances/角色-序号/`，以免多个窗口争写位置。旧版设置中的多开数量不会自动启动实例；更新时暂时关闭并恢复当前实例，退出时关闭全部实例。
@@ -66,7 +64,7 @@ Windows 下可运行 `python -m pytest tests/test_whale_physics.py -q` 检查真
 
 ## 独立版本清单
 
-`pet_host/extension.json` 是桌宠版本的唯一来源，当前正式版为 `0.3.1`，最低兼容主程序 `1.17.0`，以支持小龙娘角色管理；旧主程序继续使用兼容的桌宠 `0.2.2`。协议版本为 `1`。桌宠更新通道可在设置页独立选择，默认检查稳定扩展：
+桌宠版本、最低兼容主程序版本和通信协议以 [extension.json](extension.json) 为准。桌宠更新通道可在设置页独立选择，默认检查稳定扩展。
 
 - `version`：桌宠自己的语义化版本，不与 `APP_VERSION` 同步递增。
 - `protocol`：桌宠与主程序的通信协议版本。改变协议时应同步评估主程序桥接兼容性。
@@ -78,12 +76,10 @@ Windows 下可运行 `python -m pytest tests/test_whale_physics.py -q` 检查真
 
 ## 构建与验证
 
-需要项目 Python 开发依赖和 .NET SDK 8 或更新版本。构建默认包含 .NET 运行时，使用者不必安装 SDK 或运行时。
+需要 Git、Python 3.12+、.NET SDK 8+ 和 FFmpeg。构建默认包含 .NET 运行时，使用者不必另装 SDK 或运行时。
 
 ```powershell
-python scripts/build_vpet.py
-python examples/vpet_preview.py --verify
-python -m pytest tests/test_pet_extension.py tests/test_packaging.py tests/test_update.py -q
+python -m pip install -r requirements-build.txt
 python scripts/build_release.py --stage pet
 ```
 

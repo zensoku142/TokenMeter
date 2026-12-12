@@ -1,5 +1,6 @@
 -r requirements.txt
 
+pip-audit>=2.10.1,<3
 pyinstaller>=6.22.3,<7
 # 13.0.0 修复已知图像解析漏洞，避免发布流水线安装受影响版本。
 Pillow>=13.0.0,<14
