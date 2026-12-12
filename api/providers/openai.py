@@ -19,7 +19,7 @@ from config import runtime as config_manager
 _CREDIT_GRANTS_URL = "https://api.openai.com/v1/dashboard/billing/credit_grants"
 _ACQUIRE_URL = "https://platform.openai.com/home"
 _ERROR_MESSAGES = {
-    "NOT_CONFIGURED": "尚未连接 OpenAI API，请通过专用浏览器连接账户",
+    "NOT_CONFIGURED": "尚未连接 OpenAI API，请手动填写或使用浏览器授权。",
     "AUTH_EXPIRED": "OpenAI API 登录已失效，请重新连接账户",
     "FORBIDDEN": "当前 OpenAI API 组织不可访问或权限不足，请确认所选组织",
     "RATE_LIMITED": "OpenAI API 请求过于频繁，请稍后重试",
@@ -101,19 +101,20 @@ class OpenAIProvider(Provider):
     supports_browser_credential_acquisition = True
     credential_acquisition_label = "OpenAI API 登录凭据"
     credential_acquisition_automatic = False
+    # 保留旧字段标记以隔离通用自动保存表单。手动输入也需要整组验证后才能提交。
     credential_fields = {
         "AUTH": {
             "label": "登录认证",
             "secret": True,
             "browser_only": True,
             "browser_acquisition": True,
-            "hint": "仅通过专用浏览器连接，不支持手动填写",
+            "hint": "Authorization",
         },
         "ORGANIZATION": {
             "label": "所属组织",
             "secret": True,
             "browser_only": True,
-            "hint": "在专用浏览器中选择组织后自动采集",
+            "hint": "OpenAI-Organization",
         },
     }
 
@@ -188,6 +189,17 @@ class OpenAIProvider(Provider):
         finally:
             self._session.cookies.clear()
         return None, FetchError(code, self.balance_label, _ERROR_MESSAGES[code])
+
+    @staticmethod
+    def manual_credential_values(authorization: str, organization: str) -> dict[str, str]:
+        # 允许直接填值或带字段名的单行输入，拒绝整段请求头，避免把其他数据发往余额接口。
+        auth = re.sub(r"^Authorization: *", "", _header_value(authorization), flags=re.I)
+        org = re.sub(r"^OpenAI-Organization: *", "", _header_value(organization), flags=re.I)
+        token = re.sub(r"^Bearer +", "", auth, flags=re.I)
+        if (not token or token.lower() == "bearer" or re.search(r"[ :]", token)
+                or not re.fullmatch(r"[A-Za-z0-9_-]+", org)):
+            return {}
+        return _credential_pair(f"Bearer {token}", org)
 
     @staticmethod
     def acquired_credential_values(value: str) -> dict[str, str]:

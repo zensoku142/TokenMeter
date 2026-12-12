@@ -153,6 +153,30 @@ MESSAGES = {
         "MiMo 로그인 상태를 확인할 수 없습니다. 나중에 자동으로 다시 시도합니다",
     ),
     "浏览器授权…": ("Authorize in browser…", "瀏覽器授權…", "ブラウザで認証…", "브라우저에서 인증…"),
+    "手动填写": ("Enter manually", "手動填寫", "手動入力", "직접 입력"),
+    "验证并保存": ("Verify and save", "驗證並儲存", "確認して保存", "확인 후 저장"),
+    "填写有权查询余额的 Bearer 令牌": (
+        "Bearer token with balance access", "填寫有權查詢餘額的 Bearer 權杖",
+        "残高を照会できる Bearer トークン", "잔액 조회 권한이 있는 Bearer 토큰",
+    ),
+    "填写领取赠金的组织 ID": (
+        "ID of the organization that received the credits", "填寫領取贈金的組織 ID",
+        "クレジットを受け取った組織の ID", "크레딧을 받은 조직 ID",
+    ),
+    "请检查授权令牌和组织 ID，每项只填一行。": (
+        "Check the token and organization ID. Use one line per field.", "請檢查授權權杖與組織 ID，每項只填一行。",
+        "トークンと組織 ID を確認し、各欄に 1 行で入力してください。", "토큰과 조직 ID를 확인하고 한 줄씩 입력하세요.",
+    ),
+    "正在验证余额查询权限…": (
+        "Checking access to the balance…", "正在驗證餘額查詢權限…",
+        "残高の照会権限を確認しています…", "잔액 조회 권한을 확인하는 중…",
+    ),
+    "尚未连接 OpenAI API，请手动填写或使用浏览器授权。": (
+        "OpenAI API is not connected. Enter the details manually or authorize in a browser.",
+        "尚未連線至 OpenAI API，請手動填寫或使用瀏覽器授權。",
+        "OpenAI API に未接続です。手動入力またはブラウザで認証してください。",
+        "OpenAI API가 연결되지 않았습니다. 직접 입력하거나 브라우저에서 인증하세요.",
+    ),
     "查询余额": ("Check balance", "查詢餘額", "残高を確認", "잔액 조회"),
     "复查": ("Retry", "複查", "再確認", "재확인"),
     "API 连接设置": ("API connection settings", "API 連線設定", "API 接続設定", "API 연결 설정"),
@@ -167,11 +191,11 @@ MESSAGES = {
         "保存した接続を自動で使います。組織の変更時や認証切れの場合のみ再認証してください。",
         "저장된 연결을 재사용합니다. 조직을 변경하거나 인증이 만료될 때만 다시 인증하세요.",
     ),
-    "本机尚未授权。首次授权时选择领取赠金的组织，看到余额后点击“完成采集”。": (
-        "No saved access. Select the organization that received the credits. When the balance appears, finish collection.",
-        "本機尚未授權。首次授權時選擇領取贈金的組織，看到餘額後點選「完成擷取」。",
-        "未認証です。クレジットを受け取った組織を選び、残高が表示されたら取得を完了してください。",
-        "아직 인증하지 않았습니다. 크레딧을 받은 조직을 선택하고 잔액이 표시되면 수집을 완료하세요.",
+    "本机尚未授权，可手动填写或使用浏览器授权。": (
+        "No saved access. Enter details manually or authorize in a browser.",
+        "本機尚未授權，可手動填寫或使用瀏覽器授權。",
+        "未認証です。手動入力またはブラウザで認証できます。",
+        "저장된 인증이 없습니다. 직접 입력하거나 브라우저에서 인증하세요.",
     ),
     "API 余额按组织计算。仅登录 Codex 无法读取组织余额。": (
         "API balances belong to organizations. Signing in to Codex alone does not give access.",

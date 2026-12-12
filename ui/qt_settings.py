@@ -26,6 +26,7 @@ from PySide6.QtCore import (
     QTimer,
     QUrl,
     Signal,
+    Slot,
 )
 from PySide6.QtGui import (
     QColor,
@@ -75,6 +76,7 @@ from api.deepseek_pricing import normalize_offpeak_dates
 from api.providers import PROVIDERS, configured_provider_ids, list_providers
 from api.providers.base import FetchError
 from api.providers.mimo import MiMoProvider
+from api.providers.openai import OpenAIProvider
 from config import account_profiles as profile_store
 from config import runtime as config_manager
 from core import pet_extension
@@ -538,6 +540,8 @@ class SettingsWindow(QDialog):
         self._openai_acquire_token: object | None = None
         self._openai_acquire_original: tuple[str, str] | None = None
         self._openai_collect_requested = False
+        self._openai_manual_form: QWidget | None = None
+        self._openai_manual_worker: ConnectionWorker | None = None
         self._credential_acquire_label = "Cookie"
         self._credential_acquire_automatic = False
         self._external_navigation_pending = False
@@ -1320,8 +1324,8 @@ class SettingsWindow(QDialog):
 
     def _sync_navigation(self, *_args) -> None:
         current = self.tabs.currentWidget()
-        if current is not self.scroll_area and self._openai_acquire_token is not None:
-            # 返回首页不会隐藏整个 SettingsWindow；离开连接页仍需撤销浏览器任务的保存权限。
+        if current is not self.scroll_area and (self._openai_acquire_token is not None or self._openai_manual_form is not None):
+            # 返回首页不会隐藏整个设置窗口，离开时也要撤销验证任务并清空临时输入。
             self.cancel_openai_acquisition()
         title = next(name for name, page in self._settings_pages.items() if current is page)
         self._section_choices = ()
@@ -2352,7 +2356,7 @@ class SettingsWindow(QDialog):
             or getattr(provider_cls, "supports_browser_credential_acquisition", False)
         ):
             return
-        if self._cookie_acquire_worker is not None:
+        if self._cookie_acquire_worker is not None or self._openai_manual_form is not None:
             return
         self._cookie_acquire_provider_id = self._rendered_provider_id
         if self._rendered_provider_id == "openai":
@@ -2451,10 +2455,14 @@ class SettingsWindow(QDialog):
         busy = self._cookie_acquire_worker is not None and self._cookie_acquire_provider_id == "openai"
         active = busy and self._openai_acquire_token is not None
         connected = all(self._openai_credentials_snapshot())
+        manual = self._openai_manual_form is not None
+        self._openai_manual_button.setEnabled(not busy)
+        bind_text(self._openai_manual_button, "取消" if manual else "手动填写")
+        self._cookie_acquire_button.setVisible(not manual)
         self._cookie_acquire_button.setEnabled(not busy)
         bind_text(self._cookie_acquire_button, "正在连接…" if busy else "浏览器授权…")
-        self.test_button.setVisible(connected)
-        self.test_button.setEnabled(connected and not busy and not self._checking_api_balance
+        self.test_button.setVisible(connected and not manual)
+        self.test_button.setEnabled(connected and not manual and not busy and not self._checking_api_balance
                                     and self._worker is None and self.credentials_card.isEnabled())
         self._cookie_finish_button.setVisible(active and not self._openai_collect_requested)
         self._cookie_finish_button.setEnabled(active and not self._openai_collect_requested)
@@ -2486,12 +2494,93 @@ class SettingsWindow(QDialog):
 
     def cancel_openai_acquisition(self) -> None:
         # 先撤销任务身份，再唤醒 Provider 关闭浏览器；其返回值不再有保存权限。
+        if self._openai_manual_form is not None:
+            self._openai_manual_button.setChecked(False)
         self._openai_acquire_token = None
         self._openai_acquire_original = None
         self._openai_collect_requested = False
         if self._cookie_acquire_provider_id == "openai" and self._cookie_acquire_worker is not None:
             self._cookie_acquire_worker.cancel()
             self._update_openai_acquire_controls("连接已取消，原有连接未更改。")
+
+    def _toggle_openai_manual(self, opened: bool) -> None:
+        self._checking_api_balance = False
+        self._set_feedback(self.connection_feedback, "", "muted")
+        if opened:
+            # 使用独立的空表单，不回填本机凭据，也不挂到通用草稿和失焦自动保存上。
+            form = self._openai_manual_form = QWidget()
+            layout = QVBoxLayout(form)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(8)
+            auth_row, auth = self._build_credential_row(
+                "Authorization", "填写有权查询余额的 Bearer 令牌", True, False,
+            )
+            org_row, org = self._build_credential_row(
+                "OpenAI-Organization", "填写领取赠金的组织 ID", True, False,
+            )
+            assert isinstance(auth, QLineEdit) and isinstance(org, QLineEdit)
+            self._manual_auth, self._manual_org = auth, org
+            layout.addWidget(auth_row)
+            layout.addWidget(org_row)
+            save = bind_text(QPushButton(), "验证并保存")
+            save.setObjectName("settingsAction")
+            save.setAutoDefault(False)
+            save.clicked.connect(self._verify_openai_manual)
+            layout.addWidget(save, 0, Qt.AlignmentFlag.AlignRight)
+            self.credentials_layout.addWidget(form)
+            self._manual_auth.setFocus()
+        elif self._openai_manual_form is not None:
+            if self._openai_manual_worker is not None:
+                self._openai_manual_worker.requestInterruption()
+                self._openai_manual_worker = None
+            self._openai_acquire_original = None
+            self._manual_auth.setText("")
+            self._manual_org.setText("")
+            self._openai_manual_form.hide()
+            self._openai_manual_form.deleteLater()
+            self._openai_manual_form = None
+        self._update_openai_acquire_controls()
+        self._sync_window_size()
+
+    def _verify_openai_manual(self) -> None:
+        if (self._openai_manual_form is None or self._openai_manual_worker is not None
+                or "openai" in config_manager.get("DISABLED_PROVIDER_IDS", [])):
+            return
+        values = OpenAIProvider.manual_credential_values(self._manual_auth.text(), self._manual_org.text())
+        if not values:
+            self._set_feedback(self.connection_feedback, "请检查授权令牌和组织 ID，每项只填一行。", "warning")
+            return
+        self._openai_acquire_original = self._openai_credentials_snapshot()
+        self._openai_manual_form.setEnabled(False)
+        self._set_feedback(self.connection_feedback, "正在验证余额查询权限…", "muted")
+        # 独立请求只带本次输入，不能借用旧组织配置或读取缓存来判定验证成功。
+        candidate = {"ACTIVE_PROVIDER": "openai", "OPENAI_AUTH": values["AUTH"],
+                     "OPENAI_ORGANIZATION": values["ORGANIZATION"]}
+        worker = self._openai_manual_worker = ConnectionWorker(MappingProxyType(candidate), self)
+        worker.finished_with_data.connect(self._finish_openai_manual)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    @Slot(object)
+    def _finish_openai_manual(self, result: TokenData) -> None:
+        worker = self._openai_manual_worker
+        # 切换页面、删除连接或重新打开表单后，迟到的成功结果不能覆盖新连接。
+        if worker is None or worker is not self.sender() or self._openai_manual_form is None:
+            return
+        self._openai_manual_worker = None
+        self._openai_manual_form.setEnabled(True)
+        if ("openai" in config_manager.get("DISABLED_PROVIDER_IDS", [])
+                or self._openai_acquire_original != self._openai_credentials_snapshot()):
+            self.cancel_openai_acquisition()
+            self._set_feedback(self.connection_feedback, "配置已变化，请重新测试连接。", "warning")
+            return
+        self._openai_acquire_original = None
+        if result.status != "ok" or result.errors or result.refresh_error_codes or result.is_stale:
+            from ui.provider_overview import openai_status_message
+
+            self._set_feedback(self.connection_feedback, openai_status_message(result), "danger")
+            return
+        self._save_openai_connection(worker._config["OPENAI_AUTH"], worker._config["OPENAI_ORGANIZATION"])
 
     def _apply_openai_credentials(self, acquired: _AcquiredCookie | str, token: object | None) -> None:
         if not self._openai_task_is_current(token):
@@ -2516,12 +2605,22 @@ class SettingsWindow(QDialog):
         self._openai_acquire_token = None
         self._openai_acquire_original = None
         self._openai_collect_requested = False
+        self._save_openai_connection(values["AUTH"], values["ORGANIZATION"])
+
+    def _save_openai_connection(self, auth: str, organization: str) -> None:
         try:
-            config_manager.save_config({f"OPENAI_{field}": value for field, value in values.items()})
+            config_manager.save_config({"OPENAI_AUTH": auth, "OPENAI_ORGANIZATION": organization})
         except Exception:
             config_manager.logger().error("OpenAI API connection could not be saved")
-            self._update_openai_acquire_controls("连接已验证，但安全保存失败；原有连接未更改，请重试。")
+            message = "连接已验证，但安全保存失败；原有连接未更改，请重试。"
+            if self._openai_manual_form is not None:
+                self._set_feedback(self.connection_feedback, message, "danger")
+            else:
+                self._update_openai_acquire_controls(message)
             return
+        if self._openai_manual_form is not None:
+            self._openai_manual_button.setChecked(False)
+            self._api_balance_value.clear()
         self._provider_drafts.pop("openai", None)
         self._update_openai_acquire_controls("OpenAI API 连接已验证并安全保存。")
         if self.on_saved:
@@ -2699,6 +2798,8 @@ class SettingsWindow(QDialog):
         self._provider_drafts[self._rendered_provider_id] = draft
 
     def _render_credentials(self, provider_id: str) -> None:
+        if self._openai_manual_form is not None:
+            self.cancel_openai_acquisition()
         self._checking_api_balance = False
         # Clear any existing widgets.
         while self.credentials_layout.count():
@@ -2760,9 +2861,13 @@ class SettingsWindow(QDialog):
             self.credentials_layout.addWidget(dashboard_button)
 
         if provider_id == "openai":
+            self._openai_manual_button = bind_text(QPushButton(), "手动填写")
+            self._openai_manual_button.setCheckable(True)
+            self._openai_manual_button.setAutoDefault(False)
+            self._openai_manual_button.toggled.connect(self._toggle_openai_manual)
             self._add_cookie_acquire_row(
                 provider_cls.name, provider_cls.credential_acquisition_label,
-                provider_cls.credential_acquisition_automatic,
+                provider_cls.credential_acquisition_automatic, manual_button=self._openai_manual_button,
             )
         fields_layout = self.credentials_layout
         if provider_id == "antigravity":
@@ -2862,7 +2967,7 @@ class SettingsWindow(QDialog):
                 message = (
                     "已保存连接，桌面端自动复用。仅换组织或授权失效时需要重新授权。"
                     if all(self._openai_credentials_snapshot())
-                    else "本机尚未授权。首次授权时选择领取赠金的组织，看到余额后点击“完成采集”。"
+                    else "本机尚未授权，可手动填写或使用浏览器授权。"
                 )
             bind_text(self._cookie_acquire_status, message)
         elif self._cookie_acquire_button is not None:
@@ -2901,7 +3006,8 @@ class SettingsWindow(QDialog):
             self._schedule_save()
 
     def _add_cookie_acquire_row(
-        self, provider_name: str, credential_label: str = "Cookie", automatic: bool = False
+        self, provider_name: str, credential_label: str = "Cookie", automatic: bool = False,
+        *, manual_button: QPushButton | None = None,
     ) -> None:
         self._credential_acquire_label = credential_label
         self._credential_acquire_automatic = automatic
@@ -2921,6 +3027,8 @@ class SettingsWindow(QDialog):
         self._cookie_acquire_status.setProperty("tone", "muted")
         self._cookie_acquire_status.setStyleSheet("font-size: 12px;")
         layout.addWidget(self._cookie_acquire_status, 1)
+        if manual_button is not None:
+            layout.addWidget(manual_button)
         layout.addWidget(self._cookie_acquire_button)
         layout.addWidget(self._cookie_finish_button)
         self.credentials_layout.addWidget(row)
@@ -3202,7 +3310,7 @@ class SettingsWindow(QDialog):
                 if key in values:
                     continue
                 if provider_id == "openai" or provider_id in existing.get("DISABLED_PROVIDER_IDS", []):
-                    # OpenAI 仅接受已事务保存的浏览器凭据，不能由草稿或普通自动保存覆盖。
+                    # OpenAI 仅接受整组验证并保存的凭据，不能由草稿或普通自动保存覆盖。
                     values[key] = str(existing.get(key, ""))
                 elif field in self._provider_drafts.get(provider_id, {}):
                     values[key] = self._provider_drafts[provider_id][field]
