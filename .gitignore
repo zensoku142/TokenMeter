@@ -68,3 +68,8 @@ design-qa.md
 /scripts/render_site_localized_panels.py
 /README.*.md
 
+
+/node_modules/
+/src-tauri/target/
+/src-tauri/gen/
+

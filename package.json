@@ -1,0 +1,32 @@
+{
+  "name": "tokenmeter",
+  "private": true,
+  "version": "1.17.3",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "vue-tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "test": "playwright test",
+    "package": "tauri build --no-bundle -- --locked && node scripts/package-desktop.mjs",
+    "audit:desktop": "node scripts/audit-desktop.mjs"
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.91.0",
+    "@tauri-apps/api": "^2.11.0",
+    "@tauri-apps/plugin-dialog": "^2.6.0",
+    "vue": "^3.5.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2",
+    "@tauri-apps/cli": "^2.11.0",
+    "@types/node": "^24.0.0",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.0",
+    "vue-tsc": "^3.2.0"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  }
+}

@@ -1,0 +1,646 @@
+use crate::vault;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tauri::{AppHandle, Emitter, State};
+
+type Values = BTreeMap<String, String>;
+pub type Shared = Arc<Store>;
+pub const PROVIDERS: [&str; 9] = [
+    "codex",
+    "claude",
+    "cursor",
+    "antigravity",
+    "deepseek",
+    "mimo",
+    "nayuto",
+    "openai",
+    "workbuddy",
+];
+
+fn secret_fields(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "openai" => &["AUTH", "ORGANIZATION"],
+        "deepseek" => &["AUTH", "COOKIE", "API_KEY"],
+        "claude" | "antigravity" => &["ACCESS_TOKEN"],
+        "nayuto" => &["AUTH"],
+        "mimo" => &["COOKIE", "API_PLATFORM_PH"],
+        "workbuddy" => &["COOKIE"],
+        _ => &[],
+    }
+}
+fn public_fields(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "codex" => &["HOME", "CC_SWITCH_ACCOUNT_ID"],
+        "cursor" => &["GLOBAL_STORAGE"],
+        "claude" => &["CREDENTIALS_FILE", "STATUSLINE_FILE"],
+        "antigravity" => &[
+            "CREDENTIALS_FILE",
+            "STATUSLINE_FILE",
+            "PROJECT_ID",
+            "MAGPIE_USER",
+            "WEB_MAGPIE_USER",
+        ],
+        "workbuddy" => &["USER_AGENT"],
+        _ => &[],
+    }
+}
+fn key(provider: &str, field: &str) -> String {
+    let prefix = match (provider, field) {
+        ("antigravity", "ACCESS_TOKEN" | "CREDENTIALS_FILE" | "PROJECT_ID") => "GEMINI".into(),
+        ("antigravity", "WEB_MAGPIE_USER") => "GEMINI".into(),
+        _ => provider.to_ascii_uppercase(),
+    };
+    format!("{prefix}_{field}")
+}
+fn id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub revision: String,
+    pub fields: Values,
+    pub pinned: bool,
+    pub background: bool,
+    pub legacy: bool,
+    pub profile: bool,
+}
+impl Account {
+    fn credential_key(&self, field: &str) -> String {
+        if !self.legacy {
+            return format!("V2_{}_{}_{field}", self.id, self.revision);
+        }
+        if self.profile {
+            return format!("PROFILE_{}_{}_{field}", self.id, self.revision);
+        }
+        key(&self.provider, field)
+    }
+    pub fn values(&self) -> Values {
+        let mut fields = self.fields.clone();
+        for &field in secret_fields(&self.provider) {
+            if let Some(secret) = vault::read(&self.credential_key(field)) {
+                fields.insert(field.into(), secret);
+            }
+        }
+        fields
+    }
+    fn cleanup(&self) {
+        // 迁移只读旧凭据，删除 2.0 连接不会清空其他客户端或 1.x 的登录。
+        if !self.legacy {
+            for &field in secret_fields(&self.provider) {
+                vault::delete(&self.credential_key(field))
+            }
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub active: String,
+    pub theme: String,
+    pub language: String,
+    pub accent: String,
+    pub opacity: u8,
+    pub floating: String,
+    pub size: u32,
+    pub edge_hide: bool,
+    pub counterclockwise: bool,
+    pub auto_collapse: bool,
+    pub autostart: bool,
+    pub interval: u64,
+    pub multi: bool,
+    pub cc_switch: bool,
+    pub alerts: bool,
+    pub threshold: u8,
+    pub recovery: bool,
+    pub quiet: bool,
+    pub quiet_start: String,
+    pub quiet_end: String,
+    pub forecast: bool,
+    pub updates: bool,
+    pub preview: bool,
+    pub skipped: String,
+    pub pet_preview: bool,
+    pub pet_show_ball: bool,
+    pub pets: Vec<String>,
+    pub roots: BTreeMap<String, PathBuf>,
+}
+impl Default for Prefs {
+    fn default() -> Self {
+        let home = dirs::home_dir().unwrap_or_default();
+        let root = |var: &str, default: &str| {
+            std::env::var_os(var)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(default))
+        };
+        Self {
+            active: String::new(),
+            theme: "dark".into(),
+            language: "system".into(),
+            accent: "#3478F6".into(),
+            opacity: 95,
+            floating: "ball".into(),
+            size: 88,
+            edge_hide: true,
+            counterclockwise: false,
+            auto_collapse: true,
+            autostart: false,
+            interval: 60,
+            multi: false,
+            cc_switch: true,
+            alerts: false,
+            threshold: 10,
+            recovery: false,
+            quiet: false,
+            quiet_start: "22:00".into(),
+            quiet_end: "08:00".into(),
+            forecast: false,
+            updates: true,
+            preview: false,
+            skipped: String::new(),
+            pet_preview: false,
+            pet_show_ball: false,
+            pets: Vec::new(),
+            roots: BTreeMap::from([
+                ("codex".into(), root("CODEX_HOME", ".codex")),
+                ("claude".into(), root("CLAUDE_CONFIG_DIR", ".claude")),
+                ("zcode".into(), home.join(".zcode")),
+                ("antigravity".into(), home.join(".gemini")),
+            ]),
+        }
+    }
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Config {
+    pub prefs: Prefs,
+    pub accounts: Vec<Account>,
+}
+impl Config {
+    pub fn enabled(&self, account: &Account) -> bool {
+        (!account.profile || self.prefs.multi)
+            && (!account.fields.contains_key("CC_SWITCH_ACCOUNT_ID") || self.prefs.cc_switch)
+    }
+    fn ensure_active(&mut self) {
+        if !self
+            .accounts
+            .iter()
+            .any(|a| a.id == self.prefs.active && self.enabled(a))
+        {
+            self.prefs.active = self
+                .accounts
+                .iter()
+                .find(|a| self.enabled(a))
+                .map(|a| a.id.clone())
+                .unwrap_or_default();
+        }
+    }
+}
+fn read_json(path: &Path) -> Option<Value> {
+    if fs::metadata(path).ok()?.len() > 1024 * 1024 {
+        return None;
+    }
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+fn legacy(dir: &Path) -> Config {
+    let old = read_json(&dir.join("config.json")).unwrap_or_default();
+    let layout = read_json(&dir.join("panel-layout.json")).unwrap_or_default();
+    let mut p = Prefs::default();
+    let copy = |name: &str, field: &mut String| {
+        if let Some(v) = old[name].as_str() {
+            *field = v.into()
+        }
+    };
+    copy("ACTIVE_PROVIDER", &mut p.active);
+    copy("UI_THEME", &mut p.theme);
+    copy("UI_LANGUAGE", &mut p.language);
+    copy("FLOATING_STYLE", &mut p.floating);
+    copy("QUOTA_QUIET_START", &mut p.quiet_start);
+    copy("QUOTA_QUIET_END", &mut p.quiet_end);
+    copy(
+        if p.theme == "light" {
+            "UI_LIGHT_ACCENT_COLOR"
+        } else {
+            "UI_DARK_ACCENT_COLOR"
+        },
+        &mut p.accent,
+    );
+    p.interval = (old["REFRESH_INTERVAL"].as_u64().unwrap_or(60000) / 1000).clamp(5, 86400);
+    p.size = old["WIDGET_COMPACT_SIZE"]
+        .as_u64()
+        .unwrap_or(88)
+        .clamp(72, 124) as u32;
+    p.threshold = old["QUOTA_ALERT_THRESHOLD"]
+        .as_u64()
+        .unwrap_or(10)
+        .clamp(1, 50) as u8;
+    for (name, field) in [
+        ("ACCOUNT_PROFILES_ENABLED", &mut p.multi),
+        ("CC_SWITCH_ENABLED", &mut p.cc_switch),
+        ("EDGE_HIDE_ENABLED", &mut p.edge_hide),
+        ("PANEL_AUTO_COLLAPSE_ON_DEACTIVATE", &mut p.auto_collapse),
+        ("AUTO_START_ENABLED", &mut p.autostart),
+        (
+            "QUOTA_WEEKLY_RING_COUNTERCLOCKWISE",
+            &mut p.counterclockwise,
+        ),
+        ("QUOTA_ALERT_ENABLED", &mut p.alerts),
+        ("QUOTA_RECOVERY_ALERT_ENABLED", &mut p.recovery),
+        ("QUOTA_QUIET_ENABLED", &mut p.quiet),
+        ("QUOTA_FORECAST_ENABLED", &mut p.forecast),
+        ("UPDATE_AUTO_CHECK_ENABLED", &mut p.updates),
+    ] {
+        if let Some(b) = old[name].as_bool() {
+            *field = b
+        }
+    }
+    if let Some(path) = old["CODEX_HOME"].as_str().filter(|v| !v.is_empty()) {
+        p.roots.insert("codex".into(), path.into());
+    }
+    p.preview = old["UPDATE_CHANNEL"] == "prerelease";
+    p.pet_preview = old["PET_UPDATE_CHANNEL"] == "prerelease";
+    p.pet_show_ball = old["VPET_SHOW_BALL"] == true;
+    if old["VPET_ENABLED"] == true {
+        let layout = read_json(&dir.join("vpet/layout.json")).unwrap_or_default();
+        p.pets
+            .push(layout["character"].as_str().unwrap_or("vpet").to_owned());
+        for (key, role) in [
+            ("VPET_EXTRA_VPET_COUNT", "vpet"),
+            ("VPET_EXTRA_WHALE_COUNT", "whale"),
+            ("VPET_EXTRA_BAILONG_COUNT", "bailong"),
+        ] {
+            for _ in 0..old[key].as_u64().unwrap_or(0).min(12) {
+                p.pets.push(role.into());
+            }
+        }
+    }
+    let contains = |items: &Value, item: &str| {
+        items
+            .as_array()
+            .is_some_and(|a| a.iter().any(|i| i == item))
+    };
+    let mut accounts = Vec::new();
+    for provider in PROVIDERS {
+        if contains(&old["DISABLED_PROVIDER_IDS"], provider) {
+            continue;
+        }
+        let fields: Values = public_fields(provider)
+            .iter()
+            .filter_map(|&field| {
+                old[key(provider, field)]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| (field.into(), v.into()))
+            })
+            .collect();
+        let local = match provider {
+            "codex" => p.roots["codex"].join("auth.json").is_file(),
+            "cursor" => dirs::data_dir()
+                .is_some_and(|d| d.join("Cursor/User/globalStorage/state.vscdb").is_file()),
+            "claude" => {
+                p.roots["claude"].join(".credentials.json").is_file()
+                    || p.roots["claude"].join("tokenmeter-usage.json").is_file()
+            }
+            "antigravity" => {
+                crate::google_local::hub(&p.roots["antigravity"]).is_some()
+                    || crate::google_local::cli().is_some()
+                    || dirs::home_dir()
+                        .is_some_and(|d| d.join(".config/magpie/quotas.json").is_file())
+                    || p.roots["antigravity"].join("oauth_creds.json").is_file()
+                    || p.roots["antigravity"]
+                        .join("antigravity-cli/tokenmeter-usage.json")
+                        .is_file()
+            }
+            _ => false,
+        };
+        if fields.is_empty()
+            && !local
+            && !secret_fields(provider)
+                .iter()
+                .any(|f| vault::read(&key(provider, f)).is_some())
+        {
+            continue;
+        }
+        accounts.push(Account {
+            id: provider.into(),
+            provider: provider.into(),
+            fields,
+            legacy: true,
+            revision: id(),
+            background: contains(&old["BACKGROUND_PROVIDER_IDS"], provider),
+            pinned: !layout["pinned_providers"].is_array()
+                || contains(&layout["pinned_providers"], provider),
+            ..Default::default()
+        });
+    }
+    if let Some(list) =
+        read_json(&dir.join("account-profiles.json")).and_then(|v| v.as_array().cloned())
+    {
+        for entry in list {
+            let get = |field: &str| entry[field].as_str().unwrap_or_default().to_owned();
+            let provider = get("provider");
+            let identifier = get("id");
+            let revision = get("revision");
+            if !PROVIDERS.contains(&provider.as_str())
+                || [&identifier, &revision]
+                    .iter()
+                    .any(|v| v.len() != 32 || !v.bytes().all(|c| c.is_ascii_hexdigit()))
+            {
+                continue;
+            }
+            let fields = public_fields(&provider)
+                .iter()
+                .filter_map(|&field| {
+                    entry["fields"][field]
+                        .as_str()
+                        .map(|v| (field.into(), v.into()))
+                })
+                .collect();
+            let background = contains(&old["BACKGROUND_PROFILE_IDS"], &identifier);
+            accounts.push(Account {
+                id: identifier,
+                name: get("name"),
+                provider,
+                fields,
+                legacy: true,
+                revision,
+                background,
+                pinned: background,
+                profile: true,
+            });
+        }
+    }
+    let mut config = Config { prefs: p, accounts };
+    config.ensure_active();
+    config
+}
+
+pub struct Store {
+    pub dir: PathBuf,
+    pub config: Mutex<Config>,
+}
+impl Store {
+    pub fn open() -> Result<Shared, String> {
+        let roaming = dirs::data_dir()
+            .ok_or("无法定位用户目录")?
+            .join("TokenSpider");
+        let location = read_json(&roaming.join("location.json")).unwrap_or_default();
+        let installed = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|p| p.join("data")))
+            .filter(|_| !cfg!(debug_assertions));
+        let dir = location["data_dir"]
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                installed.clone().filter(|p| {
+                    p.join("tokenmeter-v2.json").is_file() || p.join("config.json").is_file()
+                })
+            })
+            .unwrap_or_else(|| {
+                if roaming.join("tokenmeter-v2.json").exists()
+                    || roaming.join("config.json").exists()
+                {
+                    roaming.clone()
+                } else {
+                    installed.unwrap_or(roaming)
+                }
+            });
+        let dir = crate::storage::resolve(dir)?;
+        fs::create_dir_all(&dir).map_err(|_| "数据目录不可写")?;
+        let path = dir.join("tokenmeter-v2.json");
+        let config = if path.exists() {
+            serde_json::from_value(read_json(&path).ok_or("无法读取 2.0 设置")?)
+                .map_err(|_| "设置格式不兼容，请保留原文件")?
+        } else {
+            legacy(&dir)
+        };
+        let store = Arc::new(Self {
+            dir,
+            config: Mutex::new(config),
+        });
+        if !path.exists() {
+            store.save(&store.snapshot())?
+        }
+        Ok(store)
+    }
+    fn save(&self, value: &Config) -> Result<(), String> {
+        let path = self.dir.join("tokenmeter-v2.json");
+        let tmp = path.with_extension("json.tmp");
+        let data = serde_json::to_vec_pretty(value).map_err(|_| "设置序列化失败")?;
+        if data.len() > 1024 * 1024 {
+            return Err("设置过大".into());
+        }
+        fs::write(&tmp, data)
+            .and_then(|_| fs::rename(tmp, path))
+            .map_err(|_| "无法原子保存设置".into())
+    }
+    pub fn snapshot(&self) -> Config {
+        self.config.lock().unwrap().clone()
+    }
+    pub(crate) fn update(
+        &self,
+        app: &AppHandle,
+        edit: impl FnOnce(&mut Config) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut state = self.config.lock().map_err(|_| "设置不可用")?;
+        let mut next = state.clone();
+        edit(&mut next)?;
+        next.ensure_active();
+        if next.prefs.autostart != state.prefs.autostart {
+            autostart(next.prefs.autostart)?;
+        }
+        if let Err(error) = self.save(&next) {
+            if next.prefs.autostart != state.prefs.autostart {
+                let _ = autostart(state.prefs.autostart);
+            }
+            return Err(error);
+        }
+        *state = next;
+        let _ = app.emit("configuration", &*state);
+        Ok(())
+    }
+}
+fn autostart(enabled: bool) -> Result<(), String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let (run, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .map_err(|_| "无法访问启动项")?;
+    let path = std::env::current_exe().map_err(|_| "无法定位程序")?;
+    if enabled {
+        run.set_value("TokenMeter", &format!("\"{}\"", path.display()))
+            .map_err(|_| "无法保存启动项")?;
+    } else if let Err(e) = run.delete_value("TokenMeter") {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err("无法取消启动项".into());
+        }
+    }
+    Ok(())
+}
+#[tauri::command]
+pub fn configuration(store: State<Shared>) -> Config {
+    store.snapshot()
+}
+
+#[tauri::command]
+pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> Result<(), String> {
+    store.update(&app, |config| {
+        let mut v = serde_json::to_value(&config.prefs).map_err(|_| "设置异常")?;
+        for (key, value) in patch.as_object().ok_or("设置格式无效")? {
+            if v.get(key).is_none() {
+                return Err("未知设置".into());
+            }
+            v[key] = value.clone();
+        }
+        let p: Prefs = serde_json::from_value(v).map_err(|_| "设置格式无效")?;
+        if p.pets.len() > 36
+            || p.pets
+                .iter()
+                .any(|r| !matches!(r.as_str(), "vpet" | "whale" | "bailong"))
+            || !(5..=86400).contains(&p.interval)
+            || !(72..=124).contains(&p.size)
+            || !(1..=50).contains(&p.threshold)
+            || !(70..=100).contains(&p.opacity)
+            || !matches!(
+                p.floating.as_str(),
+                "ball" | "pill" | "light_ring" | "hidden"
+            )
+            || !matches!(p.theme.as_str(), "dark" | "light" | "system")
+            || p.accent.len() != 7
+            || !p.accent.starts_with('#')
+            || !p.accent[1..].bytes().all(|c| c.is_ascii_hexdigit())
+            || [&p.quiet_start, &p.quiet_end]
+                .iter()
+                .any(|s| chrono::NaiveTime::parse_from_str(s, "%H:%M").is_err())
+        {
+            return Err("请检查设置值的范围".into());
+        }
+        config.prefs = p;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn account_options(
+    app: AppHandle,
+    store: State<Shared>,
+    id: String,
+    pinned: Option<bool>,
+    background: Option<bool>,
+    position: Option<usize>,
+) -> Result<(), String> {
+    store.update(&app, |config| {
+        let index = config
+            .accounts
+            .iter()
+            .position(|a| a.id == id)
+            .ok_or("连接不存在")?;
+        let mut item = config.accounts.remove(index);
+        if let Some(p) = pinned {
+            item.pinned = p
+        }
+        if let Some(b) = background {
+            item.background = b
+        }
+        config
+            .accounts
+            .insert(position.unwrap_or(index).min(config.accounts.len()), item);
+        Ok(())
+    })
+}
+#[tauri::command]
+pub fn save_connection(
+    app: AppHandle,
+    store: State<Shared>,
+    account_id: Option<String>,
+    provider: String,
+    name: String,
+    fields: Values,
+) -> Result<(), String> {
+    if !PROVIDERS.contains(&provider.as_str()) {
+        return Err("未知平台".into());
+    }
+    let mut created = None;
+    let mut previous = None;
+    let result = store.update(&app, |config| {
+        let index = account_id.as_ref().and_then(|key| {
+            config
+                .accounts
+                .iter()
+                .position(|a| &a.id == key && a.provider == provider)
+        });
+        if account_id.is_some() && index.is_none() {
+            return Err("原连接不存在".into());
+        }
+        previous = index.map(|i| config.accounts[i].clone());
+        let mut account = previous.clone().unwrap_or_else(|| Account {
+            id: id(),
+            provider: provider.clone(),
+            pinned: true,
+            profile: config.accounts.iter().any(|a| a.provider == provider),
+            ..Default::default()
+        });
+        if index.is_none() && account.profile && !config.prefs.multi {
+            return Err("请先启用多账户".into());
+        }
+        account.name = name.trim().chars().take(80).collect();
+        account.fields = fields
+            .iter()
+            .filter(|(k, v)| public_fields(&provider).contains(&k.as_str()) && !v.trim().is_empty())
+            .map(|(k, v)| (k.clone(), v.trim().into()))
+            .collect();
+        account.revision = id();
+        account.legacy = false;
+        let old = previous.as_ref().map(Account::values).unwrap_or_default();
+        created = Some(account.clone());
+        // 新版本密钥全部写入成功后才切换公开元数据，保存失败保留上次连接。
+        for &field in secret_fields(&provider) {
+            if let Some(value) = fields
+                .get(field)
+                .or_else(|| old.get(field))
+                .map(|s| s.trim())
+                .filter(|v| !v.is_empty())
+            {
+                vault::write(&account.credential_key(field), value)?;
+            }
+        }
+        config.prefs.active = account.id.clone();
+        if let Some(i) = index {
+            config.accounts[i] = account
+        } else {
+            config.accounts.push(account)
+        }
+        Ok(())
+    });
+    if let Some(obsolete) = if result.is_ok() { previous } else { created } {
+        obsolete.cleanup()
+    }
+    result
+}
+#[tauri::command]
+pub fn remove_connection(app: AppHandle, store: State<Shared>, id: String) -> Result<(), String> {
+    let mut deleted = None;
+    store.update(&app, |config| {
+        let i = config
+            .accounts
+            .iter()
+            .position(|a| a.id == id)
+            .ok_or("连接不存在")?;
+        deleted = Some(config.accounts.remove(i));
+        Ok(())
+    })?;
+    if let Some(account) = deleted {
+        account.cleanup()
+    }
+    Ok(())
+}

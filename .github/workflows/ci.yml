@@ -6,6 +6,7 @@ on:
       - master
       - "fix/**"
       - "release/**"
+      - "codex/tokenmeter-v2"
   pull_request:
 
 permissions:
@@ -18,37 +19,32 @@ concurrency:
 jobs:
   quality:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
+      - name: Install desktop dependencies
+        run: npm ci
 
-      - name: Install check dependencies
+      - name: Check desktop sources and dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements-build.txt "ruff>=0.17.6,<0.18" "pyright>=1.1.414,<2"
+          npm run audit:desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fmt --manifest-path src-tauri/Cargo.toml --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
 
-      - name: Smoke test application
-        run: python main.py --smoke-test
+      - name: Exercise Vue interactions in Chrome
+        run: npm test
 
-      - name: Run Ruff
-        run: python -m ruff check .
-
-      # 旧代码风格检查仍按现有范围运行；所有业务模块都必须通过基本错误检查。
-      - name: Check all Python runtime modules
-        run: python -m ruff check api config core data updater ui main.py --isolated --select E9,F63,F7,F82
-
-      - name: Run Pyright
-        run: python -m pyright
-
-      - name: Audit Python dependencies
-        run: python -m pip_audit --local --progress-spinner off
+      - name: Build and smoke test both WebViews
+        run: |
+          npm run tauri -- build --debug --no-bundle -- --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/package-desktop.mjs --smoke src-tauri/target/debug/TokenMeter.exe
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:

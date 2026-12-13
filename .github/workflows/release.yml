@@ -29,17 +29,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
       - name: Resolve release target
         id: target
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $version = python -c "from core.identity import APP_VERSION; print(APP_VERSION)"
+          $version = node -p "require('./package.json').version"
           if ($LASTEXITCODE -ne 0 -or -not $version) { throw "Cannot read application version" }
           if ($version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$') {
             throw "Application version is invalid"
@@ -62,29 +58,25 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
 
       - name: Install dependencies
+        run: npm ci
+
+      - name: Test application
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements-build.txt
-
-      - name: Smoke test application
-        run: python main.py --smoke-test
-
-      - name: Audit Python dependencies
-        run: python -m pip_audit --local --progress-spinner off
-
-      - name: Build PyInstaller onedir
-        run: python scripts/build_release.py --stage onedir
+          npm run audit:desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
 
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
 
       - name: Build Inno Setup installer
-        run: python scripts/build_release.py --stage installer --require-installer
+        run: npm run package
 
-      - name: Smoke test onedir and installed application
+      - name: Smoke test installed application
         shell: pwsh
         run: |
-          python scripts/build_release.py --stage smoke
           $setup = Resolve-Path "dist-installer/TokenMeter-Setup-v*-x64.exe"
           $installDir = Join-Path $env:RUNNER_TEMP "TokenMeter Smoke Install"
           $arguments = @(
@@ -114,11 +106,7 @@ jobs:
               $receipt[1] -ne $setupSha -or $receipt[2] -ne $appSha) {
             throw "Installation receipt does not match the installed package"
           }
-          # 安装后的真实 Qt 自检必须成功退出，避免把仍停留在错误弹窗的进程误判为启动成功。
-          python -c "import sys; from pathlib import Path; from scripts.build_release import _smoke_test_main; _smoke_test_main(Path(sys.argv[1]))" (Join-Path $installDir "TokenMeter.exe")
-
-      - name: Generate SHA256SUMS
-        run: python scripts/build_release.py --stage checksums --require-installer
+          node scripts/package-desktop.mjs --smoke (Join-Path $installDir "TokenMeter.exe")
 
       - name: Move existing hotfix tag after validation
         if: github.event_name == 'workflow_dispatch'

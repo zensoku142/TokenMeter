@@ -1,0 +1,50 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "TokenMeter",
+  "identifier": "com.zensoku142.tokenmeter",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "TokenMeter",
+        "width": 948,
+        "height": 680,
+        "minWidth": 740,
+        "minHeight": 530,
+        "center": true,
+        "visible": false,
+        "decorations": false,
+        "transparent": true
+      },
+      {
+        "label": "floating",
+        "title": "TokenMeter · 悬浮窗",
+        "url": "index.html#floating",
+        "width": 88,
+        "height": 88,
+        "resizable": false,
+        "visible": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "decorations": false,
+        "shadow": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["../assets/TokenMeter.ico"],
+    "windows": { "nsis": { "languages": ["SimpChinese", "TradChinese", "English", "Japanese", "Korean"], "displayLanguageSelector": true } }
+  }
+}

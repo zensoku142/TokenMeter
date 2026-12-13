@@ -1,0 +1,10 @@
+import { defineConfig } from '@playwright/test'
+
+export default defineConfig({
+  testDir: 'e2e',
+  outputDir: 'build/e2e',
+  workers: 1,
+  reporter: 'line',
+  use: { baseURL: 'http://127.0.0.1:1420', channel: 'chrome', viewport: { width: 948, height: 680 } },
+  webServer: { command: 'npm run dev', url: 'http://127.0.0.1:1420', reuseExistingServer: false },
+})
