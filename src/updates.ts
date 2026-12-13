@@ -15,7 +15,7 @@ export async function checkUpdates(auto: boolean) {
   checking.value = true
   const preview = prefs.value.preview
   try {
-    const info = await invoke<NonNullable<typeof update.value>>('check_update', { preview })
+    const info = await invoke<NonNullable<typeof update.value>>('check_update', { preview, auto })
     if (preview !== prefs.value.preview) return
     if (auto && (!info.newer || prefs.value.skipped === info.hash)) return
     update.value = info

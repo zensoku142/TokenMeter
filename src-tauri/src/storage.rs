@@ -89,6 +89,8 @@ fn migrate(src: &Path, dest: &Path) -> Result<()> {
         "tokenmeter-v2.json",
         "usage.db",
         "monitor-v2.db",
+        "reset-notices-v2.json",
+        "cc-switch-bridge.json",
         "vpet",
         "extensions/vpet",
     ] {

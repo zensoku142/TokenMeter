@@ -29,6 +29,7 @@ dirs = "6"
 rust_xlsxwriter = "0.94"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 winreg = "0.55"
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
 
 tempfile = "3"

@@ -234,6 +234,7 @@ struct Instance {
     source: String,
     path: PathBuf,
     last: String,
+    balance_scope: String,
     menu: String,
 }
 impl Instance {
@@ -249,16 +250,36 @@ impl Instance {
             dir.join("vpet/instances").join(format!("{role}-{slot}"))
         };
         fs::create_dir_all(&path).map_err(|_| "桌宠数据目录不可用")?;
-        let mut process = Command::new(root.join(HOST))
+        let mut command = Command::new(root.join(HOST));
+        command
             .current_dir(&root)
             .arg("--data-dir")
             .arg(&path)
             .arg("--parent-pid")
-            .arg(std::process::id().to_string())
-            .arg("--character")
-            .arg(role)
-            .arg("--slot")
-            .arg(slot.to_string())
+            .arg(std::process::id().to_string());
+        if slot == 0 {
+            // 主实例由布局选择角色，保留托盘菜单切换能力；仅额外实例固定角色和编号。
+            let layout_path = path.join("layout.json");
+            let mut layout =
+                crate::providers::read(layout_path.clone(), 1048576).unwrap_or_else(|_| json!({}));
+            if !layout.is_object() {
+                layout = json!({})
+            }
+            if layout["character"] != role {
+                layout["character"] = json!(role);
+                let tmp = path.join("layout.json.tmp");
+                fs::write(&tmp, layout.to_string())
+                    .and_then(|_| fs::rename(tmp, layout_path))
+                    .map_err(|_| "桌宠角色设置无法保存")?;
+            }
+        } else {
+            command
+                .arg("--character")
+                .arg(role)
+                .arg("--slot")
+                .arg(slot.to_string());
+        }
+        let mut process = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -292,6 +313,7 @@ impl Instance {
             source,
             path,
             last: String::new(),
+            balance_scope: String::new(),
             menu: String::new(),
         })
     }
@@ -386,11 +408,24 @@ impl Instance {
                 .status(&a.id)
                 .filter(|s| s.revision == a.revision)
         });
-        let body = usage(
+        let scope = account
+            .filter(|a| a.provider == "deepseek")
+            .map(|a| a.revision.clone())
+            .unwrap_or_default();
+        let reset = self.balance_scope != scope;
+        self.balance_scope = scope;
+        let mut body = usage(
             account.map(|a| a.provider.as_str()).unwrap_or("TokenMeter"),
             status.as_ref(),
             config,
         );
+        // 切换账号时余额差不能算作消费，通知宿主重新建立基数。
+        if reset {
+            if let Ok(mut value) = serde_json::from_str::<Value>(&body) {
+                value["balance_reset"] = json!(true);
+                body = value.to_string();
+            }
+        }
         if self.last != body {
             if !self.send(&body) {
                 return false;
@@ -445,6 +480,9 @@ fn usage(provider: &str, status: Option<&Status>, config: &Config) -> String {
     let mut msg = json!({"type":"usage","provider":label,"primary":primary,"secondary":secondary,"warning":warning,
         "status":if status.is_some_and(|s|!s.error.is_empty()){"用量更新失败"}else if warning{"剩余额度不足"}else{""}});
     if let Some(r) = reading.filter(|_| provider == "deepseek") {
+        if config.prefs.pricing.enabled {
+            msg["pricing_peak"] = json!(config.prefs.pricing.peak(chrono::Utc::now()));
+        }
         if let Some(b) = r.balance {
             msg["balance_amount"] = json!(b.to_string())
         }
@@ -566,6 +604,44 @@ pub fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "需先构建本地桌宠完整包和可用的 Windows 桌面"]
+    fn packaged_host_roundtrip() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let info: Value =
+            serde_json::from_str(include_str!("../../pet_host/extension.json")).unwrap();
+        let name = format!(
+            "TokenMeter-Pet-v{}-x64.zip",
+            info["version"].as_str().unwrap()
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = payload(tmp.path());
+        extract(&root.join("dist-pet").join(name), &dest).unwrap();
+        assert_eq!(installed(&dest), ROLES);
+        for (slot, role) in ROLES.into_iter().enumerate() {
+            let mut instance = Instance::spawn(tmp.path(), role, slot).unwrap();
+            let event = instance.rx.recv_timeout(Duration::from_secs(105)).unwrap();
+            assert_eq!(event["event"], "ready", "{role} did not become ready");
+            assert!(event["animations"].as_u64().is_some_and(|n| n > 0));
+            assert!(instance.send(&usage("example", None, &Config::default())));
+            assert!(instance.send(r#"{"type":"shutdown"}"#));
+            for _ in 0..100 {
+                if instance.process.try_wait().unwrap().is_some() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50))
+            }
+            assert!(instance
+                .process
+                .try_wait()
+                .unwrap()
+                .is_some_and(|status| status.success()));
+            println!(
+                "{role} ready, {} animations, clean shutdown",
+                event["animations"]
+            );
+        }
+    }
     #[test]
     fn message_excludes_source_identity() {
         let status = Status {

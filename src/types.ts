@@ -21,6 +21,8 @@ export interface Preferences {
   quiet_end: string
   forecast: boolean
   updates: boolean
+  reset_news: boolean
+  pricing: { enabled: boolean; periods: string[][]; weekdays: number[]; holidays: string }
   preview: boolean
   skipped: string
   pet_preview: boolean
@@ -52,6 +54,7 @@ export interface Quota {
 export interface Reading {
   at: number
   plan: string
+  unlimited: boolean
   windows: Quota[]
   balance?: number | null
   currency: string

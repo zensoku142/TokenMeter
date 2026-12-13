@@ -1,63 +1,178 @@
-"""Build release artifacts for GitHub Releases."""
-
+"""Build the optional C# pet payload and preserve the 1.x build command entry point."""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import os
+import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from core.identity import (
-    APP_VERSION,
-    MAIN_EXECUTABLE_NAME,
-    PET_HOST_RELEASE_ASSET_TEMPLATE,
-    PET_CHARACTER_ASSET_TEMPLATE,
-    PET_RELEASE_ASSET_TEMPLATE,
-    UPDATER_EXECUTABLE_NAME,
+APP_VERSION = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
+PET_PROTOCOL = 1
+PET_RELEASE_ASSET_TEMPLATE = "TokenMeter-Pet-v{version}-x64.zip"
+PET_HOST_RELEASE_ASSET_TEMPLATE = "TokenMeter-Pet-Host-v{version}-x64.zip"
+PET_CHARACTER_ASSET_TEMPLATE = "TokenMeter-Pet-{character}-v{version}-x64.zip"
+PET_EXECUTABLE = "TokenMeter.Pet.exe"
+PACK_MANIFEST = "extension.json"
+REQUIRED_FILES = (
+    PET_EXECUTABLE, "TokenMeter.Pet.dll", "TokenMeter.Pet.deps.json",
+    "TokenMeter.Pet.runtimeconfig.json", "VPet-Simulator.Core.dll",
 )
-from core.pet_extension import PACK_MANIFEST, validate_payload
-from updater.client import validate_pet_manifest
-
-DIST_DIR = ROOT / "dist"
-MAIN_SPEC = ROOT / "packaging" / "pyinstaller" / "TokenMeter.spec"
-UPDATER_SPEC = ROOT / "packaging" / "pyinstaller" / "TokenMeterUpdater.spec"
-APP_DIST_DIR = DIST_DIR / "TokenMeter"
-UPDATER_DIST_DIR = DIST_DIR / "TokenMeterUpdater"
-INSTALLER_SCRIPT = ROOT / "packaging" / "installer" / "TokenMeter.iss"
-INSTALLER_OUTPUT_DIR = ROOT / "dist-installer"
-INSTALLER_PATH = INSTALLER_OUTPUT_DIR / f"TokenMeter-Setup-v{APP_VERSION}-x64.exe"
+CHARACTER_PATHS = {"vpet": "vup", "whale": "whale", "bailong": "bailong"}
 # 桌宠版本只来自自己的清单，普通主程序发版不会重新编号或构建扩展。
 PET_MANIFEST = json.loads((ROOT / "pet_host" / PACK_MANIFEST).read_text(encoding="utf-8"))
 PET_PACK_PATH = ROOT / "dist-pet" / PET_RELEASE_ASSET_TEMPLATE.format(version=PET_MANIFEST["version"])
 PET_HOST_PACK_PATH = ROOT / "dist-pet" / PET_HOST_RELEASE_ASSET_TEMPLATE.format(version=PET_MANIFEST["version"])
 PET_RESOURCES_MANIFEST = "resources-manifest.json"
-SHA_FILE = INSTALLER_OUTPUT_DIR / "SHA256SUMS.txt"
-LEGACY_SHA_FILE = DIST_DIR / "SHA256SUMS.txt"
+_SEMVER_RE = re.compile(
+    r"^v?(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)"
+    r"(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$"
+)
 
 
-def _run(command: list[str], *, env: dict[str, str] | None = None) -> None:
-    subprocess.run(command, cwd=ROOT, check=True, env=env)
+@dataclass(frozen=True)
+class SemVer:
+    major: int
+    minor: int
+    patch: int
+    prerelease: tuple[str | int, ...] = ()
+
+    @classmethod
+    def parse(cls, value: str) -> "SemVer":
+        match = _SEMVER_RE.match(value.strip())
+        if not match:
+            raise ValueError(f"invalid semantic version: {value}")
+        prerelease = match.group("prerelease")
+        parts: list[str | int] = []
+        if prerelease:
+            for item in prerelease.split("."):
+                parts.append(int(item) if item.isdigit() else item.lower())
+        return cls(
+            major=int(match.group("major")),
+            minor=int(match.group("minor")),
+            patch=int(match.group("patch")),
+            prerelease=tuple(parts),
+        )
+
+    def __lt__(self, other: "SemVer") -> bool:
+        if (self.major, self.minor, self.patch) != (other.major, other.minor, other.patch):
+            return (self.major, self.minor, self.patch) < (
+                other.major,
+                other.minor,
+                other.patch,
+            )
+        if not self.prerelease and other.prerelease:
+            return False
+        if self.prerelease and not other.prerelease:
+            return True
+        return _compare_prerelease(self.prerelease, other.prerelease) < 0
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SemVer):
+            return NotImplemented
+        return (
+            self.major,
+            self.minor,
+            self.patch,
+            self.prerelease,
+        ) == (
+            other.major,
+            other.minor,
+            other.patch,
+            other.prerelease,
+        )
+
+    def normalized(self) -> str:
+        base = f"{self.major}.{self.minor}.{self.patch}"
+        if not self.prerelease:
+            return base
+        suffix = ".".join(str(item) for item in self.prerelease)
+        return f"{base}-{suffix}"
 
 
-def _isolated_dll_environment() -> dict[str, str]:
-    env = os.environ.copy()
-    if os.name == "nt":
-        # 构建机 PATH 中的 Poppler/Java 等会提供同名但不兼容的 DLL；只给打包子进程保留 Python 和系统路径。
-        system_root = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
-        env["PATH"] = os.pathsep.join(map(str, (
-            Path(sys.executable).parent, Path(sys.base_prefix), system_root / "System32", system_root,
-        )))
-    return env
+def _compare_prerelease(left: tuple[str | int, ...], right: tuple[str | int, ...]) -> int:
+    for left_item, right_item in zip(left, right):
+        if left_item == right_item:
+            continue
+        if isinstance(left_item, int) and isinstance(right_item, int):
+            return -1 if left_item < right_item else 1
+        if isinstance(left_item, int):
+            return -1
+        if isinstance(right_item, int):
+            return 1
+        return -1 if str(left_item) < str(right_item) else 1
+    if len(left) == len(right):
+        return 0
+    return -1 if len(left) < len(right) else 1
+
+
+def normalize_version(value: str) -> str:
+    return SemVer.parse(value).normalized()
+
+
+def compare_versions(local_version: str, remote_version: str) -> int:
+    local = SemVer.parse(local_version)
+    remote = SemVer.parse(remote_version)
+    if local == remote:
+        return 0
+    return -1 if local < remote else 1
+
+
+def validate_pet_manifest(manifest: object, app_version: str = APP_VERSION) -> dict:
+    if not isinstance(manifest, dict):
+        raise ValueError("桌宠扩展版本清单无效")
+    if (type(manifest.get("protocol")) is not int
+            or manifest["protocol"] != PET_PROTOCOL or manifest.get("platform") != "win-x64"):
+        raise ValueError("桌宠扩展包与当前版本不兼容")
+    version = manifest.get("version")
+    minimum = manifest.get("min_app_version")
+    maximum = manifest.get("max_app_version")
+    if not isinstance(version, str) or not isinstance(minimum, str):
+        raise ValueError("桌宠扩展版本清单无效")
+    if normalize_version(version) != version:
+        raise ValueError("桌宠扩展版本号无效")
+    # 扩展有独立版本；主程序只需处于兼容区间，max_app_version 为不包含的上界。
+    if compare_versions(app_version, minimum) < 0:
+        raise ValueError("桌宠扩展包与当前版本不兼容")
+    if maximum is not None and (not isinstance(maximum, str)
+                               or compare_versions(app_version, maximum) >= 0):
+        raise ValueError("桌宠扩展包与当前版本不兼容")
+    resources = manifest.get("resources")
+    if resources is not None and (
+        not isinstance(resources, dict)
+        or not isinstance(resources.get("revision"), str)
+        or not re.fullmatch(r"[0-9a-f]{40}", resources["revision"])
+        or type(resources.get("files")) is not int or resources["files"] <= 0
+        or type(resources.get("bytes")) is not int or resources["bytes"] <= 0
+        or not isinstance(resources.get("sha256"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", resources["sha256"])
+    ):
+        raise ValueError("桌宠扩展资源清单无效")
+    return dict(manifest)
+
+
+def validate_payload(directory: Path) -> None:
+    if not all((directory / name).is_file() for name in REQUIRED_FILES):
+        raise ValueError("桌宠扩展包缺少必要文件")
+    manifest_path = directory / PACK_MANIFEST
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    if not isinstance(manifest, dict):
+        raise ValueError("桌宠角色清单无效")
+    characters = manifest.get("installed_characters", ["vup"])
+    if (not isinstance(characters, list) or not characters
+            or any(not isinstance(role, str) or role not in CHARACTER_PATHS.values() for role in characters)
+            or len(set(characters)) != len(characters)):
+        raise ValueError("桌宠角色清单无效")
+    for role in characters:
+        if (not (directory / f"resources/pet/{role}.lps").is_file()
+                or not any((directory / "resources/pet" / role).rglob("*.png"))):
+            raise ValueError("桌宠扩展包缺少动画资源")
 
 
 def _sha256(path: Path) -> str:
@@ -66,54 +181,6 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def _write_sha256_file(paths: list[Path]) -> None:
-    lines = [f"{_sha256(path)} *{path.name}" for path in paths]
-    SHA_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def _smoke_test_main(executable: Path) -> None:
-    # 验证真实 Qt 导入与渲染后的退出码；错误弹窗仍保持进程存活，不能再以“运行了5秒”判定成功。
-    with tempfile.TemporaryDirectory(prefix="tokenmeter-smoke-") as state_dir:
-        env = _isolated_dll_environment()
-        env.update(APPDATA=state_dir, LOCALAPPDATA=state_dir)
-        subprocess.run([str(executable), "--smoke-test"], cwd=executable.parent,
-                       check=True, timeout=60, env=env)
-
-
-def _smoke_test_updater(executable: Path) -> None:
-    subprocess.run([str(executable), "--help"], cwd=executable.parent, check=True)
-
-
-def build_onedir(*, with_vpet: bool = False) -> None:
-    DIST_DIR.mkdir(parents=True, exist_ok=True)
-    INSTALLER_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    INSTALLER_PATH.unlink(missing_ok=True)
-    SHA_FILE.unlink(missing_ok=True)
-    LEGACY_SHA_FILE.unlink(missing_ok=True)
-    _run([sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", str(MAIN_SPEC)],
-         env=_isolated_dll_environment())
-    _run([sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", str(UPDATER_SPEC)],
-         env=_isolated_dll_environment())
-
-    # Reuse the identity constants so build outputs and release asset names stay
-    # aligned after repository/branding adjustments.
-    main_exe = APP_DIST_DIR / MAIN_EXECUTABLE_NAME
-    built_updater_exe = UPDATER_DIST_DIR / UPDATER_EXECUTABLE_NAME
-    updater_exe = APP_DIST_DIR / UPDATER_EXECUTABLE_NAME
-    if built_updater_exe.exists():
-        shutil.copy2(built_updater_exe, updater_exe)
-        updater_internal = UPDATER_DIST_DIR / "_internal"
-        if updater_internal.exists():
-            shutil.copytree(
-                updater_internal, APP_DIST_DIR / "_internal", dirs_exist_ok=True
-            )
-    if not main_exe.exists() or not updater_exe.exists():
-        raise FileNotFoundError("PyInstaller did not produce both executables")
-    if with_vpet:
-        # 保留旧命令参数，但桌宠始终产出独立附件，不再混入主安装目录。
-        build_pet_pack()
 
 
 def _resource_identity(resources: Path, revision: str, character: str | None = None) -> dict:
@@ -210,84 +277,40 @@ def package_pet_payload(source: Path) -> Path:
 
 
 def build_pet_pack() -> Path:
-    _run([sys.executable, str(ROOT / "scripts" / "build_vpet.py")])
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_vpet.py")], cwd=ROOT, check=True)
     return package_pet_payload(ROOT / "build" / "vpet")
 
-def _inno_compiler() -> str | None:
-    compiler = shutil.which("iscc") or shutil.which("ISCC.exe")
-    if compiler:
-        return compiler
-    program_files = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-    local_appdata = os.environ.get("LOCALAPPDATA", "")
-    candidates = [Path(program_files) / "Inno Setup 6" / "ISCC.exe"]
-    if local_appdata:
-        candidates.append(Path(local_appdata) / "Programs" / "Inno Setup 6" / "ISCC.exe")
-    return next((str(path) for path in candidates if path.exists()), None)
 
-
-def build_installer(*, required: bool) -> bool:
-    compiler = _inno_compiler()
-    if compiler:
-        _run([compiler, f"/DMyAppVersion={APP_VERSION}", str(INSTALLER_SCRIPT)])
-        if not INSTALLER_PATH.exists():
-            raise FileNotFoundError("Inno Setup did not produce the expected installer")
-        return True
-    if required:
-        raise FileNotFoundError("Inno Setup compiler not found")
-    print("Inno Setup compiler not found; onedir build completed, installer skipped.")
-    return False
-
-
-def smoke_test() -> None:
-    _smoke_test_updater(APP_DIST_DIR / UPDATER_EXECUTABLE_NAME)
-    _smoke_test_main(APP_DIST_DIR / MAIN_EXECUTABLE_NAME)
-
-
-def write_release_checksums(*, required: bool) -> bool:
-    if not INSTALLER_PATH.exists():
-        if required:
-            raise FileNotFoundError("Installer missing; cannot generate release checksums")
-        print("Installer missing; SHA256SUMS.txt generation skipped.")
-        return False
-    paths = [INSTALLER_PATH]
-    _write_sha256_file(paths)
-    return True
-
-
-def build_release(*, skip_smoke_test: bool, with_vpet: bool = False) -> None:
-    build_onedir(with_vpet=with_vpet)
-    installer_built = build_installer(required=False)
-    if not skip_smoke_test:
-        smoke_test()
-    if installer_built:
-        write_release_checksums(required=True)
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build TokenMeter release assets")
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", choices=("all", "onedir", "pet", "installer", "smoke", "checksums"), default="all")
+    parser.add_argument("--with-vpet", action="store_true")
     parser.add_argument("--skip-smoke-test", action="store_true")
-    parser.add_argument("--with-vpet", action="store_true", help="Also build a separate optional VPet ZIP (never bundled in the installer)")
-    parser.add_argument(
-        "--stage",
-        choices=("all", "onedir", "pet", "installer", "smoke", "checksums"),
-        default="all",
-    )
     parser.add_argument("--require-installer", action="store_true")
-    args = parser.parse_args(argv)
-    if args.stage == "all":
-        build_release(skip_smoke_test=args.skip_smoke_test, with_vpet=args.with_vpet)
-    elif args.stage == "onedir":
-        build_onedir(with_vpet=args.with_vpet)
-    elif args.stage == "installer":
-        build_installer(required=args.require_installer)
-    elif args.stage == "pet":
+    args = parser.parse_args()
+    if args.stage == "pet":
         build_pet_pack()
-    elif args.stage == "smoke":
-        smoke_test()
-    else:
-        write_release_checksums(required=args.require_installer)
-    return 0
+        return
+    # 兼容已有打包命令。主程序构建由 Tauri 负责，桌宠独立发布仍然复用原版压缩包格式。
+    app = ROOT / "dist/TokenMeter/TokenMeter.exe"
+    if args.stage in ("all", "onedir"):
+        npm = shutil.which("npm.cmd") or shutil.which("npm")
+        if not npm:
+            raise FileNotFoundError("Node.js and npm are required to build TokenMeter")
+        subprocess.run([npm, "run", "tauri", "--", "build", "--no-bundle", "--", "--locked"], cwd=ROOT, check=True)
+        app.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "src-tauri/target/release/TokenMeter.exe", app)
+        if args.with_vpet:
+            build_pet_pack()
+    if args.stage == "smoke":
+        subprocess.run([str(app), "--smoke-test"], timeout=45, check=True)
+    if args.stage in ("all", "installer"):
+        subprocess.run(["node", "scripts/package-desktop.mjs"], cwd=ROOT, check=True)
+    if args.stage == "checksums":
+        setup = ROOT / "dist-installer" / f"TokenMeter-Setup-v{APP_VERSION}-x64.exe"
+        if setup.exists() or args.require_installer:
+            setup.with_name("SHA256SUMS.txt").write_text(f"{_sha256(setup)} *{setup.name}\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

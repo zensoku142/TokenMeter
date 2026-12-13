@@ -24,7 +24,7 @@ config.py
 *.log
 *.log.*
 
-# 源码目录也可作为运行时数据目录，保留 data/ 中的 Python 源码。
+# 旧版运行时数据仅保留在本机。
 /data/*.json
 /data/*.json.*
 /data/updates/
@@ -72,4 +72,3 @@ design-qa.md
 /node_modules/
 /src-tauri/target/
 /src-tauri/gen/
-

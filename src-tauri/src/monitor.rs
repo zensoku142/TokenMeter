@@ -235,7 +235,9 @@ fn record(
     Ok(alerts)
 }
 fn emit(app: &AppHandle, id: &str, status: &Status) {
-    let _ = app.emit("reading", (id, status));
+    for label in ["main", "floating"] {
+        let _ = app.emit_to(label, "reading", (id, status));
+    }
 }
 fn collect(app: AppHandle, account: Account) {
     let store = app.state::<Shared>();
@@ -255,7 +257,11 @@ fn collect(app: AppHandle, account: Account) {
         status.loading = true;
         emit(&app, &account.id, &status);
     }
-    let result = source.as_ref().map_err(|e| *e).and_then(Source::fetch);
+    let result = if let Some(id) = account.fields.get("CC_SWITCH_ACCOUNT_ID") {
+        crate::cc_switch::quota(id, &store.dir)
+    } else {
+        source.as_ref().map_err(|e| *e).and_then(Source::fetch)
+    };
     let config = store.snapshot();
     // 请求期间删除或编辑了连接时，晚到响应不能覆盖新配置和提醒状态。
     if !config
@@ -263,6 +269,14 @@ fn collect(app: AppHandle, account: Account) {
         .iter()
         .any(|a| a.id == account.id && a.revision == account.revision && config.enabled(a))
     {
+        // 在两次调度之间快速关闭再开启多账户时，也不能遗留一直处于加载中的任务。
+        let mut jobs = monitor.jobs.lock().unwrap();
+        if jobs
+            .get(&account.id)
+            .is_some_and(|job| job.status.revision == account.revision)
+        {
+            jobs.remove(&account.id);
+        }
         return;
     }
     status.loading = false;

@@ -156,11 +156,7 @@ async function install() {
     /></label>
     <label
       >{{ t('接收体验版')
-      }}<input
-        type="checkbox"
-        class="switch"
-        :checked="prefs.preview"
-        @change="togglePreview"
+      }}<input type="checkbox" class="switch" :checked="prefs.preview" @change="togglePreview"
     /></label>
     <div class="row between entry">
       <span>TokenMeter · {{ version }}</span>
@@ -172,9 +168,7 @@ async function install() {
       <b>{{ t('发现 v') }}{{ update.version }}</b>
       <p>{{ update.notes }}</p>
       <div class="row end">
-        <button
-          @click="skip"
-        >
+        <button @click="skip">
           {{ t('跳过此版本') }}
         </button>
         <button class="primary" :disabled="downloading" @click="install">

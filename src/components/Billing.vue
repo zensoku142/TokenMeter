@@ -15,6 +15,7 @@ type Point = {
 }
 type History = {
   archives: number
+  expires?: number
   days: Record<string, Record<string, Point>>
   minutes: Record<string, Record<string, Point>>
   stats: Record<string, number>
@@ -51,6 +52,13 @@ const delta = (offset = 0) => {
     String(t.getMonth() + 1).padStart(2, '0'),
     String(t.getDate()).padStart(2, '0'),
   ].join('-')
+}
+const statLabels: Record<string, string> = {
+  lifetime_tokens: '累计 Token',
+  peak_daily_tokens: '单日峰值',
+  current_streak_days: '连续天数',
+  longest_streak_days: '历史最高连续天数',
+  longest_running_turn_sec: '最长任务',
 }
 const today = delta()
 const periods = computed(
@@ -218,6 +226,9 @@ function localDetails() {
     <div class="row" v-if="report">
       <strong>{{ format(sum) }} {{ t(unit) }}</strong>
       <small v-if="speed">{{ speed }} Token/s</small>
+      <small v-if="report.expires"
+        >{{ t('套餐到期') }} · {{ new Date(report.expires * 1000).toLocaleDateString() }}</small
+      >
       <small v-if="report.stale">{{ t('离线缓存') }}</small>
       <button
         v-if="!activity && !credits"
@@ -254,6 +265,14 @@ function localDetails() {
           ></i>
           <small v-if="i % Math.ceil(chart.length / 8) === 0">{{ item.label.slice(-5) }}</small>
         </button>
+      </div>
+      <div v-if="provider === 'codex' && Object.keys(report.stats).length" class="metric-grid">
+        <div v-for="(n, k) in report.stats" :key="k">
+          <small>{{ t(statLabels[k] || k) }}</small>
+          <b>{{
+            k === 'longest_running_turn_sec' ? Math.round(n / 60) + ' ' + t('分钟') : compact(n)
+          }}</b>
+        </div>
       </div>
       <div v-if="groups.length && !activity" class="ranking">
         <div class="row" v-for="[model, n] in groups" :key="model">

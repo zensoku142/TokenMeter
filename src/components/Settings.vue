@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import Extensions from './Extensions.vue'
+import iconsLicense from '../../assets/providers/LICENSE.lobe-icons?raw'
+import iconsNotes from '../../assets/providers/README.md?raw'
+import petNotes from '../../pet_host/THIRD_PARTY_NOTICES.md?raw'
+import appLicense from '../../LICENSE?raw'
 import { onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import { ChevronRight, FolderOpen, Settings2 } from '@lucide/vue'
-import { local, notify, prefs, save } from '../state'
+import { error, local, notify, prefs, save } from '../state'
 import type { Preferences } from '../types'
 
 defineEmits<{ connections: [] }>()
@@ -22,6 +26,7 @@ const switches: [Flag, string][] = [
   ['recovery', '额度恢复提醒'],
   ['quiet', '静默时段'],
   ['forecast', '消耗预测'],
+  ['reset_news', 'Codex 公开重置提醒'],
 ]
 const styles: [Preferences['floating'], string][] = [
   ['ball', '悬浮球'],
@@ -51,6 +56,36 @@ async function migrate(cancel: boolean) {
 async function selectRoot(key: string) {
   const path = await open({ directory: true, multiple: false })
   if (path) await save({ roots: { ...prefs.value.roots, [key]: path } })
+}
+const connecting = ref(false)
+async function connectCC() {
+  connecting.value = true
+  try {
+    await invoke('connect_cc')
+    notify(t('已连接') + ' · CC Switch')
+  } catch (e) {
+    notify(error(String(e)))
+  } finally {
+    connecting.value = false
+  }
+}
+function pricing(change: Partial<Preferences['pricing']>) {
+  save({ pricing: { ...prefs.value.pricing, ...change } })
+}
+function editPeriod(row: number, col: number, event: Event) {
+  const periods = prefs.value.pricing.periods.map((pair) => pair.slice())
+  periods[row][col] = (event.target as HTMLInputElement).value
+  pricing({ periods })
+}
+function weekday(index: number) {
+  return new Date(2024, 0, 1 + index).toLocaleDateString(
+    prefs.value.language === 'system' ? undefined : prefs.value.language,
+    { weekday: 'short' },
+  )
+}
+function toggleDay(index: number) {
+  const list = prefs.value.pricing.weekdays
+  pricing({ weekdays: list.includes(index) ? list.filter((v) => v !== index) : [...list, index] })
 }
 function update(key: keyof Preferences, event: Event) {
   const input = event.target as HTMLInputElement
@@ -101,6 +136,63 @@ function update(key: keyof Preferences, event: Event) {
         @change="save({ [key]: !prefs[key] })"
       />
     </label>
+    <template v-if="prefs.multi">
+      <label
+        >{{ t('启用 CC Switch')
+        }}<input
+          type="checkbox"
+          class="switch"
+          :checked="prefs.cc_switch"
+          @change="save({ cc_switch: !prefs.cc_switch })"
+      /></label>
+      <div v-if="prefs.cc_switch" class="row between">
+        <p class="small">{{ t('连接将为 CC Switch 启用仅本机可用的调试端口，查询其托管账户额度。') }}</p>
+        <button class="outline" :disabled="connecting" @click="connectCC">
+          {{ t('连接 CC Switch') }}
+        </button>
+      </div>
+    </template>
+    <label
+      >{{ t('DeepSeek 峰谷提示') }}
+      <input
+        type="checkbox"
+        class="switch"
+        :checked="prefs.pricing.enabled"
+        @change="pricing({ enabled: !prefs.pricing.enabled })"
+      />
+    </label>
+    <template v-if="prefs.pricing.enabled">
+      <div class="entry between" v-for="(times, i) in prefs.pricing.periods" :key="i">
+        {{ t('高峰时段') }} {{ i + 1 }} · {{ t('北京时间') }}
+        <div class="row">
+          <input
+            v-for="(v, j) in times"
+            :key="j"
+            type="time"
+            :value="v"
+            @change="editPeriod(i, j, $event)"
+          />
+        </div>
+      </div>
+      <div class="segments">
+        <button
+          v-for="n in 7"
+          :key="n"
+          :class="{ selected: prefs.pricing.weekdays.includes(n - 1) }"
+          @click="toggleDay(n - 1)"
+        >
+          {{ weekday(n - 1) }}
+        </button>
+      </div>
+      <label
+        >{{ t('空闲日期')
+        }}<input
+          type="text"
+          :value="prefs.pricing.holidays"
+          placeholder="YYYY-MM-DD..YYYY-MM-DD"
+          @change="pricing({ holidays: ($event.target as HTMLInputElement).value })"
+      /></label>
+    </template>
     <label v-if="prefs.alerts"
       >{{ t('剩余额度阈值（%）')
       }}<input
@@ -204,8 +296,22 @@ function update(key: keyof Preferences, event: Event) {
     <p class="small">{{ t('目标需为空文件夹。迁移将在下次启动时执行，原目录保留。') }}</p>
   </section>
   <Extensions />
+  <details class="card">
+    <summary>{{ t('来源与许可') }}</summary>
+    <pre>{{ [appLicense, iconsNotes, iconsLicense, petNotes].join('\n') }}</pre>
+  </details>
 </template>
 <style scoped>
+summary {
+  cursor: pointer;
+  padding: 10px 0;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.6 monospace;
+  user-select: text;
+}
 .card {
   padding: 4px 18px;
   margin: 11px 0 22px;

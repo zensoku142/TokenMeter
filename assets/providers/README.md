@@ -41,5 +41,5 @@ with their text name. Missing or damaged files fall back to the application's ge
 The reference project [CodexBar](https://github.com/steipete/CodexBar) was reviewed for provider and
 switching behavior; no CodexBar artwork or implementation is included in this directory.
 
-The complete directory, including these source notes and the upstream license, is included by
-`packaging/pyinstaller/TokenMeter.spec`. Adding an SVG asset alone does not enable a provider.
+The Vue application bundles the icons and displays these notes and the upstream license in Settings.
+Adding an SVG asset alone does not enable a provider.

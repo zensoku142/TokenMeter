@@ -143,11 +143,7 @@ function percent(row: Totals) {
     </div>
   </div>
   <div class="row filters">
-    <select
-      :aria-label="t('来源')"
-      v-model="filter.provider"
-      @change="resetSource"
-    >
+    <select :aria-label="t('来源')" v-model="filter.provider" @change="resetSource">
       <option value="">{{ t('全部来源') }}</option>
       <option v-for="(v, k) in local" :key="k" :value="k">{{ t(v) }}</option>
     </select>

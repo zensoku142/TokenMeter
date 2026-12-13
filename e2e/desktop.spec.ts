@@ -15,6 +15,15 @@ async function launch(page: Page, floating = false) {
       pets: [],
       pet_show_ball: true,
       multi: false,
+      pricing: {
+        enabled: false,
+        periods: [
+          ['09:00', '12:00'],
+          ['14:00', '18:00'],
+        ],
+        weekdays: [0, 1, 2, 3, 4],
+        holidays: '',
+      },
       interval: 60,
       size: 88,
       floating: 'ball',
@@ -56,6 +65,11 @@ async function launch(page: Page, floating = false) {
     const handlers: Record<string, number[]> = {}
     const emit = (event: string, payload: unknown) =>
       (handlers[event] || []).forEach((id) => callbacks[id]({ event, payload }))
+    window.addEventListener('fixture-reading', (e) => emit('reading', (e as CustomEvent).detail))
+    window.addEventListener('fixture-style', (e) => {
+      prefs.floating = (e as CustomEvent).detail
+      emit('configuration', structuredClone(config))
+    })
     const total = {
       input: 12000,
       output: 4000,
@@ -90,9 +104,13 @@ async function launch(page: Page, floating = false) {
         unregisterCallback() {},
         async invoke(cmd: string, args: any) {
           switch (cmd) {
+            case 'plugin:event|unlisten':
+              return
             case 'plugin:event|listen':
               ;(handlers[args.event] ??= []).push(args.handler)
               return args.handler
+            case 'notices':
+              return {}
             case 'configuration':
               return structuredClone(config)
             case 'snapshots':
@@ -139,8 +157,14 @@ async function launch(page: Page, floating = false) {
               return { current: 'C:/example/data', error: '' }
             case 'pet_state':
               return { roles: ['whale'], version: '0.3.2', active: false }
+            case 'plugin:window|available_monitors':
+              return []
             case 'plugin:window|current_monitor':
               return null
+            case 'localize_tray':
+            case 'test_connection':
+            case 'start_login':
+            case 'cancel_login':
             case 'scan_usage':
             case 'refresh':
               return
@@ -151,7 +175,7 @@ async function launch(page: Page, floating = false) {
       },
     })
   })
-  await page.goto('/' + (floating ? '#floating' : ''))
+  await page.goto('/' + (floating ? '#floating' : ''), { waitUntil: 'domcontentloaded' })
   return issues
 }
 test('panel switches accounts, handles pins, charts and settings', async ({ page }, info) => {
@@ -207,11 +231,79 @@ test('panel switches accounts, handles pins, charts and settings', async ({ page
   expect(await page.locator('main').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   expect(issues).toEqual([])
 })
+test('connection verification stays in the dialog, user can cancel isolated sign in', async ({
+  page,
+}) => {
+  const issues = await launch(page)
+  await page.getByTitle('添加连接').click()
+  await page.locator('.catalogue button').filter({ hasText: 'MiMo' }).click()
+  await page.getByText('网页登录', { exact: true }).click()
+  await expect(page.getByText('验证并保存', { exact: true })).toBeVisible()
+  await page.getByText('手动填写', { exact: true }).click()
+  await page.getByText('测试连接', { exact: true }).click()
+  await expect(page.getByText('验证通过', { exact: true })).toBeVisible()
+  await expect(page.locator('dialog')).toBeVisible()
+  expect(issues).toEqual([])
+})
 test('floating window renders remaining percentages and separate rings', async ({ page }, info) => {
   await page.setViewportSize({ width: 88, height: 88 })
   const issues = await launch(page, true)
   await expect(page.locator('.float b')).toHaveText('82%')
   await expect(page.locator('.rings circle')).toHaveCount(4)
   await page.screenshot({ path: info.outputPath('ball.png') })
+  expect(issues).toEqual([])
+})
+
+test('rejects a stale account result and only pairs matching weekly windows', async ({ page }) => {
+  const issues = await launch(page, true)
+  await expect(page.locator('.float b')).toHaveText('82%')
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('fixture-reading', {
+        detail: [
+          'codex',
+          {
+            revision: 'codex',
+            data: {
+              windows: [
+                { title: 'Gemini · 5h', minutes: 300, remaining: 60 },
+                { title: 'Claude/GPT · 7d', minutes: 10080, remaining: 30 },
+              ],
+            },
+          },
+        ],
+      }),
+    )
+  })
+  await expect(page.locator('.float b')).toHaveText('60%')
+  await expect(page.locator('.rings circle')).toHaveCount(2)
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('fixture-reading', {
+        detail: [
+          'codex',
+          {
+            revision: 'old',
+            data: { windows: [{ title: '5h', remaining: 7 }] },
+          },
+        ],
+      }),
+    )
+  })
+  await expect(page.locator('.float b')).toHaveText('60%')
+  expect(issues).toEqual([])
+})
+
+test('floating styles respond to changes without restarting', async ({ page }) => {
+  await page.setViewportSize({ width: 380, height: 380 })
+  const issues = await launch(page, true)
+  await expect(page.locator('.float.ball')).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-style', { detail: 'pill' })))
+  await expect(page.locator('.float.horizontal button')).toHaveCount(3)
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('fixture-style', { detail: 'light_ring' })),
+  )
+  await expect(page.locator('.float.horizontal')).toHaveCount(0)
+  await expect(page.locator('.float button')).toHaveCount(3)
   expect(issues).toEqual([])
 })

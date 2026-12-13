@@ -2,6 +2,7 @@
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File},
@@ -140,7 +141,7 @@ struct Source {
     project: String,
     model: String,
     previous: [u64; 4],
-    events: HashMap<String, Row>,
+    events: HashMap<String, Arc<Row>>,
     timing: Timing,
     errors: usize,
 }
@@ -177,7 +178,7 @@ impl Source {
             .get(&event)
             .is_none_or(|old| old.total < row.total)
         {
-            self.events.insert(event, row);
+            self.events.insert(event, Arc::new(row));
         }
     }
 
@@ -409,7 +410,8 @@ impl Source {
 #[derive(Default)]
 pub struct Scanner {
     files: HashMap<(String, PathBuf), Source>,
-    rows: Vec<Row>,
+    // 文件缓存与排序索引共享不可变读数，单次追加无需复制全部记录的模型和项目字符串。
+    rows: Vec<Arc<Row>>,
     errors: usize,
     last_scan: i64,
 }
@@ -550,7 +552,8 @@ impl Scanner {
             return;
         }
         // 归档、分支和流式重放可重复同一条记录，只保留最大有效读数。
-        let mut unique = HashMap::new();
+        let mut unique =
+            HashMap::with_capacity(self.files.values().map(|file| file.events.len()).sum());
         for source in self.files.values() {
             for (id, row) in &source.events {
                 let old = unique.entry((&row.provider, id)).or_insert(row);

@@ -26,6 +26,7 @@ pub struct Window {
 pub struct Reading {
     pub at: i64,
     pub plan: String,
+    pub unlimited: bool,
     pub windows: Vec<Window>,
     pub balance: Option<f64>,
     pub currency: String,
@@ -144,6 +145,13 @@ impl Reading {
     }
     fn codex(&mut self, payload: &Value) {
         self.plan = text(&payload["plan_type"]).into();
+        let credits = &payload["credits"];
+        if credits["has_credits"] == true {
+            self.unlimited = credits["unlimited"] == true;
+            if !self.unlimited {
+                self.metric("Credits", &credits["balance"])
+            }
+        }
         let mut push = |item: &Value, label: &str| {
             for name in ["primary_window", "secondary_window"] {
                 let win = &item[name];
@@ -292,17 +300,27 @@ pub struct Source {
 }
 impl Source {
     pub fn resolve(account: &Account) -> Result<Self> {
-        let mut fields = account.values();
+        Self::prepare(account, account.values())
+    }
+    pub(crate) fn verify(provider: &str, fields: Fields) -> Result<()> {
+        if fields.contains_key("CC_SWITCH_ACCOUNT_ID") {
+            return Err("CC_SWITCH_OFFLINE");
+        }
+        let account = Account {
+            provider: provider.into(),
+            ..Default::default()
+        };
+        Self::prepare(&account, fields)?.fetch().map(|_| ())
+    }
+    fn prepare(account: &Account, mut fields: Fields) -> Result<Self> {
         let mut snapshot = None;
         let home = dirs::home_dir().ok_or(MISSING)?;
         let path =
             |name: &str, default: PathBuf| fields.get(name).map(PathBuf::from).unwrap_or(default);
         let mut cacheable = true;
         match account.provider.as_str() {
+            "codex" if fields.contains_key("CC_SWITCH_ACCOUNT_ID") => {}
             "codex" => {
-                if fields.contains_key("CC_SWITCH_ACCOUNT_ID") {
-                    return Err("CC_SWITCH_OFFLINE");
-                }
                 let dir = path(
                     "HOME",
                     std::env::var_os("CODEX_HOME")
@@ -665,7 +683,7 @@ impl Source {
             }
             _ => return Err(MISSING),
         }
-        if r.balance.is_none() && r.windows.is_empty() && r.metrics.is_empty() {
+        if !r.unlimited && r.balance.is_none() && r.windows.is_empty() && r.metrics.is_empty() {
             return Err("NO_DATA");
         }
         r.at = Utc::now().timestamp();
@@ -775,6 +793,12 @@ mod tests {
         assert_eq!(r.windows.len(), 1);
         assert_eq!(r.windows[0].remaining, 67.5);
         assert_eq!(r.windows[0].minutes, 300);
+    }
+    #[test]
+    fn codex_unlimited_does_not_forge_percentages() {
+        let mut r = Reading::default();
+        r.codex(&json!({"credits":{"has_credits":true,"unlimited":true}}));
+        assert!(r.unlimited && r.windows.is_empty() && r.metrics.is_empty());
     }
     #[test]
     fn google_uses_lowest_remaining_and_includes_snapshot() {

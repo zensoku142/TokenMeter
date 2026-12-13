@@ -27,8 +27,8 @@ Codex 会话或独立托盘。素材、动作映射与验证方式见[小龙娘�
 | `pet_host/` | 桌宠窗口、交互、菜单、展示逻辑；随桌宠扩展发布 |
 | `third_party/VPet/VPet-Simulator.Core/` | 随仓库维护的核心源码；随桌宠扩展发布 |
 | `scripts/build_vpet.py` | 宿主编译、资源裁剪与依赖授权收集 |
-| `ui/vpet_host.py` | 主程序通信桥；改变桥接能力需要主程序更新 |
-| `core/pet_extension.py`、`updater/client.py` | 主程序的扩展安装、更新和兼容性检查 |
+| `src-tauri/src/pet.rs` | 主程序通信桥；改变桥接能力需要主程序更新 |
+| `src-tauri/src/pet.rs`、`src-tauri/src/updates.rs` | 主程序的扩展安装、更新和兼容性检查 |
 | `build/vpet-upstream/` | 固定版本动画下载缓存，不提交；资源变更通过构建脚本或仓库内资源维护 |
 
 桌宠通过本机父子进程管道接收展示字段，不读取账户凭据。默认仍保留原有面板的全部入口；宿主异常时回到悬浮球。

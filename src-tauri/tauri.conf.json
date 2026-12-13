@@ -6,7 +6,7 @@
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "npm run build",
-    "frontendDist": "../dist"
+    "frontendDist": "../dist/frontend"
   },
   "app": {
     "windows": [
@@ -42,9 +42,7 @@
     }
   },
   "bundle": {
-    "active": true,
-    "targets": ["nsis"],
-    "icon": ["../assets/TokenMeter.ico"],
-    "windows": { "nsis": { "languages": ["SimpChinese", "TradChinese", "English", "Japanese", "Korean"], "displayLanguageSelector": true } }
+    "active": false,
+    "icon": ["../assets/TokenMeter.ico"]
   }
 }

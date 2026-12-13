@@ -1,8 +1,2 @@
--r requirements.txt
-
-pip-audit>=2.10.1,<3
-pyinstaller>=6.22.3,<7
-# 13.0.0 修复已知图像解析漏洞，避免发布流水线安装受影响版本。
+# 仅桌宠构建的图像处理使用 Pillow。主程序使用 npm 与 Cargo 锁文件。
 Pillow>=13.0.0,<14
-# PyInstaller 会收集 setuptools；最低修复版本避免把已知漏洞带入发布环境。
-setuptools>=84.2.1

@@ -24,8 +24,8 @@
 ```powershell
 python -m pip install -r requirements-build.txt
 python scripts/build_vpet.py --output build/vpet-bailong --framework-dependent
-python main.py
+.\build\vpet-bailong\TokenMeter.Pet.exe --data-dir "$PWD\build\bailong-preview" --character bailong --demo
 ```
 
-源码启动会使用本机配置。构建时需要 FFmpeg，可通过 `TOKENMETER_BUILD_FFMPEG` 指定其可执行文件。发布包无需安装 FFmpeg。
+预览使用独立数据目录。构建时需要 FFmpeg，可通过 `TOKENMETER_BUILD_FFMPEG` 指定其可执行文件。发布包无需安装 FFmpeg。
 主程序和桌宠的公开版本号仅在准备发布时统一调整。

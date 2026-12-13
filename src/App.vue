@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t } from './i18n'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watchEffect } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -34,12 +34,14 @@ import {
   message,
   name,
   notify,
+  notices,
   now,
   page,
   pinned,
   prefs,
   providers,
   refresh,
+  rendered,
   save,
   status,
 } from './state'
@@ -102,8 +104,12 @@ onMounted(async () => {
   await win.onFocusChanged(({ payload: focus }) => {
     if (!focus && prefs.value.auto_collapse && overview.value && !dialog.value?.visible) void win.hide()
   })
-  if (await invoke('rendered', { ok: !!document.querySelector('main h1') })) return
+  if (await rendered('main h1')) return
   await listen<string>('pet_error', (e) => notify(e.payload))
+  watchEffect(() => {
+    const titles = ['打开 TokenMeter', '显示/隐藏', '刷新', '设置', '退出'].map(t)
+    void invoke('localize_tray', { titles }).catch(notify)
+  })
   if (prefs.value.updates) void checkUpdates(true)
   if (!accounts.value.length || prefs.value.floating === 'hidden') await win.show()
 })
@@ -189,6 +195,32 @@ onMounted(async () => {
           {{ error(current?.error || data?.warning || '') }}
           <button @click="dialog?.edit(active)">{{ t('编辑连接') }} <ChevronRight /></button>
         </div>
+        <div
+          v-if="
+            active.provider === 'codex' &&
+            prefs.reset_news &&
+            notices.expires &&
+            notices.expires * 1000 > now
+          "
+          class="notice"
+        >
+          <div>
+            <div v-if="notices.reference && notices.reference * 1000 > now">
+              {{ t('公开重置预告') }} · {{ new Date(notices.reference * 1000).toLocaleString() }}
+            </div>
+            <div v-if="notices.estimate && notices.estimate[1] * 1000 > now">
+              {{ t('社区预测') }} ·
+              {{ notices.estimate.map((n) => new Date(n * 1000).toLocaleString()).join(' – ') }}
+            </div>
+            <div v-if="!notices.reference && !notices.estimate && notices.announced">
+              {{ t('上次公开重置') }} · {{ new Date(notices.announced * 1000).toLocaleString() }}
+            </div>
+            <small>{{ t('个人额度以实际刷新为准') }}</small>
+          </div>
+        </div>
+        <div v-if="active.provider === 'deepseek' && notices.peak != null" class="notice">
+          {{ t('北京时间') }} · {{ t(notices.peak ? '高峰时段' : '空闲时段') }}
+        </div>
         <section v-if="data" class="card quota-summary">
           <div v-if="flat" class="dial">
             <Rings :windows="data.windows" />
@@ -227,6 +259,7 @@ onMounted(async () => {
             <div class="muted">{{ data.currency === 'credits' ? t('剩余积分') : t('可用余额') }}</div>
             <strong>{{ amount(data) }}</strong>
           </div>
+          <div v-if="data.unlimited" class="badge">Credits · {{ t('不限量') }}</div>
           <div v-if="Object.keys(data.metrics).length" class="metric-grid">
             <div v-for="(n, k) in data.metrics" :key="k">
               <small>{{ t(labels[k] || k) }}</small>
@@ -242,7 +275,10 @@ onMounted(async () => {
           {{ t('预计') }} {{ duration(current.forecast) }} {{ t('后耗尽额度') }}
         </div>
         <Billing
-          v-if="['codex', 'cursor', 'mimo', 'deepseek', 'nayuto', 'workbuddy'].includes(active.provider)"
+          v-if="
+            !active.fields.CC_SWITCH_ACCOUNT_ID &&
+            ['codex', 'cursor', 'mimo', 'deepseek', 'nayuto', 'workbuddy'].includes(active.provider)
+          "
           :key="active.revision"
         />
         <div class="section-title">

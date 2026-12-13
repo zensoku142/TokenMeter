@@ -17,13 +17,67 @@ import {
   X,
 } from '@lucide/vue'
 import type { Account } from '../types'
-import { choose, config, icon, name, notify, option, page, prefs, providers } from '../state'
+import { choose, config, error, icon, name, notify, option, page, prefs, providers } from '../state'
 
 const visible = ref(false)
 const dialog = ref<HTMLDialogElement>()
 const query = ref('')
 const provider = ref('')
 const saving = ref(false)
+const signingIn = ref(false)
+const verified = ref(false)
+let generation = 0
+function cancelLogin() {
+  generation++
+  if (signingIn.value) void invoke('cancel_login', { provider: provider.value }).catch(notify)
+  signingIn.value = false
+  saving.value = false
+  verified.value = false
+}
+async function signIn() {
+  if (saving.value) return
+  failure.value = ''
+  saving.value = true
+  const key = provider.value
+  const run = ++generation
+  try {
+    if (signingIn.value) {
+      await invoke('finish_login', { provider: key, accountId: current.value?.id, name: title.value })
+      if (run === generation) {
+        close()
+        page.value = 'overview'
+      }
+    } else {
+      await invoke('start_login', { provider: key })
+      if (run !== generation) {
+        await invoke('cancel_login', { provider: key })
+        return
+      }
+      signingIn.value = true
+    }
+  } catch (e) {
+    if (run === generation) failure.value = t(String(e))
+  } finally {
+    if (run === generation) saving.value = false
+  }
+}
+async function verify() {
+  failure.value = ''
+  saving.value = true
+  const run = ++generation
+  try {
+    await invoke('test_connection', {
+      provider: provider.value,
+      accountId: current.value?.id,
+      fields: fields.value,
+    })
+    if (run === generation) verified.value = true
+  } catch (e) {
+    if (run === generation) failure.value = error(String(e))
+  } finally {
+    if (run === generation) saving.value = false
+  }
+}
 const fields = ref<Record<string, string>>({})
 const title = ref('')
 const current = ref<Account>()
@@ -87,6 +141,7 @@ const existing = computed(() =>
   config.value!.accounts.filter((a) => matches(name(a) + ' ' + a.provider)),
 )
 function open() {
+  cancelLogin()
   fields.value = {}
   failure.value = ''
   visible.value = true
@@ -109,6 +164,7 @@ function selectAccount(a: Account) {
   close()
 }
 function close() {
+  cancelLogin()
   dialog.value?.close()
   fields.value = {}
   visible.value = false
@@ -118,7 +174,7 @@ async function browse(k: string) {
   if (path) fields.value[k] = path
 }
 async function submit() {
-  if (saving.value) return
+  if (saving.value || signingIn.value) return
   saving.value = true
   try {
     await invoke('save_connection', {
@@ -151,10 +207,7 @@ defineExpose({ open, edit, visible })
   <dialog ref="dialog" @cancel.prevent="close" @click.self="close">
     <div class="modal">
       <header class="row">
-        <button
-          v-if="provider || removing"
-          @click="open"
-        >
+        <button v-if="provider || removing" @click="open">
           <ArrowLeft />
         </button>
         <h2>
@@ -188,37 +241,57 @@ defineExpose({ open, edit, visible })
         <label
           >{{ t('显示名称') }}<input v-model="title" :placeholder="providers[provider]" maxlength="80"
         /></label>
-        <label v-for="k in definitions[provider]" :key="k"
-          >{{ t(fieldNames[k]) }}
-          <span class="row">
-            <input
-              v-model="fields[k]"
-              :type="secret(k) ? 'password' : 'text'"
-              autocomplete="off"
-              spellcheck="false"
-              :placeholder="
-                secret(k) && current
-                  ? t('留空不修改，清空已输入内容可移除')
-                  : isPath(k)
-                    ? t('自动识别')
-                    : t(fieldNames[k])
-              "
-            />
-            <button
-              type="button"
-              v-if="isPath(k)"
-              class="outline"
-              :title="t('选择路径')"
-              @click="browse(k)"
-            >
-              <FolderOpen />
-            </button>
-          </span>
-        </label>
-        <small>{{ t('密钥保存到 Windows 凭据管理器。') }}</small>
-        <div class="row end">
-          <button class="primary" :disabled="saving"><Check />{{ t('保存并连接') }}</button>
+        <div v-if="['workbuddy', 'mimo', 'deepseek'].includes(provider)" class="row">
+          <button type="button" class="outline" :disabled="saving" @click="signIn">
+            {{ t(signingIn ? '验证并保存' : '网页登录') }}
+          </button>
+          <button v-if="signingIn" type="button" @click="cancelLogin">{{ t('手动填写') }}</button>
         </div>
+        <p v-if="signingIn">{{ t('登录后，在此验证并保存本次会话。') }}</p>
+        <template v-else>
+          <label v-for="k in current?.fields.CC_SWITCH_ACCOUNT_ID ? [] : definitions[provider]" :key="k"
+            >{{ t(fieldNames[k]) }}
+            <span class="row">
+              <input
+                v-model="fields[k]"
+                :disabled="saving"
+                @input="verified = false"
+                :type="secret(k) ? 'password' : 'text'"
+                autocomplete="off"
+                spellcheck="false"
+                :placeholder="
+                  secret(k) && current
+                    ? t('留空不修改，清空已输入内容可移除')
+                    : isPath(k)
+                      ? t('自动识别')
+                      : t(fieldNames[k])
+                "
+              />
+              <button
+                type="button"
+                v-if="isPath(k)"
+                class="outline"
+                :title="t('选择路径')"
+                @click="browse(k)"
+              >
+                <FolderOpen />
+              </button>
+            </span>
+          </label>
+          <small>{{ t('密钥保存到 Windows 凭据管理器。') }}</small>
+          <div class="row end">
+            <button
+              v-if="!current?.fields.CC_SWITCH_ACCOUNT_ID"
+              type="button"
+              class="outline"
+              :disabled="saving"
+              @click="verify"
+            >
+              {{ t(verified ? '验证通过' : '测试连接') }}
+            </button>
+            <button class="primary" :disabled="saving"><Check />{{ t('保存并连接') }}</button>
+          </div>
+        </template>
       </form>
       <template v-else>
         <div class="search row">
@@ -228,7 +301,9 @@ defineExpose({ open, edit, visible })
         <div class="entry row" v-for="a in existing" :key="a.id">
           <button
             class="pick"
-            :disabled="a.profile && !prefs.multi"
+            :disabled="
+              (a.profile && !prefs.multi) || (!!a.fields.CC_SWITCH_ACCOUNT_ID && !prefs.cc_switch)
+            "
             @click="selectAccount(a)"
           >
             <img class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />{{ name(a) }}
@@ -255,11 +330,16 @@ defineExpose({ open, edit, visible })
           <button
             v-for="id in results"
             :key="id"
-            @click="edit(prefs.multi ? undefined : config?.accounts.find((a) => a.provider === id), id)"
+            @click="
+              edit(
+                prefs.multi ? undefined : config?.accounts.find((a) => a.provider === id && !a.profile),
+                id,
+              )
+            "
           >
             <img class="logo" :class="id" :src="icon(id)" alt="" />{{ t(providers[id]) }}
             <ChevronRight
-              v-if="!prefs.multi && config?.accounts.some((a) => a.provider === id)"
+              v-if="!prefs.multi && config?.accounts.some((a) => a.provider === id && !a.profile)"
               class="push"
             />
             <CirclePlus v-else class="push" />

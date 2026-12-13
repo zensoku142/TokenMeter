@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import { computed, onMounted, ref, watch } from 'vue'
-import { getCurrentWindow, currentMonitor, LogicalSize, PhysicalPosition } from '@tauri-apps/api/window'
+import {
+  getCurrentWindow,
+  currentMonitor,
+  availableMonitors,
+  LogicalSize,
+  PhysicalPosition,
+} from '@tauri-apps/api/window'
 import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 import {
@@ -12,10 +18,12 @@ import {
   duration,
   icon,
   name,
+  notices,
   now,
   option,
   pinned,
   prefs,
+  rendered,
   save,
   status,
 } from '../state'
@@ -23,6 +31,7 @@ import type { Account } from '../types'
 import Rings from './Rings.vue'
 
 const pet = ref(false)
+const hiddenByTray = ref(false)
 const win = getCurrentWindow()
 const ball = computed(() => prefs.value.floating === 'ball')
 const horizontal = computed(() => prefs.value.floating === 'pill')
@@ -39,6 +48,7 @@ let moving = false
 
 async function resize() {
   if (
+    hiddenByTray.value ||
     prefs.value.floating === 'hidden' ||
     !items.value.length ||
     (pet.value && !prefs.value.pet_show_ball)
@@ -54,25 +64,42 @@ async function resize() {
   await win.show()
 }
 async function restore() {
-  const saved = localStorage.getItem(positionKey)
-  const monitor = await currentMonitor()
+  let saved: number[] = []
+  try {
+    const raw = JSON.parse(localStorage.getItem(positionKey) || '[]')
+    if (Array.isArray(raw) && raw.length === 2 && raw.every(Number.isFinite)) saved = raw
+  } catch {
+    // 屏幕坐标损坏时回到默认位置，不能让整个悬浮窗初始化失败。
+  }
+  const screens = await availableMonitors()
+  const target = screens.find(
+    ({ workArea: { position: p, size: s } }) =>
+      saved[0] >= p.x && saved[0] < p.x + s.width && saved[1] >= p.y && saved[1] < p.y + s.height,
+  )
+  const monitor = target || (await currentMonitor()) || screens[0]
   if (!monitor) return
-  const { position, size } = monitor.workArea
-  const point = saved
-    ? JSON.parse(saved)
-    : [position.x + size.width - 155, position.y + size.height * 0.35]
-  await win.setPosition(new PhysicalPosition(Math.round(point[0]), Math.round(point[1])))
-  if (!(await currentMonitor()))
-    await win.setPosition(new PhysicalPosition(position.x + 40, position.y + 40))
+  const { position, size: area } = monitor.workArea
+  const width =
+    (ball.value ? size.value : horizontal.value ? length.value : size.value + 12) * monitor.scaleFactor
+  const height =
+    (ball.value ? size.value : horizontal.value ? size.value + 12 : length.value) * monitor.scaleFactor
+  // 保存物理坐标，按目标屏幕 DPI 约束逻辑尺寸。断开副屏后要恢复到可见工作区。
+  const [x, y] = target ? saved : [position.x + area.width - width - 36, position.y + area.height * 0.35]
+  const left = Math.max(position.x, Math.min(x, position.x + area.width - width))
+  const top = Math.max(position.y, Math.min(y, position.y + area.height - height))
+  await win.setPosition(new PhysicalPosition(Math.round(left), Math.round(top)))
 }
 function hint(a?: Account) {
   if (!a) return 'TokenMeter'
   const info = status(a)?.data
   return [
     name(a),
+    ...(a.provider === 'deepseek' && notices.value.peak != null
+      ? [t(notices.value.peak ? '高峰时段' : '空闲时段')]
+      : []),
     ...(info?.windows || []).map(
       (w) =>
-        w.title +
+        t(w.title) +
         ' · ' +
         Math.round(w.remaining) +
         '%' +
@@ -155,7 +182,18 @@ function wheel(e: WheelEvent) {
   if (e.ctrlKey) save({ size: Math.min(124, Math.max(72, prefs.value.size + (e.deltaY < 0 ? 4 : -4))) })
 }
 onMounted(async () => {
-  if (await invoke('rendered', { ok: !!document.querySelector('.float svg') })) return
+  if (await rendered('.float svg')) return
+  await listen('toggle_float', () => {
+    if (
+      prefs.value.floating === 'hidden' ||
+      !items.value.length ||
+      (pet.value && !prefs.value.pet_show_ball)
+    ) {
+      void invoke('show_panel', { page: 'settings' })
+      return
+    }
+    hiddenByTray.value = !hiddenByTray.value
+  })
   await listen<boolean>('pet_active', (e) => {
     pet.value = e.payload
   })
@@ -165,10 +203,13 @@ onMounted(async () => {
   await win.onMoved(({ payload: p }) => {
     if (!dock) localStorage.setItem(positionKey, JSON.stringify([p.x, p.y]))
   })
-  watch([size, length, pet, () => prefs.value.pet_show_ball, () => prefs.value.floating], () => {
-    enter()
-    void resize()
-  })
+  watch(
+    [size, length, pet, hiddenByTray, () => prefs.value.pet_show_ball, () => prefs.value.floating],
+    () => {
+      enter()
+      void resize()
+    },
+  )
 })
 </script>
 <template>

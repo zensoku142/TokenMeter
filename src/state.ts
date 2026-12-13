@@ -58,6 +58,14 @@ export function status(a?: Account) {
   return item && item.revision === a?.revision ? item : undefined
 }
 export const current = computed(() => status(active.value))
+interface Notices {
+  peak?: boolean
+  reference?: number
+  estimate?: [number, number]
+  announced?: number
+  expires?: number
+}
+export const notices = ref<Notices>({})
 export const message = ref('')
 export const now = ref(Date.now())
 export const page = ref('overview')
@@ -71,12 +79,30 @@ export function notify(text: unknown) {
     message.value = ''
   }, 4200)
 }
+export async function rendered(selector: string) {
+  const ready = () => {
+    const box = document.querySelector(selector)?.getBoundingClientRect()
+    return !!box && box.width > 0 && box.height > 0
+  }
+  const off = await listen('render-check', () => {
+    off()
+    void invoke('rendered', { ok: ready(), echoed: true })
+  })
+  const smoke = await invoke<boolean>('rendered', { ok: ready(), echoed: false })
+  if (!smoke) off()
+  return smoke
+}
 export async function start() {
   await listen<Config>('configuration', (e) => (config.value = e.payload))
   await listen<[string, Status]>('reading', (e) => {
     const [id, item] = e.payload
+    // 已切号的旧任务可能在新快照之后回调，丢弃它以免有效的新值被挤掉。
+    if (config.value && !config.value.accounts.some((a) => a.id === id && a.revision === item.revision))
+      return
     readings.value[id] = item
   })
+  await listen<Notices>('notices', (e) => (notices.value = e.payload))
+  notices.value = await invoke<Notices>('notices')
   config.value = await invoke<Config>('configuration')
   readings.value = { ...(await invoke<Record<string, Status>>('snapshots')), ...readings.value }
   const media = matchMedia('(prefers-color-scheme: dark)')
@@ -123,6 +149,7 @@ export function compact(n: number) {
 }
 export function amount(data?: Reading, short = false) {
   if (data?.windows.length) return Math.round(data.windows[0].remaining) + '%'
+  if (data?.unlimited) return short ? '∞' : t('不限量')
   if (data?.balance == null) return '—'
   const value = data.balance
   if (data.currency === 'credits') return short ? compact(value) : value.toLocaleString() + t(' 积分')
@@ -145,6 +172,9 @@ export function error(code: string) {
         AUTH_EXPIRED: t('登录已过期，请重新连接'),
         NOT_CONFIGURED: t('未找到可用凭据，请检查连接'),
         CC_SWITCH_OFFLINE: t('CC Switch 未连接'),
+        CC_SWITCH_NOT_CONFIGURED: t('未找到 CC Switch 托管账户'),
+        CC_SWITCH_NOT_INSTALLED: t('未安装 CC Switch'),
+        CC_SWITCH_RESTART_REQUIRED: t('请先从托盘退出 CC Switch 后重新连接'),
         RATE_LIMITED: t('请求频繁，稍后自动重试'),
         NETWORK_ERROR: t('网络连接失败'),
         NETWORK_TIMEOUT: t('连接超时'),

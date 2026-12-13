@@ -70,13 +70,25 @@ node scripts/package-desktop.mjs --smoke src-tauri/target/debug/TokenMeter.exe
 
 Rust 测试使用合成响应和临时数据库。Playwright 测试使用本机 Chrome 和模拟的桌面调用，测试数据不会进入发布包。可执行文件的 `--smoke-test` 模式等待两个 WebView 都完成渲染，不加载真实用户配置，不访问平台账号。
 
+性能和宿主联调测试需要单独运行。扫描测试自动生成 100 个文件、2 万次请求。宿主测试需要先执行 `python scripts/build_release.py --stage pet` 构建完整包，在临时目录逐个启动三个角色并验证退出。
+
+```powershell
+cargo test --release --manifest-path src-tauri/Cargo.toml scan_performance -- --ignored --nocapture
+cargo test --manifest-path src-tauri/Cargo.toml packaged_host_roundtrip -- --ignored --nocapture
+```
+
 `npm run audit:desktop` 输出依赖树的公告，并检查哪些模块实际进入 WebView 产物。可另行执行 `npm audit` 检查完整开发依赖树。
 
 运行 `npm run package` 构建优化版并使用 Inno Setup 6 打包。可以使用 `ISCC` 环境变量指定编译器。可执行文件输出到 `dist/TokenMeter/`，安装程序和 `SHA256SUMS.txt` 输出到 `dist-installer/`。GitHub Actions 分别使用主程序标签 `vX.Y.Z` 和桌宠标签 `pet-vX.Y.Z`。发布说明在 [release-notes/](release-notes/)。
 
 ### 迁移状态
 
-旧版 Python 源码暂时用于对照平台兼容行为和构建桌宠。新主程序的运行和打包均无需 Python。旧版专用浏览器授权、CC Switch、社区重置消息和 DeepSeek 峰谷时段仍在迁移。第三方接口受登录状态与服务端变更影响，发布前需验证真实账号、覆盖升级和多显示器。
+主程序的运行和打包均无需 Python。独立的桌宠资源构建和可选的状态栏快照脚本仍使用 Python。1.x 的实现可在 Git 历史中查看。
+
+- 多账户模式可以发现 CC Switch 托管的 Codex 账户。在设置中点击连接后，TokenMeter 尝试通过本机专用调试端口向 CC Switch 查询额度。已打开的 CC Switch 可能需要先从托盘退出，账户续期由 CC Switch 负责。
+- MiMo、WorkBuddy 和 DeepSeek 提供独立的网页登录窗口。完成登录后在连接页点击验证并保存。会话无法直接验证时可手动填写。OpenAI API 与 NayutoAI 使用手动授权。
+- DeepSeek 峰谷时段使用北京时间。Codex 社区重置提示默认关闭，启用后从 tibo.cc 读取公开消息。个人额度以实际刷新为准。
+- 真实平台的登录授权、覆盖升级与多显示器行为需在目标设备上复核。
 
 ## 许可与致谢
 

@@ -41,7 +41,7 @@ struct Asset {
     size: u64,
     digest: Option<String>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Info {
     version: String,
     notes: String,
@@ -259,11 +259,35 @@ impl Release {
     }
 }
 
+fn cached_info(path: &Path, now: i64) -> Option<Info> {
+    let bytes = fs::read(path).ok().filter(|v| v.len() < 65536)?;
+    let (at, info): (i64, Info) = serde_json::from_slice(&bytes).ok()?;
+    (now.checked_sub(at)
+        .is_some_and(|age| (0..86400).contains(&age)))
+    .then_some(info)
+}
+
 #[tauri::command]
-pub async fn check_update(preview: bool) -> Result<Info> {
+pub async fn check_update(store: State<'_, Shared>, preview: bool, auto: bool) -> Result<Info> {
+    let dir = store.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // 自动检查沿用 24 小时缓存，通道与当前安装包分别隔离。手动检查及安装前始终重新查询。
+        let receipt = installed_hash()
+            .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            .unwrap_or_else(|| "dev".into());
+        let path = dir.join(format!("update-v2-{VERSION}-{preview}-{receipt}.json"));
+        let now = chrono::Utc::now().timestamp();
+        if auto {
+            if let Some(info) = cached_info(&path, now) {
+                return Ok(info);
+            }
+        }
         let client = client()?;
-        latest(&client, false, preview)?.info(&client)
+        let info = latest(&client, false, preview)?.info(&client)?;
+        if let Ok(data) = serde_json::to_vec(&(now, &info)) {
+            let _ = fs::write(path, data);
+        }
+        Ok(info)
     })
     .await
     .map_err(|_| "检查更新失败")?
@@ -293,22 +317,29 @@ pub async fn install_update(
         if !info.newer || info.version != version || info.hash != hash {
             return Err("发布版本已变化，请重新检查".into());
         }
-        let dir = root.join(format!("v2-{}", uuid::Uuid::new_v4().simple()));
-        let name = format!("TokenMeter-Setup-v{version}-x64.exe");
-        let setup = release.download(&client, &app, &dir, &name, &hash)?;
-        if hash_file(&setup)? != hash {
-            return Err("安装包校验失败".into());
-        }
         let exe = std::env::current_exe().map_err(|_| "无法定位主程序")?;
         let target = exe.parent().ok_or("无法识别安装目录")?;
         if !target.join(".tokenmeter-install-receipt").is_file() {
             return Err("开发版请使用安装包更新".into());
+        }
+        fs::create_dir_all(&root).map_err(|_| "更新目录不可用")?;
+        // 失败、中断及用户取消的下载均由临时目录回收，只有启动成功才保留安装包。
+        let temp = tempfile::Builder::new()
+            .prefix("v2-")
+            .tempdir_in(root)
+            .map_err(|_| "更新目录不可用")?;
+        let dir = temp.path();
+        let name = format!("TokenMeter-Setup-v{version}-x64.exe");
+        let setup = release.download(&client, &app, dir, &name, &hash)?;
+        if hash_file(&setup)? != hash {
+            return Err("安装包校验失败".into());
         }
         Command::new(&setup)
             .args(["/SILENT", "/NORESTART", "/TOKENMETERUPDATE"])
             .arg(format!("/DIR={}", target.display()))
             .spawn()
             .map_err(|_| "安装程序无法启动")?;
+        let _ = temp.keep();
         app.exit(0);
         Ok(())
     })
@@ -348,6 +379,22 @@ mod tests {
             select(releases(), false, true).unwrap().tag_name,
             "v2.0.0-beta.1"
         )
+    }
+    #[test]
+    fn automatic_update_cache_expires_and_rejects_clock_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.json");
+        let info = Info {
+            version: VERSION.into(),
+            newer: false,
+            size: 1,
+            notes: String::new(),
+            hash: "a".repeat(64),
+        };
+        fs::write(&path, serde_json::to_vec(&(100, &info)).unwrap()).unwrap();
+        assert!(cached_info(&path, 99).is_none());
+        assert!(cached_info(&path, 86499).is_some());
+        assert!(cached_info(&path, 86500).is_none());
     }
     #[test]
     fn ambiguous_checksum_is_rejected() {

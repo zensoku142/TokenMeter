@@ -37,6 +37,8 @@ pub struct History {
     minutes: BTreeMap<String, BTreeMap<u32, Point>>,
     stats: BTreeMap<String, u64>,
     #[serde(default)]
+    expires: Option<i64>,
+    #[serde(default)]
     archives: usize,
 }
 
@@ -185,6 +187,21 @@ impl Source {
                 let data = request(q)?;
                 if !text(&data["metadata"]["stats_error"]).is_empty() {
                     return Err("NO_DATA");
+                }
+                // 套餐有效期与活动数据一同低频查询，辅助接口失败不影响主额度或日用量。
+                if !f("ACCOUNT").is_empty() {
+                    let subscription = request(
+                        client
+                            .get("https://chatgpt.com/backend-api/subscriptions")
+                            .timeout(Duration::from_secs(5))
+                            .header("originator", "Codex Desktop")
+                            .bearer_auth(f("ACCESS_TOKEN"))
+                            .header("ChatGPT-Account-Id", f("ACCOUNT"))
+                            .query(&[("account_id", f("ACCOUNT"))]),
+                    );
+                    if let Ok(info) = subscription {
+                        history.expires = timestamp(&info["active_until"]);
+                    }
                 }
                 let stats = &data["stats"];
                 for b in stats["daily_usage_buckets"]
@@ -428,6 +445,9 @@ pub async fn billing_history(
             .iter()
             .find(|a| a.id == id && config.enabled(a))
             .ok_or(MISSING)?;
+        if account.fields.contains_key("CC_SWITCH_ACCOUNT_ID") {
+            return Err("NO_DATA");
+        }
         if archive {
             if account.profile {
                 return Err("NO_DATA");

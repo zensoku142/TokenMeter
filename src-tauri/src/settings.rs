@@ -127,6 +127,8 @@ pub struct Prefs {
     pub quiet_end: String,
     pub forecast: bool,
     pub updates: bool,
+    pub reset_news: bool,
+    pub pricing: crate::notices::Pricing,
     pub preview: bool,
     pub skipped: String,
     pub pet_preview: bool,
@@ -166,6 +168,8 @@ impl Default for Prefs {
             quiet_end: "08:00".into(),
             forecast: false,
             updates: true,
+            reset_news: false,
+            pricing: Default::default(),
             preview: false,
             skipped: String::new(),
             pet_preview: false,
@@ -223,6 +227,18 @@ fn legacy(dir: &Path) -> Config {
     copy("ACTIVE_PROVIDER", &mut p.active);
     copy("UI_THEME", &mut p.theme);
     copy("UI_LANGUAGE", &mut p.language);
+    if matches!(p.active.as_str(), "gemini" | "gemini_web") {
+        p.active = "antigravity".into();
+    }
+    let opacity = if p.theme == "light" {
+        "UI_LIGHT_PANEL_OPACITY"
+    } else {
+        "UI_DARK_PANEL_OPACITY"
+    };
+    p.opacity = old[opacity]
+        .as_u64()
+        .unwrap_or(p.opacity as u64)
+        .clamp(70, 100) as u8;
     copy("FLOATING_STYLE", &mut p.floating);
     copy("QUOTA_QUIET_START", &mut p.quiet_start);
     copy("QUOTA_QUIET_END", &mut p.quiet_end);
@@ -266,6 +282,8 @@ fn legacy(dir: &Path) -> Config {
     if let Some(path) = old["CODEX_HOME"].as_str().filter(|v| !v.is_empty()) {
         p.roots.insert("codex".into(), path.into());
     }
+    p.pricing.migrate(&old);
+    p.reset_news = old["CODEX_RESET_ALERT_ENABLED"] == true;
     p.preview = old["UPDATE_CHANNEL"] == "prerelease";
     p.pet_preview = old["PET_UPDATE_CHANNEL"] == "prerelease";
     p.pet_show_ball = old["VPET_SHOW_BALL"] == true;
@@ -342,13 +360,27 @@ fn legacy(dir: &Path) -> Config {
             ..Default::default()
         });
     }
+    if let Some(pins) = layout["pinned_providers"].as_array() {
+        // 继承用户的排序，避免导入后被注册表顺序覆盖。
+        accounts.sort_by_key(|account| {
+            pins.iter()
+                .position(|id| id == &account.provider)
+                .unwrap_or(usize::MAX)
+        });
+    }
     if let Some(list) =
         read_json(&dir.join("account-profiles.json")).and_then(|v| v.as_array().cloned())
     {
         for entry in list {
             let get = |field: &str| entry[field].as_str().unwrap_or_default().to_owned();
-            let provider = get("provider");
+            let mut provider = get("provider");
+            if matches!(provider.as_str(), "gemini" | "gemini_web") {
+                provider = "antigravity".into();
+            }
             let identifier = get("id");
+            if accounts.iter().any(|a| a.id == identifier) {
+                continue;
+            }
             let revision = get("revision");
             if !PROVIDERS.contains(&provider.as_str())
                 || [&identifier, &revision]
@@ -360,8 +392,18 @@ fn legacy(dir: &Path) -> Config {
             let fields = public_fields(&provider)
                 .iter()
                 .filter_map(|&field| {
-                    entry["fields"][field]
+                    let source = if entry["provider"] == "gemini_web" && field == "WEB_MAGPIE_USER"
+                    {
+                        "MAGPIE_USER"
+                    } else {
+                        field
+                    };
+                    if entry["provider"] == "gemini_web" && field == "MAGPIE_USER" {
+                        return None;
+                    }
+                    entry["fields"][source]
                         .as_str()
+                        .filter(|v| !v.is_empty())
                         .map(|v| (field.into(), v.into()))
                 })
                 .collect();
@@ -419,12 +461,30 @@ impl Store {
         let dir = crate::storage::resolve(dir)?;
         fs::create_dir_all(&dir).map_err(|_| "数据目录不可写")?;
         let path = dir.join("tokenmeter-v2.json");
-        let config = if path.exists() {
+        let mut config: Config = if path.exists() {
             serde_json::from_value(read_json(&path).ok_or("无法读取 2.0 设置")?)
                 .map_err(|_| "设置格式不兼容，请保留原文件")?
         } else {
             legacy(&dir)
         };
+        // 角色也可以在主桌宠右键菜单切换；重启时沿用宿主最后保存的选择。
+        if let Some(first) = config.prefs.pets.first_mut() {
+            if let Some(layout) = read_json(&dir.join("vpet/layout.json")) {
+                if let Some(role) = layout["character"]
+                    .as_str()
+                    .filter(|r| matches!(*r, "vpet" | "whale" | "bailong"))
+                {
+                    let folder = if role == "vpet" { "vup" } else { role };
+                    if dir
+                        .join("extensions/vpet/resources/pet")
+                        .join(folder)
+                        .is_dir()
+                    {
+                        *first = role.into();
+                    }
+                }
+            }
+        }
         let store = Arc::new(Self {
             dir,
             config: Mutex::new(config),
@@ -467,7 +527,9 @@ impl Store {
             return Err(error);
         }
         *state = next;
-        let _ = app.emit("configuration", &*state);
+        for label in ["main", "floating"] {
+            let _ = app.emit_to(label, "configuration", &*state);
+        }
         Ok(())
     }
 }
@@ -503,7 +565,8 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
             v[key] = value.clone();
         }
         let p: Prefs = serde_json::from_value(v).map_err(|_| "设置格式无效")?;
-        if p.pets.len() > 36
+        if !p.pricing.valid()
+            || p.pets.len() > 36
             || p.pets
                 .iter()
                 .any(|r| !matches!(r.as_str(), "vpet" | "whale" | "bailong"))
@@ -587,7 +650,10 @@ pub fn save_connection(
             id: id(),
             provider: provider.clone(),
             pinned: true,
-            profile: config.accounts.iter().any(|a| a.provider == provider),
+            profile: config
+                .accounts
+                .iter()
+                .any(|a| a.provider == provider && !a.profile),
             ..Default::default()
         });
         if index.is_none() && account.profile && !config.prefs.multi {
@@ -643,4 +709,48 @@ pub fn remove_connection(app: AppHandle, store: State<Shared>, id: String) -> Re
         account.cleanup()
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn imports_only_public_fields_preserving_legacy_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        // 仅模拟有明确本机路径的条目，其余平台禁用。测试不访问 Windows 凭据。
+        let disabled: Vec<_> = PROVIDERS
+            .iter()
+            .copied()
+            .filter(|p| !matches!(*p, "codex" | "claude"))
+            .collect();
+        let old = json!({"DISABLED_PROVIDER_IDS":disabled,"CODEX_HOME":"C:/sample","CLAUDE_STATUSLINE_FILE":"C:/sample/snapshot.json",
+            "ACTIVE_PROVIDER":"claude","UI_THEME":"light","UI_LIGHT_PANEL_OPACITY":84,"REFRESH_INTERVAL":90000,"BACKGROUND_PROVIDER_IDS":["codex"]});
+        fs::write(dir.join("config.json"), old.to_string()).unwrap();
+        fs::write(
+            dir.join("panel-layout.json"),
+            json!({"pinned_providers":["claude","codex"]}).to_string(),
+        )
+        .unwrap();
+        let profile = json!({"id":"a".repeat(32),"revision":"b".repeat(32),"provider":"gemini_web","name":"test","fields":{"MAGPIE_USER":"example","unexpected":"private-marker"}});
+        fs::write(
+            dir.join("account-profiles.json"),
+            json!([profile, profile]).to_string(),
+        )
+        .unwrap();
+        let config = legacy(dir);
+        assert_eq!(config.prefs.active, "claude");
+        assert_eq!(config.prefs.interval, 90);
+        assert_eq!(config.prefs.opacity, 84);
+        assert_eq!(config.accounts.len(), 3);
+        assert_eq!(config.accounts[0].id, "claude");
+        assert!(config.accounts[1].background);
+        assert_eq!(config.accounts[2].fields["WEB_MAGPIE_USER"], "example");
+        assert!(!serde_json::to_string(&config)
+            .unwrap()
+            .contains("private-marker"));
+        assert_eq!(read_json(&dir.join("config.json")).unwrap(), old)
+    }
 }
