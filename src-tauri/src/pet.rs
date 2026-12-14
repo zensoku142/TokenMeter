@@ -98,7 +98,7 @@ fn extract(archive: &Path, dest: &Path) -> Result<()> {
         let name = item.enclosed_name().ok_or("桌宠文件路径错误")?;
         // Windows 还需排除 NTFS 数据流和链接，解压仅面向全新的暂存目录。
         if item.is_symlink()
-            || item.name().contains(':')
+            || item.name().map_err(|_| "桌宠文件路径错误")?.contains(':')
             || name
                 .components()
                 .any(|c| !matches!(c, std::path::Component::Normal(_)))
