@@ -61,10 +61,7 @@ design-qa.md
 /pytest.ini
 /requirements-dev.txt
 
-# 官网及其素材生成工具独立于桌面应用。
-/site/
-/.github/workflows/pages.yml
-/scripts/check_pages.py
+# 官网与 README 共用发布截图，临时生成工具不入库。
 /scripts/render_site_localized_panels.py
 /README.*.md
 

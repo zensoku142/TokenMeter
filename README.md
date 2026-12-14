@@ -10,13 +10,29 @@
 
 <p align="center">
   <a href="https://github.com/zensoku142/TokenMeter/releases/latest"><strong>下载 Windows 版</strong></a> ·
+  <a href="https://zensoku142.github.io/TokenMeter/">产品官网</a> ·
   <a href="https://github.com/zensoku142/TokenMeter/releases">发布说明</a> ·
   <a href="https://github.com/zensoku142/TokenMeter/discussions">反馈与讨论</a>
 </p>
 
 ## TokenMeter v2.0.0
 
-TokenMeter 在 Windows 桌面显示 AI 平台的可用额度、重置时间和费用。2.0 的主程序使用 Rust、Tauri 2、Vue 3 和 TypeScript，图表与悬浮窗使用本地 WebView2 渲染。可选桌宠继续使用独立的 C# 宿主。
+在 Windows 桌面查看 AI 订阅额度、重置时间和 API 费用。收起面板后，用悬浮球查看当前额度，或用细环同时关注多个平台。
+
+<table>
+  <tr>
+    <th width="33%">订阅额度与 Token 预估</th>
+    <th width="33%">API 费用与分时用量</th>
+    <th width="33%">本机统计与筛选</th>
+  </tr>
+  <tr>
+    <td valign="top"><a href="site/assets/panel-light.webp"><img src="site/assets/panel-light.webp" alt="Codex 每周额度、剩余 Token 预估和年度热力图" width="320"></a></td>
+    <td valign="top"><a href="site/assets/panel-deepseek.webp"><img src="site/assets/panel-deepseek.webp" alt="DeepSeek 当日费用、账户余额和分时用量" width="320"></a></td>
+    <td valign="top"><a href="site/assets/panel-analytics.webp"><img src="site/assets/panel-analytics.webp" alt="本机统计按时间、项目和模型查看用量" width="320"></a></td>
+  </tr>
+</table>
+
+<p align="center">以上为 2.0 界面与演示数据，点击可查看原图。另见 <a href="site/assets/panel-dark.webp">深色面板</a> · <a href="site/assets/panel-token-speed.webp">输出速度</a> · <a href="site/assets/ball-light.png">悬浮球</a> · <a href="site/assets/light-ring.png">细环</a></p>
 
 [下载 Windows x64 安装包](https://github.com/zensoku142/TokenMeter/releases/download/v2.0.0/TokenMeter-Setup-v2.0.0-x64.exe) · [查看发布说明和校验文件](https://github.com/zensoku142/TokenMeter/releases/tag/v2.0.0)
 
@@ -52,6 +68,8 @@ TokenMeter 在 Windows 桌面显示 AI 平台的可用额度、重置时间和�
 - 桌宠可按角色安装、更新、启用多个实例。鲸鱼娘素材仅限非商业使用。详见[桌宠开发说明](pet_host/README.md)和[来源与授权](pet_host/THIRD_PARTY_NOTICES.md)。
 
 ### 开发环境
+
+主程序使用 Rust、Tauri 2、Vue 3 和 TypeScript，图表与悬浮窗使用本地 WebView2 渲染。可选桌宠使用独立的 C# 宿主。
 
 从源码运行还需要 Visual Studio C++ Build Tools、Windows SDK、Rust stable MSVC 和 Node.js 24。
 
