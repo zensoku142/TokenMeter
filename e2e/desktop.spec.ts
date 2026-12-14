@@ -904,6 +904,10 @@ test('all nine provider cards, direct platform navigation and account-specific u
       await page.locator('.trend .segments button').first().click()
       await page.getByText('今日分时', { exact: true }).click()
       await expect(page.locator('.activity-plot .slot')).toHaveCount(24)
+      // 分时图先渲染，ResizeObserver 随后才调整窗口。沿用原有 1px 容差，等尺寸生效再截图。
+      await expect
+        .poll(() => page.locator('main').evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBeLessThanOrEqual(1)
       await page.screenshot({ path: info.outputPath(id + '-minute.png') })
       await check()
     }
