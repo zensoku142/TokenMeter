@@ -9,13 +9,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zensoku142/TokenMeter/releases/latest"><strong>下载 Windows 版</strong></a> ·
+  <a href="https://github.com/zensoku142/TokenMeter/releases/latest"><strong>下载 Windows 正式版</strong></a> ·
   <a href="https://zensoku142.github.io/TokenMeter/">产品官网</a> ·
   <a href="https://github.com/zensoku142/TokenMeter/releases">发布说明</a> ·
   <a href="https://github.com/zensoku142/TokenMeter/discussions">反馈与讨论</a>
 </p>
 
-## TokenMeter v2.0.0
+## TokenMeter v2.0.0 体验版
+
+> 日常使用推荐 [v1.17.3 正式版](https://github.com/zensoku142/TokenMeter/releases/tag/v1.17.3)。以下截图和功能介绍对应 2.0 体验版，仍有已知问题，试用前请备份数据。
 
 在 Windows 桌面查看 AI 订阅额度、重置时间和 API 费用。收起面板后，用悬浮球查看当前额度，或用细环同时关注多个平台。
 
@@ -34,9 +36,9 @@
 
 <p align="center">以上为 2.0 界面与演示数据，点击可查看原图。另见 <a href="site/assets/panel-dark.webp">深色面板</a> · <a href="site/assets/panel-token-speed.webp">输出速度</a> · <a href="site/assets/ball-light.png">悬浮球</a> · <a href="site/assets/light-ring.png">细环</a></p>
 
-[下载 Windows x64 安装包](https://github.com/zensoku142/TokenMeter/releases/download/v2.0.0/TokenMeter-Setup-v2.0.0-x64.exe) · [查看发布说明和校验文件](https://github.com/zensoku142/TokenMeter/releases/tag/v2.0.0)
+[下载 2.0 体验版（Windows x64）](https://github.com/zensoku142/TokenMeter/releases/download/v2.0.0/TokenMeter-Setup-v2.0.0-x64.exe) · [查看发布说明和校验文件](https://github.com/zensoku142/TokenMeter/releases/tag/v2.0.0)
 
-支持 Windows 10 / 11 x64，需要 Microsoft Edge WebView2 Runtime。已安装 1.x 的用户可在应用内检查更新，或退出托盘程序后运行安装包。首次启动会尝试导入旧版设置，建议升级前备份数据目录。
+支持 Windows 10 / 11 x64，需要 Microsoft Edge WebView2 Runtime。如需试用，请先退出托盘程序再运行体验版安装包。首次启动会尝试导入旧版设置，建议升级前备份数据目录。
 
 ### 使用方法
 

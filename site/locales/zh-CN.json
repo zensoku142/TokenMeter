@@ -26,7 +26,7 @@
   "hero_first": "AI 用量与额度",
   "hero_second": "一眼看清",
   "hero_lead": "在 Windows 桌面查看剩余额度、重置时间和 API 费用，按日期和模型对比 Token 用量。",
-  "action_download": "下载 Windows 版",
+  "action_download": "下载正式版",
   "action_github": "查看源码",
   "free": "免费开源",
   "local": "本地存储",
@@ -35,7 +35,7 @@
   "tab_cost": "API 费用",
   "tab_analytics": "本机统计",
   "tab_speed": "输出速度",
-  "preview": "TokenMeter 2.0 · 演示数据",
+  "preview": "TokenMeter 2.0 体验版 · 演示数据",
   "quota_alt": "Codex 每周剩余额度、近 7 天 Token 趋势和活动日历",
   "cost_alt": "DeepSeek 账户余额、每日费用与分时 Token 明细",
   "analytics_alt": "本机统计中按日期和模型对比 Token 用量",
@@ -64,7 +64,7 @@
   "connect_desc": "查询用量会访问对应平台或配置的服务地址，检查更新会访问 GitHub Releases。",
   "start_title": "安装后，连接第一个平台",
   "start_desc": "下载 Windows x64 安装包并运行。首次打开后按 Ctrl + K 选择平台并添加连接。默认每 60 秒刷新一次。",
-  "release_note": "v2.0.0 需要 WebView2。1.x 用户可在应用内检查更新，升级前建议备份数据目录。",
+  "release_note": "正式版为 v1.17.3。截图展示的是 2.0 体验版，仍有已知问题，试用前请备份数据。",
   "docs": "使用说明",
   "feedback": "反馈与讨论",
   "release_notes": "发布说明",
@@ -72,5 +72,6 @@
   "panel_dark_src": "./assets/panel-dark.webp",
   "panel_deepseek_src": "./assets/panel-deepseek.webp",
   "panel_analytics_src": "./assets/panel-analytics.webp",
-  "panel_token_speed_src": "./assets/panel-token-speed.webp"
+  "panel_token_speed_src": "./assets/panel-token-speed.webp",
+  "preview_version": "v2.0.0 体验版"
 }

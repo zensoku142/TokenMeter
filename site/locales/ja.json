@@ -26,7 +26,7 @@
   "hero_first": "AI の利用状況を",
   "hero_second": "ひと目で。",
   "hero_lead": "Windows デスクトップで残りの利用枠、リセット時刻、API 料金を確認。ウィジェットを開くと、日別・モデル別のトークン使用量も比較できます。",
-  "action_download": "Windows 版を入手",
+  "action_download": "安定版をダウンロード",
   "action_github": "ソースコード",
   "free": "無料・オープンソース",
   "local": "ローカル保存",
@@ -35,7 +35,7 @@
   "tab_cost": "API 料金",
   "tab_analytics": "ローカル統計",
   "tab_speed": "生成速度",
-  "preview": "TokenMeter 2.0 · サンプルデータ",
+  "preview": "TokenMeter 2.0 体験版 · サンプルデータ",
   "quota_alt": "Codex の週間残り枠、7 日間のトークン使用量と活動カレンダー",
   "cost_alt": "DeepSeek の残高、日別料金と時間帯別のトークン使用量",
   "analytics_alt": "日別・モデル別のローカルトークン使用量",
@@ -64,7 +64,7 @@
   "connect_desc": "使用量の照会は各サービスまたは指定の接続先に、更新確認は GitHub Releases にアクセスします。",
   "start_title": "最初のサービスを接続",
   "start_desc": "Windows x64 版をインストールし、Ctrl + K でサービスを選んで接続を追加します。既定では 60 秒ごとに更新されます。",
-  "release_note": "v2.0.0 には WebView2 が必要です。1.x をご利用の場合は、データフォルダーをバックアップしてからアプリ内で更新を確認してください。",
+  "release_note": "安定版は v1.17.3 です。画像は 2.0 体験版です。既知の不具合があるため、事前にデータをバックアップしてください。",
   "docs": "使い方",
   "feedback": "フィードバック",
   "release_notes": "リリースノート",
@@ -72,5 +72,6 @@
   "panel_dark_src": "./assets/panel-dark-ja.webp",
   "panel_deepseek_src": "./assets/panel-deepseek-ja.webp",
   "panel_analytics_src": "./assets/panel-analytics-ja.webp",
-  "panel_token_speed_src": "./assets/panel-token-speed-ja.webp"
+  "panel_token_speed_src": "./assets/panel-token-speed-ja.webp",
+  "preview_version": "v2.0.0 体験版"
 }
