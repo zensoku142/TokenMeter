@@ -15,6 +15,53 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
 
+// 合并原来手填和新加入的连续区间。直接处理边界，不按天展开跨年范围。
+#[tauri::command]
+pub fn merge_holidays(current: String, addition: Option<String>) -> Result<String, String> {
+    let mut pricing = Pricing::default();
+    let extra = addition.unwrap_or_else(|| pricing.holidays.clone());
+    pricing.holidays = format!("{current},{extra}");
+    let mut dates = pricing.ranges().ok_or("请检查空闲日期格式及起止顺序")?;
+    dates.sort_unstable();
+    let mut merged: Vec<(NaiveDate, NaiveDate)> = Vec::new();
+    for (start, end) in dates {
+        if let Some(last) = merged.last_mut() {
+            if (start - last.1).num_days() <= 1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged.push((start, end))
+    }
+    Ok(merged
+        .into_iter()
+        .map(|(a, b)| {
+            if a == b {
+                a.to_string()
+            } else {
+                format!("{a}..{b}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(","))
+}
+#[cfg(test)]
+#[test]
+fn merges_dates_without_replacing_custom_ranges() {
+    assert_eq!(
+        merge_holidays(
+            "2026-12-05,2026-12-02".into(),
+            Some("2026-12-01..2026-12-03,2026-12-04".into())
+        )
+        .unwrap(),
+        "2026-12-01..2026-12-05"
+    );
+    assert!(merge_holidays("2026-12-31".into(), None)
+        .unwrap()
+        .ends_with("2026-12-31"));
+    assert!(merge_holidays("".into(), Some("2026-03-05..2026-02-05".into())).is_err());
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Pricing {
@@ -53,8 +100,8 @@ impl Pricing {
             *self = Self::default()
         }
     }
-    fn holiday(&self, day: NaiveDate) -> Option<bool> {
-        let mut matched = false;
+    fn ranges(&self) -> Option<Vec<(NaiveDate, NaiveDate)>> {
+        let mut ranges = Vec::new();
         for entry in self
             .holidays
             .split([',', '，', ';', '；', '\n'])
@@ -70,9 +117,16 @@ impl Pricing {
             if start > end {
                 return None;
             }
-            matched |= (start..=end).contains(&day);
+            ranges.push((start, end));
         }
-        Some(matched)
+        Some(ranges)
+    }
+    fn holiday(&self, day: NaiveDate) -> Option<bool> {
+        Some(
+            self.ranges()?
+                .iter()
+                .any(|(start, end)| start <= &day && &day <= end),
+        )
     }
     pub fn valid(&self) -> bool {
         let [[a, b], [c, d]] = &self.periods;
@@ -232,7 +286,7 @@ pub fn start(app: AppHandle) {
             let mut old = shared.lock().unwrap();
             if *old != state {
                 *old = state.clone();
-                for label in ["main", "floating"] {
+                for label in ["main", "floating", "ring-details"] {
                     let _ = app.emit_to(label, "notices", &state);
                 }
             }

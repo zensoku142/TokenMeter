@@ -6,22 +6,25 @@ import {
   currentMonitor,
   availableMonitors,
   LogicalSize,
+  PhysicalSize,
   PhysicalPosition,
 } from '@tauri-apps/api/window'
-import { listen } from '@tauri-apps/api/event'
+import { listen, emitTo } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 import {
   active,
   amount,
   choose,
-  config,
+  accounts,
   duration,
   icon,
   name,
   notices,
   now,
-  option,
-  pinned,
+  refresh,
+  railItems,
+  reorderEntries,
+  applySurface,
   prefs,
   rendered,
   save,
@@ -29,47 +32,134 @@ import {
 } from '../state'
 import type { Account } from '../types'
 import Rings from './Rings.vue'
+import { railOutline, railPlacement } from '../railGeometry'
+import { clock, money, quotaPercent, compactQuotas, tone } from '../metrics'
 
+const expanded = ref(false)
 const pet = ref(false)
 const hiddenByTray = ref(false)
 const win = getCurrentWindow()
+const liquid = ref<InstanceType<typeof Rings>[]>([])
+let lastBallX: number | undefined
 const ball = computed(() => prefs.value.floating === 'ball')
-const horizontal = computed(() => prefs.value.floating === 'pill')
-const items = computed(() => (ball.value ? [active.value] : pinned.value))
-const size = computed(() => (ball.value ? prefs.value.size : Math.round(prefs.value.size * 0.56)))
-const length = computed(() => (size.value + 6) * items.value.length + 6)
-const positionKey = 'tokenmeter.window.floating'
+const rail = computed(() => prefs.value.floating === 'light_ring')
+const items = computed(() => (rail.value ? railItems.value : [active.value]))
+const width = computed(() => (rail.value ? prefs.value.ring_width || 58 : prefs.value.size))
+const reading = computed(() => status(active.value)?.data)
+const quota = computed(() => reading.value?.windows[0])
+const subscription = computed(() =>
+  ['codex', 'claude', 'cursor', 'antigravity', 'workbuddy'].includes(active.value?.provider || ''),
+)
+const primaryValue = computed(() =>
+  subscription.value
+    ? amount(reading.value, true, active.value?.provider).replace('—', '--')
+    : money(reading.value?.metrics.today_cost, reading.value?.currency),
+)
+const resetClock = computed(() =>
+  quota.value && (quota.value.minutes === 300 || quota.value.title === '5h') && quota.value.reset
+    ? clock(quota.value.reset, 'clock', active.value?.provider === 'codex')
+    : '',
+)
+const peak = computed(() => active.value?.provider === 'deepseek' && notices.value.peak)
+const edge = ref<'left' | 'right' | ''>('right')
+const rows = ref<HTMLElement>()
+const contentHeight = ref(0)
+const shapeHeight = ref(88)
+const shape = computed(() => (rail.value ? railOutline(width.value, shapeHeight.value, edge.value) : []))
+const outline = computed(() => shape.value.map(([x, y]) => x * 100 + '% ' + y * 100 + '%').join(','))
+// 细环和悬浮球的宽高差异很大，不能让切换样式覆盖另一种样式的停靠坐标。
+const positionKey = computed(() =>
+  rail.value ? 'tokenmeter.window.rail' : 'tokenmeter.window.floating',
+)
 const order = ref<Account>()
 let hideTimer: number
+let settleTimer: number
 let dock: PhysicalPosition | undefined
 let origin: number[] | undefined
 let held: number
 let moving = false
-
-async function resize() {
-  if (
+let restorePending = false
+let applying = false
+let pending = false
+let lastPosition: { x: number; y: number } | undefined
+const hidden = computed(
+  () =>
+    expanded.value ||
     hiddenByTray.value ||
     prefs.value.floating === 'hidden' ||
     !items.value.length ||
-    (pet.value && !prefs.value.pet_show_ball)
-  )
-    return win.hide()
-  const side = size.value + 12
-  await win.setSize(
-    new LogicalSize(
-      ball.value ? size.value : horizontal.value ? length.value : side,
-      ball.value ? size.value : horizontal.value ? side : length.value,
-    ),
-  )
-  await win.show()
+    (pet.value && !prefs.value.pet_show_ball),
+)
+
+function settle() {
+  clearTimeout(settleTimer)
+  settleTimer = window.setTimeout(() => void resize(), 75)
+}
+
+async function resize() {
+  pending = true
+  if (applying) return
+  applying = true
+  try {
+    // WebView 尺寸、平台列表与显隐事件可以交错到达，串行应用并在结束前再读最新状态。
+    while (pending) {
+      pending = false
+      if (hidden.value) {
+        await win.hide()
+        continue
+      }
+      // 切换样式可能发生在设置页打开时，等重新显示后再按新样式恢复位置。
+      if (restorePending) {
+        restorePending = false
+        await restore()
+      }
+      if (rail.value && (await invoke<boolean>('window_dragging'))) {
+        settle()
+        continue
+      }
+      const screen = await currentMonitor()
+      const measured = rows.value?.getBoundingClientRect().height || contentHeight.value
+      if (rail.value && screen && measured) {
+        const [pos, box] = await Promise.all([win.outerPosition(), win.outerSize()])
+        const target = railPlacement(
+          screen.workArea,
+          screen.scaleFactor,
+          pos,
+          box.width,
+          width.value,
+          measured,
+        )
+        edge.value = target.edge
+        shapeHeight.value = target.height / screen.scaleFactor
+        if (box.width !== target.width || box.height !== target.height)
+          await win.setSize(new PhysicalSize(target.width, target.height))
+        lastPosition = target
+        if (pos.x !== target.x || pos.y !== target.y)
+          await win.setPosition(new PhysicalPosition(target.x, target.y))
+        localStorage.setItem(positionKey.value, JSON.stringify([target.x, target.y]))
+      } else {
+        shapeHeight.value = rail.value ? Math.max(1, measured) + (edge.value ? 44 : 16) : width.value
+        await win.setSize(new LogicalSize(width.value, shapeHeight.value))
+      }
+      if (hidden.value || pending) continue
+      await applySurface(shape.value)
+      if (!hidden.value && !pending && !(await win.isVisible())) await win.show()
+    }
+  } finally {
+    applying = false
+  }
 }
 async function restore() {
   let saved: number[] = []
   try {
-    const raw = JSON.parse(localStorage.getItem(positionKey) || '[]')
+    const raw = JSON.parse(
+      localStorage.getItem(positionKey.value) ||
+        localStorage.getItem('tokenmeter.window.floating') ||
+        '[]',
+    )
     if (Array.isArray(raw) && raw.length === 2 && raw.every(Number.isFinite)) saved = raw
   } catch {
-    // 屏幕坐标损坏时回到默认位置，不能让整个悬浮窗初始化失败。
+    // 屏幕坐标损坏时使用初始位置，不能阻止悬浮窗显示。
   }
   const screens = await availableMonitors()
   const target = screens.find(
@@ -79,16 +169,65 @@ async function restore() {
   const monitor = target || (await currentMonitor()) || screens[0]
   if (!monitor) return
   const { position, size: area } = monitor.workArea
-  const width =
-    (ball.value ? size.value : horizontal.value ? length.value : size.value + 12) * monitor.scaleFactor
-  const height =
-    (ball.value ? size.value : horizontal.value ? size.value + 12 : length.value) * monitor.scaleFactor
-  // 保存物理坐标，按目标屏幕 DPI 约束逻辑尺寸。断开副屏后要恢复到可见工作区。
-  const [x, y] = target ? saved : [position.x + area.width - width - 36, position.y + area.height * 0.35]
-  const left = Math.max(position.x, Math.min(x, position.x + area.width - width))
-  const top = Math.max(position.y, Math.min(y, position.y + area.height - height))
+  const w = width.value * monitor.scaleFactor
+  const h =
+    (rail.value ? (rows.value?.getBoundingClientRect().height || 0) + 44 : width.value) *
+    monitor.scaleFactor
+  const [x, y] = target
+    ? saved
+    : [
+        position.x + area.width - w - (rail.value ? 0 : 36),
+        position.y + (area.height - h) * (rail.value ? 0.5 : 0.35),
+      ]
+  const left = Math.max(position.x, Math.min(x, position.x + area.width - w))
+  const top = Math.max(position.y, Math.min(y, position.y + area.height - h))
   await win.setPosition(new PhysicalPosition(Math.round(left), Math.round(top)))
 }
+function ringState(a: Account) {
+  const s = status(a)
+  if (s?.error || s?.data?.warning || !s?.data?.at || s.loading) return 'stale'
+  const primary = s.data.windows[0]
+  return primary ? tone(primary) : 'normal'
+}
+const measure = document.createElement('canvas').getContext('2d')!
+const ringText = computed(() => {
+  const entries: Record<string, { text: string; size: string }> = {}
+  if (!rail.value) return entries
+  const available = width.value - (width.value < 58 ? 8 : 14)
+  for (const a of railItems.value) {
+    const data = status(a)?.data
+    const pct = data?.windows[0]?.remaining
+    const text =
+      pct != null
+        ? quotaPercent(pct)
+        : amount(data, false, a.provider)
+            .replace('—', '--')
+            .replace(/ 积分$/, '')
+    const shorter =
+      pct == null
+        ? amount(data, true, a.provider).replace('—', '--')
+        : pct > 0 && pct < 1
+          ? '<1%'
+          : pct > 99 && pct < 100
+            ? '>99%'
+            : Math.round(pct) + '%'
+    // 先缩小字号再压缩数字，避免窄栏把百分号或金额小数截掉。
+    let fitted = false
+    for (const label of [text, shorter]) {
+      for (let font = 14; font >= (width.value < 58 ? 10 : 12); font--) {
+        measure.font = '600 ' + font + 'px "Segoe UI"'
+        if (measure.measureText(label).width <= available) {
+          entries[a.id] = { text: label, size: font + 'px' }
+          fitted = true
+          break
+        }
+      }
+      if (fitted) break
+    }
+    if (!fitted) entries[a.id] = { text: shorter, size: '10px' }
+  }
+  return entries
+})
 function hint(a?: Account) {
   if (!a) return 'TokenMeter'
   const info = status(a)?.data
@@ -107,6 +246,37 @@ function hint(a?: Account) {
     ),
   ].join('\n')
 }
+let previewTimer = 0
+let preparing = false
+let ready = false
+let target: { id: string; top: number } | undefined
+function dismiss(immediate = true) {
+  clearTimeout(previewTimer)
+  target = undefined
+  if (ready) void emitTo('ring-details', 'ring-target', immediate ? null : { id: '', top: 0 })
+}
+function hover(event: PointerEvent, a?: Account) {
+  if (!a || !rail.value || origin || order.value || event.buttons || hidden.value) return
+  clearTimeout(previewTimer)
+  const row = event.currentTarget as HTMLElement
+  target = { id: a.id, top: row.getBoundingClientRect().top }
+  previewTimer = window.setTimeout(async () => {
+    if (!target || hidden.value) return
+    if (ready) await emitTo('ring-details', 'ring-target', target)
+    else if (!preparing) {
+      preparing = true
+      try {
+        await invoke('prepare_details')
+      } catch {
+        preparing = false
+      }
+    }
+  }, 0)
+}
+function contextMenu() {
+  dismiss()
+  void invoke('compact_menu', { rail: rail.value })
+}
 function enter() {
   window.clearTimeout(hideTimer)
   if (dock) {
@@ -115,8 +285,11 @@ function enter() {
   }
 }
 function leave() {
+  if (rail.value) dismiss(false)
+  // 细环只吸附，不跟随悬浮球的移出隐藏设置。
+  if (rail.value || !prefs.value.edge_hide) return
   hideTimer = window.setTimeout(async () => {
-    if (!prefs.value.edge_hide || moving || order.value || dock) return
+    if (rail.value || hidden.value || !prefs.value.edge_hide || moving || order.value || dock) return
     const screen = await currentMonitor()
     if (!screen) return
     const pos = await win.outerPosition()
@@ -128,7 +301,7 @@ function leave() {
         : pos.x + box.width >= p.x + s.width - 10
           ? p.x + s.width - 5
           : pos.x
-    if (x !== pos.x) {
+    if (x !== pos.x && !rail.value && !hidden.value) {
       // 仅隐藏横向大部分窗口，留出可悬停的窄边；还原坐标独立于持久化位置。
       dock = pos
       await win.setPosition(new PhysicalPosition(x, pos.y))
@@ -141,8 +314,9 @@ function cancel() {
   origin = undefined
 }
 function down(e: PointerEvent, a?: Account) {
+  dismiss()
   origin = [e.screenX, e.screenY]
-  if (!ball.value && a)
+  if (rail.value && a)
     held = window.setTimeout(() => {
       order.value = a
     }, 480)
@@ -162,34 +336,83 @@ async function move(e: PointerEvent) {
     await win.startDragging()
   } finally {
     moving = false
+    if (rail.value) settle()
   }
 }
 async function up(a?: Account) {
   clearTimeout(held)
-  if (order.value && a) {
-    await option(order.value, { position: configIndex(a) })
-    order.value = undefined
-  } else if (origin) {
-    if (a) await choose(a)
-    await invoke('show_panel', { page: 'overview' })
-  }
+  const pressed = origin
   origin = undefined
+  if (order.value && a) {
+    await reorderEntries(railItems.value, order.value, a, true)
+    order.value = undefined
+  } else if (pressed) {
+    if (rail.value && a?.profile) {
+      await invoke('show_panel', { page: 'profile:' + a.id })
+      return
+    }
+    // 已连接的余额环只跳转到可见的 Codex 主账户，不能借它打开用户已隐藏的平台。
+    if (rail.value && a?.provider === 'openai' && a.revision) {
+      a = accounts.value.find((item) => item.provider === 'codex' && !item.profile && item.pinned)
+      if (!a) return
+    }
+    if (a?.revision && a.id !== active.value?.id) await choose(a)
+    await invoke('show_panel', { page: a && !a.revision ? 'connect:' + a.provider : 'overview' })
+  }
 }
-function configIndex(a: Account) {
-  return config.value!.accounts.findIndex((item) => item.id === a.id)
-}
+let wheelDelta = 0
 function wheel(e: WheelEvent) {
-  if (e.ctrlKey) save({ size: Math.min(124, Math.max(72, prefs.value.size + (e.deltaY < 0 ? 4 : -4))) })
+  const sign = e.deltaY < 0 ? 1 : -1
+  if (ball.value) save({ size: Math.min(124, Math.max(72, width.value + sign * 4)) })
+  if (rail.value && e.ctrlKey) {
+    e.preventDefault()
+    // WebView 的高精度滚轮一次刻度会分为多个事件，累计到完整刻度才改变宽度。
+    if (order.value) return
+    wheelDelta -= e.deltaMode === 0 ? e.deltaY / 100 : e.deltaY / 3
+    const steps = Math.trunc(wheelDelta)
+    if (!steps) return
+    wheelDelta -= steps
+    save({ ring_width: Math.min(120, Math.max(40, width.value + steps * 2)) })
+  }
 }
 onMounted(async () => {
-  if (await rendered('.float svg')) return
+  if (await rendered('.float')) return
+  await listen('ring-ready', () => {
+    ready = true
+    if (target && !hidden.value) void emitTo('ring-details', 'ring-target', target)
+  })
+  watch([hidden, rail], () => dismiss())
+  await listen<boolean>('panel-visibility', (e) => {
+    expanded.value = e.payload
+    if (expanded.value) {
+      hiddenByTray.value = false
+      clearTimeout(hideTimer)
+    }
+  })
+  expanded.value = await invoke<boolean>('panel_visible')
+  await listen('refresh-float', () => {
+    if (rail.value)
+      railItems.value.forEach((a) => {
+        if (a.revision) void refresh(a.id)
+      })
+    else void refresh()
+  })
   await listen('toggle_float', () => {
+    if (expanded.value) {
+      void invoke('show_panel')
+      return
+    }
     if (
       prefs.value.floating === 'hidden' ||
       !items.value.length ||
       (pet.value && !prefs.value.pet_show_ball)
     ) {
-      void invoke('show_panel', { page: 'settings' })
+      hiddenByTray.value = false
+      void invoke('show_panel', { page: !items.value.length ? 'overview' : 'settings' })
+      return
+    }
+    if (dock) {
+      enter()
       return
     }
     hiddenByTray.value = !hiddenByTray.value
@@ -199,91 +422,327 @@ onMounted(async () => {
   })
   pet.value = (await invoke<{ active: boolean }>('pet_state')).active
   await restore()
-  await resize()
+  const observer = new ResizeObserver(([entry]) => {
+    if (rail.value) contentHeight.value = entry.contentRect.height
+  })
+  if (rows.value) observer.observe(rows.value)
   await win.onMoved(({ payload: p }) => {
-    if (!dock) localStorage.setItem(positionKey, JSON.stringify([p.x, p.y]))
+    if (dock || expanded.value) return
+    if (ball.value) {
+      if (lastBallX != null) liquid.value[0]?.nudge(p.x - lastBallX)
+      lastBallX = p.x
+    }
+    if (rail.value) {
+      // 不为程序自己发出的定位消息再触发一次吸附。
+      if (p.x === lastPosition?.x && p.y === lastPosition?.y) return
+      lastPosition = undefined
+      settle()
+    } else localStorage.setItem(positionKey.value, JSON.stringify([p.x, p.y]))
+  })
+  await win.onScaleChanged(settle)
+  watch(rail, () => {
+    restorePending = true
   })
   watch(
-    [size, length, pet, hiddenByTray, () => prefs.value.pet_show_ball, () => prefs.value.floating],
+    [
+      width,
+      contentHeight,
+      hidden,
+      () => prefs.value.floating,
+      () => prefs.value.glass,
+      () => prefs.value.edge_hide,
+    ],
     () => {
       enter()
       void resize()
     },
+    { flush: 'post' },
   )
+  await resize()
 })
 </script>
 <template>
   <div
     class="float"
-    :class="{ ball, horizontal }"
-    @wheel.prevent="wheel"
+    :class="{ ball, rail, peak, [edge]: rail }"
+    :style="rail ? { clipPath: 'polygon(' + outline + ')' } : undefined"
+    @pointerdown.left.self="down($event)"
+    @pointerup.left.self="cancel"
+    @wheel="wheel"
     @pointerenter="enter"
     @pointerleave="leave"
     @pointermove="move"
-    @contextmenu.prevent="invoke('show_panel', { page: 'settings' })"
     @pointercancel="cancel"
+    @contextmenu.prevent="contextMenu"
   >
-    <button
-      v-for="a in items"
-      :key="a?.id || 'empty'"
-      :title="hint(a)"
-      :class="{ moving: order && order.id === a?.id }"
-      :style="{ width: size + 'px', height: size + 'px', fontSize: size + 'px' }"
-      @pointerdown.left="down($event, a)"
-      @pointerup.left="up(a)"
-    >
-      <Rings :windows="status(a)?.data?.windows || []" />
-      <img v-if="a" class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />
-      <b>{{ a ? amount(status(a)?.data, true) : '+' }}</b>
-    </button>
+    <svg v-if="rail" class="rail-rim" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+      <polygon
+        :points="shape.join(' ')"
+        fill="none"
+        stroke="var(--panel-edge)"
+        vector-effect="non-scaling-stroke"
+      />
+    </svg>
+    <div class="float-scroll" @pointerdown.left.self="down($event)" @pointerup.left.self="cancel">
+      <div
+        class="float-items"
+        ref="rows"
+        @pointerdown.left.self="down($event)"
+        @pointerup.left.self="cancel"
+      >
+        <button
+          v-for="a in items"
+          :key="a?.id || 'empty'"
+          :title="rail ? undefined : hint(a)"
+          :aria-label="hint(a)"
+          @pointerenter="hover($event, a)"
+          :class="[{ moving: order && order.id === a?.id }, rail && a ? ringState(a) : '']"
+          @pointerdown.left="down($event, a)"
+          @pointerup.left="up(a)"
+        >
+          <template v-if="rail && a">
+            <div class="emblem">
+              <Rings
+                kind="rail"
+                :windows="status(a)?.data?.windows || []"
+                :stale="!!status(a)?.error || !!status(a)?.data?.warning || !!status(a)?.loading"
+                :api="a.provider === 'openai'"
+              />
+              <img
+                class="logo"
+                :class="a.provider"
+                :src="icon(a.provider)"
+                alt=""
+                :style="{
+                  width: compactQuotas(status(a)?.data?.windows || []).length > 1 ? '43.2%' : '50%',
+                }"
+              />
+              <span v-if="a.provider === 'openai'">API</span>
+            </div>
+            <b :style="{ fontSize: ringText[a.id].size }">{{ ringText[a.id].text }}</b>
+          </template>
+          <Rings
+            v-else-if="subscription"
+            ref="liquid"
+            kind="ball"
+            :awake="!hidden"
+            :windows="reading?.windows || []"
+            :stale="!!status(a)?.error"
+          >
+            <text
+              x="60"
+              :y="resetClock ? 65 : 72"
+              :font-size="primaryValue.length <= 3 ? 33 : primaryValue.length === 4 ? 29 : 22"
+              >{{ primaryValue }}</text
+            >
+            <text v-if="resetClock" x="60" y="86" font-size="13">{{ resetClock }}</text>
+          </Rings>
+          <svg v-else class="money-ball" viewBox="0 0 120 120" text-anchor="middle">
+            <defs>
+              <linearGradient id="shimmer" x2="0" y2="1">
+                <stop stop-color="var(--accent)" stop-opacity=".17" />
+                <stop offset="1" stop-color="var(--accent)" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <circle
+              cx="60"
+              cy="60"
+              r="55.5"
+              fill="var(--rail)"
+              stroke="var(--accent)"
+              stroke-width="2"
+            />
+            <ellipse cx="60" cy="37" rx="44" ry="25" fill="url(#shimmer)">
+              <animate
+                v-if="!hidden"
+                attributeName="opacity"
+                values=".45;1;.45"
+                dur="4s"
+                repeatCount="indefinite"
+              />
+            </ellipse>
+            <text x="60" y="31" font-size="12">{{ t('今日使用') }}</text>
+            <text x="60" y="53" font-weight="bold" :font-size="primaryValue.length > 8 ? 16 : 21">
+              {{ primaryValue }}
+            </text>
+            <path d="M30 64H90" stroke="var(--stroke)" />
+            <text x="60" y="77" font-size="11">{{ t('余额') }}</text>
+            <text x="60" y="95" fill="var(--link)" font-size="15" font-weight="bold">
+              {{ amount(reading).replace('—', '--') }}
+            </text>
+          </svg>
+        </button>
+      </div>
+    </div>
   </div>
 </template>
 <style scoped>
 .float {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 6px;
-  background: var(--surface);
-  border-radius: 99px;
-  box-shadow: inset 0 0 0 1px var(--line);
+  width: 100%;
   height: 100%;
-}
-.float.ball {
-  padding: 0;
-}
-.horizontal {
-  flex-direction: row;
+  color: var(--value);
 }
 .float button {
   padding: 0;
-  flex-shrink: 0;
-  flex-direction: column;
-  gap: 0.035em;
-  border-radius: 50%;
   position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: transparent;
 }
 .float button > * {
   pointer-events: none;
 }
-.float img {
-  height: 0.23em;
-  width: 0.23em;
+.float.ball button {
+  background: transparent;
+  transition: transform 0.14s;
 }
-.float b {
-  font-size: 0.18em;
-  letter-spacing: -0.045em;
-  max-width: 73%;
-  overflow: hidden;
+.float.ball button:hover:not(:disabled) {
+  background: transparent;
 }
-.float .rings {
-  width: 95%;
-  height: 95%;
+.ball button:hover {
+  filter: brightness(1.08);
+}
+.ball button:active {
+  transform: scale(0.955);
+}
+.money-ball {
+  display: block;
+  shape-rendering: geometricPrecision;
+  width: 100%;
+  height: 100%;
+  fill: var(--text);
+}
+.float.peak .money-ball circle {
+  stroke: var(--warn);
+}
+.float-scroll,
+.float-items {
+  height: 100%;
+}
+.rail {
+  position: relative;
+  background: var(--glass);
+  padding: 8px 2px;
+}
+.rail-rim {
   position: absolute;
-  inset: 2.5%;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.rail.left,
+.rail.right {
+  padding-block: 22px;
+}
+.rail.left {
+  padding-inline: 1px 3px;
+}
+.rail.right {
+  padding-inline: 3px 1px;
+}
+.rail .float-scroll {
+  overflow: auto;
+  scrollbar-width: none;
+}
+.rail .float-items {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: max-content;
+  align-items: center;
+}
+.rail button {
+  /* 与原版单行高度一致，避免 SVG 的行内基线给每个平台额外撑出空隙。 */
+  height: 62px;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+.rail .emblem {
+  width: min(44px, 100%);
+  aspect-ratio: 1;
+  position: absolute;
+  top: 2px;
+  transition: transform 130ms ease-in-out;
+}
+.rail .rings {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.rail .logo {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  height: auto;
+}
+.rail button:hover:not(:disabled) {
+  background: transparent;
+}
+.rail button:hover .emblem {
+  transform: translateY(-1.5px);
+}
+.rail .emblem::before {
+  content: '';
+  position: absolute;
+  inset: 4.55%;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 130ms ease-in-out;
+}
+.rail button:hover .emblem::before {
+  opacity: 0.165;
+}
+.rail .rings {
+  position: relative;
+}
+.rail .stale .emblem::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  right: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.rail .stale b {
+  color: var(--muted);
+}
+.rail .low b {
+  color: var(--warn);
+}
+.rail .empty-quota b {
+  color: var(--red);
+}
+.rail button:focus-visible {
+  outline: 1px dotted var(--accent);
+  outline-offset: -1px;
+  border-radius: 10px;
+}
+.rail b {
+  position: absolute;
+  top: 46px;
+  font:
+    600 14px/17px 'Segoe UI',
+    sans-serif;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rail .emblem span {
+  position: absolute;
+  bottom: -2px;
+  left: 0;
+  right: 0;
+  font-size: 8px;
+  font-weight: 600;
 }
 .moving {
-  opacity: 0.45;
+  opacity: 0.5;
 }
 </style>

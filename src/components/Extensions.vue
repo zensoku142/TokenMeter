@@ -10,11 +10,25 @@ import { update, checking, checkUpdates } from '../updates'
 import bailong from '../../assets/pet/bailong-portrait.png'
 import vpet from '../../assets/pet/vpet-preview.png'
 import whale from '../../assets/pet/whale-portrait.png'
+defineProps<{ pets: boolean }>()
 const roles = [
   { key: 'vpet', name: '萝莉斯', icon: vpet },
   { key: 'whale', name: '鲸鱼娘', icon: whale },
   { key: 'bailong', name: '小龙娘', icon: bailong },
 ]
+const selected = ref(localStorage.getItem('tokenmeter.pet.default') || 'vpet')
+function selectRole(role: string) {
+  selected.value = role
+  localStorage.setItem('tokenmeter.pet.default', role)
+  save({ pets: [role, ...prefs.value.pets.slice(1)] })
+}
+function enable() {
+  if (prefs.value.pets.length) save({ pets: [] })
+  else if (installed.value?.roles.length)
+    selectRole(
+      installed.value.roles.includes(selected.value) ? selected.value : installed.value.roles[0],
+    )
+}
 const installed = ref<{ roles: string[]; version: string; active: boolean }>()
 const version = ref('')
 const confirm = ref('')
@@ -87,176 +101,159 @@ async function install() {
 }
 </script>
 <template>
-  <h2>{{ t('桌宠') }}</h2>
-  <section class="card">
-    <label
-      >{{ t('与悬浮窗同时显示')
-      }}<input
-        type="checkbox"
-        class="switch"
-        :checked="prefs.pet_show_ball"
-        @change="save({ pet_show_ball: !prefs.pet_show_ball })"
-    /></label>
-    <label
-      >{{ t('接收桌宠体验版')
-      }}<input
-        type="checkbox"
-        class="switch"
-        :checked="prefs.pet_preview"
-        @change="save({ pet_preview: !prefs.pet_preview })"
-    /></label>
-    <div v-for="role in roles" :key="role.key" class="role row">
-      <img :src="role.icon" alt="" /><b>{{ t(role.name) }}</b>
-      <div class="push row" v-if="installed?.roles.includes(role.key)">
-        <button
-          :disabled="!count(role.key) || downloading"
-          :title="t('减少实例')"
-          @click="adjust(role.key, false)"
+  <template v-if="pets">
+    <p>{{ t('下载安装桌宠扩展包后可启用。扩展独立更新，不影响主程序。') }}</p>
+    <section class="card">
+      <label class="entry"
+        ><span
+          ><h2>{{ t('启用桌宠') }}</h2>
+          <small>{{ t('启用后显示桌宠，可选择同时显示悬浮球。') }}</small></span
         >
-          <Minus />
-        </button>
-        {{ count(role.key) }}
-        <button :title="t('新增实例')" :disabled="downloading" @click="adjust(role.key, true)">
-          <Plus />
+        <input
+          type="checkbox"
+          class="switch"
+          :aria-label="t('启用桌宠')"
+          :disabled="!installed?.roles.length"
+          :checked="!!prefs.pets.length"
+          @change="enable"
+      /></label>
+    </section>
+    <section class="card">
+      <label class="entry"
+        ><span
+          ><h2>{{ t('同时显示悬浮球') }}</h2>
+          <small>{{ t('开启后，桌宠运行时仍显示悬浮球。') }}</small></span
+        ><input
+          type="checkbox"
+          class="switch"
+          :checked="prefs.pet_show_ball"
+          @change="save({ pet_show_ball: !prefs.pet_show_ball })"
+      /></label>
+    </section>
+    <section class="card">
+      <h2>{{ t('角色') }}</h2>
+      <div v-for="role in roles" :key="role.key" class="role row">
+        <img :src="role.icon" alt="" />{{ t(role.name) }}
+        <div class="push row" v-if="installed?.roles.includes(role.key)">
+          <button
+            :disabled="!count(role.key) || downloading"
+            :title="t('减少实例')"
+            @click="adjust(role.key, false)"
+          >
+            <Minus />
+          </button>
+          {{ count(role.key)
+          }}<button :title="t('新增实例')" :disabled="downloading" @click="adjust(role.key, true)">
+            <Plus />
+          </button>
+          <button :title="t('更新角色')" :disabled="downloading" @click="change(role.key)">
+            <RefreshCw />
+          </button>
+          <button :title="t('移除角色')" :disabled="downloading" @click="change(role.key, true)">
+            <Trash2 />{{ confirm === role.key ? t('确认删除') : '' }}
+          </button>
+        </div>
+        <button class="outline push" v-else :disabled="downloading" @click="change(role.key)">
+          {{ t('安装') }}
         </button>
         <button
-          :disabled="downloading"
-          :title="t('设为默认并启用')"
-          @click="save({ pets: [role.key, ...prefs.pets.slice(1)] })"
+          class="outline"
+          :disabled="!installed?.roles.includes(role.key) || downloading"
+          @click="selectRole(role.key)"
         >
-          <Check v-if="prefs.pets[0] === role.key" />{{ t('默认') }}
-        </button>
-        <button :title="t('更新角色')" :disabled="downloading" @click="change(role.key)">
-          <RefreshCw />
-        </button>
-        <button :title="t('移除角色')" :disabled="downloading" @click="change(role.key, true)">
-          <Trash2 />{{ confirm === role.key ? t('确认删除') : '' }}
+          <Check v-if="prefs.pets[0] === role.key" />{{
+            t(prefs.pets[0] === role.key ? '默认' : '设为默认')
+          }}
         </button>
       </div>
-      <button v-else :disabled="downloading" class="outline push" @click="change(role.key)">
-        <Download />{{ t('安装') }}
+      <button v-if="prefs.pets.length" class="link push" @click="save({ pets: [] })">
+        {{ t('关闭全部桌宠') }}
       </button>
-    </div>
-    <div class="row between entry">
-      <small>{{
-        installed?.version ? t('扩展 v') + installed.version : t('首次使用请先安装角色')
-      }}</small>
-      <button v-if="prefs.pets.length" @click="save({ pets: [] })">{{ t('关闭全部桌宠') }}</button>
-    </div>
-  </section>
-  <h2>{{ t('应用更新') }}</h2>
-  <section class="card">
-    <label
-      >{{ t('启动时自动检查')
-      }}<input
-        type="checkbox"
-        class="switch"
-        :checked="prefs.updates"
-        @change="save({ updates: !prefs.updates })"
-    /></label>
-    <label
-      >{{ t('接收体验版')
-      }}<input type="checkbox" class="switch" :checked="prefs.preview" @change="togglePreview"
-    /></label>
-    <div class="row between entry">
-      <span>TokenMeter · {{ version }}</span>
-      <button class="outline" :disabled="checking || downloading" @click="checkUpdates(false)">
-        <RefreshCw :class="{ spin: checking }" />{{ t('检查更新') }}
-      </button>
-    </div>
-    <div v-if="update?.newer">
-      <b>{{ t('发现 v') }}{{ update.version }}</b>
-      <p>{{ update.notes }}</p>
+      <small v-else>{{ t('多开请使用桌宠右键菜单。') }}</small>
+    </section>
+    <section class="card">
+      <h2>{{ t('桌宠更新') }}</h2>
+      <div class="between">
+        {{ t('当前版本') }}<span>{{ installed?.version || t('未安装') }}</span>
+      </div>
+      <label
+        >{{ t('更新通道')
+        }}<select
+          :value="prefs.pet_preview ? 'preview' : 'stable'"
+          @change="save({ pet_preview: !prefs.pet_preview })"
+        >
+          <option value="stable">{{ t('正式版') }}</option>
+          <option value="preview">{{ t('体验版') }}</option>
+        </select></label
+      >
+    </section>
+  </template>
+  <template v-else>
+    <section class="card">
+      <h2>{{ t('软件更新') }}</h2>
+      <div class="between">
+        {{ t('当前版本') }}<span>v{{ version }}</span>
+      </div>
+      <label
+        >{{ t('启动后自动检查')
+        }}<input
+          class="switch"
+          type="checkbox"
+          :checked="prefs.updates"
+          @change="save({ updates: !prefs.updates })"
+      /></label>
+      <label
+        >{{ t('更新通道')
+        }}<select :value="prefs.preview ? 'preview' : 'stable'" @change="togglePreview">
+          <option value="stable">{{ t('正式版') }}</option>
+          <option value="preview">{{ t('体验版') }}</option>
+        </select></label
+      >
+      <template v-if="update?.newer"
+        ><b>{{ t('发现 v') }}{{ update.version }}</b>
+        <p class="notes">{{ update.notes }}</p></template
+      >
       <div class="row end">
-        <button @click="skip">
-          {{ t('跳过此版本') }}
+        <button class="outline" :disabled="!update?.newer" @click="skip">{{ t('跳过此版本') }}</button>
+        <button class="action" :disabled="checking || downloading" @click="checkUpdates(false)">
+          {{ t('检查更新') }}
         </button>
-        <button class="primary" :disabled="downloading" @click="install">
-          {{ confirm === 'app' ? t('确认退出并安装') : t('下载并安装') }}
+        <button v-if="update?.newer" class="primary" :disabled="downloading" @click="install">
+          {{ t(confirm === 'app' ? '确认退出并安装' : '下载并安装') }}
         </button>
       </div>
-    </div>
-  </section>
+    </section>
+    <section class="card">
+      <h2>TokenMeter</h2>
+      <p>{{ t('如果 TokenMeter 对你有帮助，欢迎在 GitHub 点个 Star，帮助更多人发现它。') }}</p>
+      <button class="outline push" @click="invoke('project_home').catch(notify)">
+        {{ t('GitHub 项目主页') }}
+      </button>
+    </section>
+  </template>
   <div v-if="busy" class="toast row">
     {{ progress === 100 ? t('正在处理文件…') : t('正在下载 ') + progress + '%' }}
     <button v-if="progress < 100" @click="invoke('cancel_download')">{{ t('取消') }}</button>
   </div>
 </template>
 <style scoped>
-.card {
-  padding: 4px 18px;
-  margin: 11px 0 22px;
-}
-label,
-.entry {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  height: 49px;
-  gap: 10px;
-  padding: 0 2px;
-  font-size: 14px;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-}
-label,
-.between {
-  justify-content: space-between;
-}
-label:last-child,
-.entry:last-child {
-  border: 0;
-}
-.entry small {
-  max-width: 60%;
-}
-input[type='number'] {
-  width: 98px;
-}
-.switch {
-  appearance: none;
-  border: 0;
-  width: 35px;
-  height: 20px;
-  border-radius: 12px;
-  padding: 3px;
-  background: var(--muted);
-  cursor: pointer;
-}
-.switch::before {
-  display: block;
-  content: '';
-  background: white;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  transition: transform 0.15s;
-}
-.switch:checked {
-  background: var(--accent);
-}
-.switch:checked::before {
-  transform: translateX(15px);
-}
-
 .role {
-  min-height: 64px;
-  border-bottom: 1px solid var(--line);
+  min-height: 32px;
 }
 .role img {
-  width: 44px;
-  height: 44px;
+  width: 28px;
+  height: 28px;
   object-fit: contain;
 }
-.role button {
-  padding-inline: 6px;
+.role .row {
+  gap: 2px;
 }
-p {
+.role .row button {
+  padding-inline: 5px;
+}
+.notes {
   white-space: pre-wrap;
-  max-height: 140px;
   overflow: auto;
-}
-.end {
-  margin-bottom: 12px;
+  max-height: 145px;
 }
 </style>

@@ -4,7 +4,24 @@ export interface Preferences {
   language: string
   accent: string
   opacity: number
-  floating: 'ball' | 'pill' | 'light_ring' | 'hidden'
+  light_opacity?: number | null
+  dark_opacity?: number | null
+  light_transparency?: number
+  dark_transparency?: number
+  glass: boolean
+  sync_accent: boolean
+  dark_accent: string
+  light_accent: string
+  minute_interval: number
+  minute_chart: 'line' | 'bar'
+  minute_days: number
+  provider_order?: string[]
+  ring_order?: string[]
+  extra_pins?: string[] | null
+  ring_follow_theme: boolean
+  ring_color: string
+  ring_width: number
+  floating: 'ball' | 'light_ring' | 'hidden'
   size: number
   edge_hide: boolean
   counterclockwise: boolean
@@ -46,6 +63,7 @@ export interface Config {
   accounts: Account[]
 }
 export interface Quota {
+  remaining_history?: number[]
   title: string
   remaining: number
   reset?: number
@@ -60,6 +78,7 @@ export interface Reading {
   currency: string
   metrics: Record<string, number>
   warning: string
+  quota_source?: string
 }
 export interface Status {
   revision: string
@@ -68,6 +87,8 @@ export interface Status {
   data?: Reading
   forecast?: number
   remaining_tokens?: number
+  forecast_window?: string
+  forecast_note?: 'sampling' | 'low_spend' | 'local_usage' | 'unavailable'
   history: [number, number][]
 }
 export interface Totals {
@@ -83,7 +104,19 @@ export interface Totals {
   first_count: number
   usd: number | null
 }
+export interface ActivityRow {
+  at: number
+  minute: number
+  model: string
+  read: number
+  miss: number
+  output: number
+  duration?: number | null
+  first?: number | null
+  cost?: number | null
+}
 export interface Report {
+  activity?: ActivityRow[]
   last_scan: number
   files: number
   issues: number
@@ -94,4 +127,15 @@ export interface Report {
   by_project: Record<string, Totals>
   daily: Record<string, Totals>
   minutes: Record<string, Totals>
+  records?: {
+    at: number
+    provider: string
+    model: string
+    total: number
+    duration: number | null
+    output: number
+  }[]
+  grouped?: Record<string, Record<string, Totals>>
+  eligible_input?: number
+  eligible_read?: number
 }

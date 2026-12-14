@@ -1,6 +1,6 @@
 //! 平台用量单独采集。慢接口、分页中断或缺失数据不能把已刷新的余额替换成零。
 use super::*;
-use crate::settings::Shared;
+use crate::{settings::Shared, usage::report::ActivityRow};
 use chrono::{Datelike, FixedOffset, Local, Months, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use rusqlite::{params, Connection, OpenFlags};
 use std::{collections::HashSet, time::Instant};
@@ -35,6 +35,8 @@ pub struct History {
     stale: bool,
     days: BTreeMap<String, BTreeMap<String, Point>>,
     minutes: BTreeMap<String, BTreeMap<u32, Point>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    activity: BTreeMap<String, Vec<ActivityRow>>,
     stats: BTreeMap<String, u64>,
     #[serde(default)]
     expires: Option<i64>,
@@ -43,6 +45,55 @@ pub struct History {
 }
 
 impl History {
+    // DeepSeek 和 MiMo 只返回按日累计值。仅在同一账号、同一自然日内按两次快照的增量估算。
+    fn estimate_minutes(&mut self, previous: &mut Self, days: u32) {
+        let Some(now) = Local.timestamp_opt(self.at, 0).single() else {
+            return;
+        };
+        let Some(before) = Local.timestamp_opt(previous.at, 0).single() else {
+            return;
+        };
+        let cutoff =
+            (now.date_naive() - chrono::Duration::days(days.max(1) as i64 - 1)).to_string();
+        self.minutes = std::mem::take(&mut previous.minutes);
+        self.minutes.retain(|date, _| date >= &cutoff);
+        if before.date_naive() != now.date_naive() || before > now {
+            return;
+        }
+        let date = now.date_naive().to_string();
+        let totals = |h: &Self| {
+            let mut p = Point::default();
+            for row in h.days.get(&date).into_iter().flat_map(|m| m.values()) {
+                p.add(row)
+            }
+            (
+                p.read,
+                p.tokens.saturating_sub(p.read + p.output),
+                p.output,
+                p.cost,
+            )
+        };
+        let (a, b, c, cost) = totals(self);
+        let (x, y, z, old_cost) = totals(previous);
+        // 平台回调累计值只更新基线，不能把负数或前一天的用量分摊到当前时段。
+        if a < x || b < y || c < z || a + b + c == x + y + z {
+            return;
+        }
+        let end = now.hour() * 60 + now.minute();
+        let start = (before.hour() * 60 + before.minute() + 1).min(end);
+        let span = u64::from(end - start + 1);
+        let minutes = self.minutes.entry(date).or_default();
+        for minute in start..=end {
+            let share =
+                |delta: u64| delta / span + u64::from(u64::from(minute - start) < delta % span);
+            let (hit, miss, output) = (share(a - x), share(b - y), share(c - z));
+            let row = minutes.entry(minute).or_default();
+            row.read += hit;
+            row.output += output;
+            row.tokens += hit + miss + output;
+            row.cost += (cost - old_cost).max(0.) / span as f64;
+        }
+    }
     fn record(&mut self, day: NaiveDate, model: &str, usage: &Point) {
         self.days
             .entry(day.to_string())
@@ -117,6 +168,22 @@ impl History {
             timed_output: if duration > 0 { output } else { 0 },
         };
         self.record(day, text(&v["model"]), &row);
+        // 未完成请求仍计入实际账单，但不参与速度估算。
+        self.activity
+            .entry(day.to_string())
+            .or_default()
+            .push(ActivityRow {
+                at: at.timestamp_millis(),
+                minute: at.hour() * 60 + at.minute(),
+                model: text(&v["model"]).into(),
+                read,
+                miss: tokens - output - read,
+                output,
+                cost: Some(cost),
+                duration: (duration > 0 && (v["status"].is_null() || v["status"] == "completed"))
+                    .then_some(duration as i64),
+                first: None,
+            });
         self.minutes
             .entry(day.to_string())
             .or_default()
@@ -130,12 +197,12 @@ impl History {
         if id.is_empty() {
             return Err(INVALID);
         }
-        if !seen.insert(id.into())
-            || !matches!(
-                text(&v["appType"]).to_lowercase().as_str(),
-                "workbuddy" | "codebuddy"
-            )
-        {
+        // 分页总数包含其他产品，但不能让同名请求抢占积分记录。两个产品别名共享去重空间。
+        let credits = matches!(
+            text(&v["appType"]).to_ascii_lowercase().as_str(),
+            "workbuddy" | "codebuddy"
+        );
+        if !seen.insert(format!("{credits}:{id}")) || !credits {
             return Ok(());
         }
         let raw = text(&v["requestTime"]);
@@ -485,7 +552,12 @@ pub async fn billing_history(
             }
         }
         match source.history() {
-            Ok(history) => {
+            Ok(mut history) => {
+                if matches!(account.provider.as_str(), "deepseek" | "mimo") {
+                    if let Some(mut previous) = cached {
+                        history.estimate_minutes(&mut previous, config.prefs.minute_days)
+                    }
+                }
                 let payload = serde_json::to_string(&history).map_err(|_| INVALID)?;
                 db.execute(
                     "INSERT OR REPLACE INTO billing VALUES(?,?)",
@@ -508,6 +580,51 @@ pub async fn billing_history(
 mod tests {
     use super::*;
     #[test]
+    fn daily_estimates_use_only_positive_same_day_deltas() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let snapshot = |minute, read| {
+            let mut h = History {
+                at: day
+                    .and_hms_opt(12, minute, 0)
+                    .unwrap()
+                    .and_local_timezone(Local)
+                    .single()
+                    .unwrap()
+                    .timestamp(),
+                ..Default::default()
+            };
+            h.record(
+                day,
+                "model",
+                &Point {
+                    tokens: read + 300,
+                    read,
+                    output: 100,
+                    ..Default::default()
+                },
+            );
+            h
+        };
+        let mut before = snapshot(0, 500);
+        let mut next = snapshot(3, 505);
+        next.estimate_minutes(&mut before, 3);
+        let samples = &next.minutes["2026-12-14"];
+        assert_eq!((samples[&721].tokens, samples[&723].tokens), (2, 1));
+        let mut corrected = snapshot(6, 450);
+        corrected.estimate_minutes(&mut next, 3);
+        assert_eq!(
+            corrected.minutes["2026-12-14"]
+                .values()
+                .map(|p| p.tokens)
+                .sum::<u64>(),
+            5
+        );
+        let mut tomorrow = snapshot(8, 900);
+        tomorrow.at += 86400;
+        tomorrow.estimate_minutes(&mut corrected, 1);
+        assert!(tomorrow.minutes.is_empty())
+    }
+    #[test]
     fn nayuto_duplicate_and_local_dates() {
         let mut h = History::default();
         let mut seen = HashSet::new();
@@ -518,6 +635,14 @@ mod tests {
         let point = &h.days["2026-12-01"]["m"];
         assert_eq!((point.tokens, point.calls, point.read), (8, 1, 3));
         assert_eq!(h.minutes["2026-12-01"][&60].duration, 500);
+        assert_eq!(h.activity["2026-12-01"].len(), 1);
+        let mut incomplete = row.clone();
+        incomplete["id"] = json!(2);
+        incomplete["status"] = json!("cancelled");
+        incomplete["duration_ms"] = json!(4000);
+        h.nayuto(&incomplete, &mut seen).unwrap();
+        assert_eq!(h.activity["2026-12-01"][1].duration, None);
+        assert_eq!(h.minutes["2026-12-01"][&60].calls, 2);
     }
     #[test]
     fn workbuddy_excludes_other_products_and_repeats() {
@@ -527,6 +652,67 @@ mod tests {
             h.workbuddy(&json!({"requestId":app,"appType":app,"model":"m","credit":"2.5","requestTime":"2026-12-01 09:11:00"}),&mut seen).unwrap()
         }
         assert_eq!(h.days["2026-12-01"]["m"].cost, 2.5);
+    }
+    #[test]
+    fn workbuddy_replay_is_independent_of_other_products() {
+        for position in 0..=4 {
+            let mut h = History::default();
+            let mut seen = HashSet::new();
+            for i in 0..5 {
+                let app = if i == position { "other" } else { "codebuddy" };
+                h.workbuddy(&json!({"requestId":"same","appType":app,"model":"m","credit":2.5,"requestTime":"2026-12-01 09:11:00"}),&mut seen).unwrap();
+            }
+            assert_eq!(
+                h.days.get("2026-12-01").map(|d| d["m"].cost),
+                Some(2.5),
+                "position={position}"
+            );
+            assert_eq!(seen.len(), 2);
+        }
+    }
+    #[test]
+    fn splitting_usage_conserves_all_components() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let at = day
+            .and_hms_opt(10, 0, 0)
+            .unwrap()
+            .and_local_timezone(Local)
+            .single()
+            .unwrap()
+            .timestamp();
+        for span in 0..=60 {
+            for n in [1, 2, 59, 60, 61, 10001] {
+                let mut old = History {
+                    at,
+                    ..Default::default()
+                };
+                let mut h = History {
+                    at: at + span * 60,
+                    ..Default::default()
+                };
+                h.record(
+                    day,
+                    "m",
+                    &Point {
+                        tokens: 6 * n,
+                        read: n,
+                        output: 2 * n,
+                        cost: 2.5,
+                        ..Default::default()
+                    },
+                );
+                h.estimate_minutes(&mut old, 1);
+                let mut sum = Point::default();
+                let rows = &h.minutes["2026-12-14"];
+                assert_eq!(rows.len(), span.max(1) as usize);
+                for r in rows.values() {
+                    assert!(r.read + r.output <= r.tokens);
+                    sum.add(r);
+                }
+                assert_eq!((sum.tokens, sum.read, sum.output), (6 * n, n, 2 * n));
+                assert!((sum.cost - 2.5).abs() < 1e-10);
+            }
+        }
     }
     #[test]
     fn old_cost_not_doubled() {

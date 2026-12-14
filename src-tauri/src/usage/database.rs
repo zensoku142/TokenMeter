@@ -32,7 +32,7 @@ pub(super) fn read(provider: &str, path: &Path, source: &mut Source) -> Result<(
 
 fn zcode(db: &Connection, source: &mut Source) -> rusqlite::Result<()> {
     let mut query=db.prepare("SELECT CAST(m.id AS TEXT),s.directory,m.model_id,m.started_at,
-        m.input_tokens,m.output_tokens,m.cache_read_input_tokens,m.cache_creation_input_tokens,m.computed_total_tokens
+        m.input_tokens,m.output_tokens,m.cache_read_input_tokens,m.cache_creation_input_tokens,m.computed_total_tokens,CAST(s.id AS TEXT)
         FROM model_usage m JOIN session s ON s.id=m.session_id
         WHERE m.status='completed' AND m.computed_total_tokens>0")?;
     let values = query.query_map([], |r| {
@@ -40,6 +40,7 @@ fn zcode(db: &Connection, source: &mut Source) -> rusqlite::Result<()> {
             r.get::<_, String>(0)?,
             Row {
                 provider: "zcode".into(),
+                session_tag: session_tag(&r.get::<_, String>(9)?),
                 project: project(&r.get::<_, Option<String>>(1)?.unwrap_or_default()),
                 model: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 at: r.get(3)?,

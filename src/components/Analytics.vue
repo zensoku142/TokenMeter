@@ -2,8 +2,11 @@
 import { t } from '../i18n'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowLeft, Download, RefreshCw } from '@lucide/vue'
-import { analyticalDate, compact, local, notify, prefs } from '../state'
+import { tokens } from '../metrics'
+import { timeLabel } from '../activity'
+import { open } from '@tauri-apps/plugin-dialog'
+import { ChevronLeft, ChevronRight, FolderOpen, Download } from '@lucide/vue'
+import { analyticalDate, analyticsFilter, local, notify, prefs, save, interval } from '../state'
 import type { Report, Totals } from '../types'
 function date(offset = 0) {
   const d = new Date()
@@ -20,29 +23,52 @@ const filter = reactive({
   project: '',
   start: date(-6),
   end: date(),
-  interval: 30,
+  interval: interval.value,
 })
+const emit = defineEmits<{ busy: [value: boolean] }>()
+const recordPage = ref(0)
+const view = ref('trend')
+const mode = ref('trend')
+const showExport = ref(false)
 const report = ref<Report>()
 const busy = ref(false)
 const exporting = ref(false)
-const by = ref<'by_project' | 'by_model'>('by_model')
+const by = ref<'by_project' | 'by_model' | 'day' | 'session'>('by_model')
+const dimension = computed(() =>
+  view.value === 'groups' || (view.value === 'trend' && mode.value === 'rank')
+    ? by.value.replace('by_', '')
+    : view.value === 'trend' && mode.value === 'daily'
+      ? 'daily_model'
+      : '',
+)
 const period = ref(7)
 const detail = ref('')
+// 从平台的日历临时查看某天时，不把那一天或临时来源覆盖到本机统计原有的筛选。
+function resumeFilters() {
+  if (!analyticsFilter.value) return
+  const { period: days, ...saved } = analyticsFilter.value
+  Object.assign(filter, saved)
+  period.value = days
+  if (days >= 0) choosePeriod(days)
+}
+let fromPanel = !!analyticalDate.value
 if (analyticalDate.value) {
   filter.provider = analyticalDate.value.provider
   detail.value = analyticalDate.value.day
   analyticalDate.value = undefined
-}
+} else resumeFilters()
 let sequence = 0
 function resetSource() {
   filter.model = ''
   filter.project = ''
-}
-function manualRange() {
-  period.value = 0
   detail.value = ''
 }
 function choosePeriod(days: number) {
+  if (days === -1) {
+    period.value = -1
+    detail.value = ''
+    return
+  }
   period.value = days
   detail.value = ''
   filter.start = days ? date(1 - days) : ''
@@ -54,7 +80,13 @@ function parameters() {
 async function load() {
   const revision = ++sequence
   try {
-    const result = await invoke<Report>('local_report', { filter: parameters() })
+    const result = await invoke<Report>('local_report', {
+      filter: {
+        ...parameters(),
+        record_page: view.value === 'records' ? recordPage.value : undefined,
+        group: dimension.value,
+      },
+    })
     if (revision === sequence) report.value = result
   } catch (e) {
     notify(e)
@@ -82,298 +114,539 @@ async function download() {
     exporting.value = false
   }
 }
-watch([filter, detail], load)
+watch([filter, detail, dimension, view], () => {
+  recordPage.value = 0
+  void load()
+})
+watch(recordPage, load)
+watch(busy, (value) => emit('busy', value))
 onMounted(async () => {
   window.addEventListener('scan', scan)
   await load()
   await scan()
 })
 onUnmounted(() => {
+  if (!fromPanel || !detail.value) {
+    const { provider, model, project, start, end } = filter
+    analyticsFilter.value = { provider, model, project, start, end, period: period.value }
+  }
+  emit('busy', false)
   sequence++
   window.removeEventListener('scan', scan)
 })
 const total = computed(() => report.value?.totals)
 const list = computed(() =>
-  Object.entries(report.value?.[by.value] || {}).sort(([, a], [, b]) => b.total - a.total),
+  Object.entries(
+    by.value === 'by_model' || by.value === 'by_project' ? report.value?.[by.value] || {} : {},
+  ).sort(([, a], [, b]) => b.total - a.total),
 )
 const series = computed(() => {
   const r = report.value
   if (!r) return []
-  const interval = filter.interval
+  if (mode.value === 'rank')
+    return groups.value.slice(0, 10).map(({ label, p, provider }) => ({
+      label: provider && !filter.provider ? (local[provider] || provider) + ' · ' + label : label,
+      value: p.total,
+    }))
+  if (mode.value === 'daily')
+    return Object.entries(r.grouped || {})
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([label, models]) => ({
+        label,
+        value: Math.max(0, ...Object.values(models).map((p) => p.total)),
+      }))
   if (detail.value) {
-    return Array.from({ length: Math.ceil(1440 / interval) }, (_, i) => {
-      const m = i * interval
-      return {
-        label: String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'),
-        value: r.minutes[m]?.total || 0,
-      }
-    })
+    return Object.entries(r.minutes)
+      .filter(([, p]) => p.total > 0)
+      .sort(([a], [b]) => Number(a) - Number(b))
+      .map(([m, p]) => ({ label: timeLabel(Number(m)), value: p.total }))
   }
-  const keys = period.value
-    ? Array.from({ length: period.value }, (_, i) => date(i - period.value + 1))
-    : Object.keys(r.daily)
+  const keys =
+    period.value > 0
+      ? Array.from({ length: period.value }, (_, i) => date(i - period.value + 1))
+      : Object.keys(r.daily)
   return keys.map((label) => ({ label, value: r.daily[label]?.total || 0 }))
 })
 const peak = computed(() => Math.max(1, ...series.value.map((v) => v.value)))
-const metrics = computed(() => {
-  const t = total.value
-  return t
-    ? [
-        ['总 Token', compact(t.total)],
-        ['请求数', t.calls.toLocaleString()],
-        ['输入', compact(t.input)],
-        ['输出', compact(t.output)],
-      ]
-    : []
+const columns = computed(() => {
+  const v = total.value
+  const rate = report.value?.eligible_input ?? v?.input
+  const hits = report.value?.eligible_read ?? v?.read
+  return [
+    ['总 Token', v?.total],
+    ['输入', v?.input],
+    ['输出', v?.output],
+    ['缓存命中率', rate && hits != null ? ((100 * hits) / rate).toFixed(1) + '%' : '--'],
+  ] as const
 })
-function percent(row: Totals) {
-  return (row.total / Math.max(1, total.value?.total || 0)) * 100
+function count(n?: number | string) {
+  if (!total.value?.calls || n == null) return '--'
+  return typeof n === 'number' && n >= 10000 ? tokens(n) : String(n)
+}
+const pages = computed(() => Math.max(1, Math.ceil((total.value?.calls || 0) / 50)))
+const groups = computed(() => {
+  const entries = Object.entries(report.value?.grouped || {})
+  if (!entries.length) return list.value.map(([label, p]) => ({ provider: filter.provider, label, p }))
+  return entries
+    .flatMap(([provider, groups]) =>
+      Object.entries(groups).map(([label, p]) => ({ provider, label, p })),
+    )
+    .sort((a, b) => b.p.total - a.p.total)
+})
+const modelNames = computed(() =>
+  mode.value === 'daily'
+    ? Object.keys(report.value?.by_model || {}).sort(
+        (a, b) => report.value!.by_model[b].total - report.value!.by_model[a].total,
+      )
+    : [],
+)
+const palette = ['var(--accent)', '#28b080', '#ec8441', '#9156cc', '#d96482', '#4097b4']
+function recordTime(stamp: number) {
+  return new Date(stamp).toLocaleString(document.documentElement.lang, {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+async function selectRoot(key: string) {
+  const dir = await open({ directory: true, multiple: false })
+  if (dir) await save({ roots: { ...prefs.value.roots, [key]: dir } })
+}
+function toggleDay(label: string) {
+  if (mode.value === 'rank' || detail.value) return
+  detail.value = label
+}
+function restore() {
+  detail.value = ''
+  if (fromPanel) {
+    fromPanel = false
+    filter.provider = ''
+    filter.project = ''
+    filter.model = ''
+    resumeFilters()
+  }
 }
 </script>
 <template>
-  <div class="heading">
-    <h1>{{ t('本机统计') }}</h1>
-    <div class="row">
-      <button class="outline" @click="scan" :disabled="busy">
-        <RefreshCw :class="{ spin: busy }" />{{ busy ? t('扫描中') : t('重新扫描') }}
-      </button>
-      <button class="primary" @click="download" :disabled="exporting || !total?.calls || busy">
-        <Download />{{ t('导出 Excel') }}
+  <section class="analytics">
+    <div class="between">
+      <h2>{{ t('本机统计') }}</h2>
+      <button class="outline" :aria-expanded="showExport" @click="showExport = !showExport">
+        {{ t('日志与导出') }}<ChevronRight v-if="!showExport" class="down" /><ChevronLeft v-else />
       </button>
     </div>
-  </div>
-  <div class="row filters">
-    <select :aria-label="t('来源')" v-model="filter.provider" @change="resetSource">
-      <option value="">{{ t('全部来源') }}</option>
-      <option v-for="(v, k) in local" :key="k" :value="k">{{ t(v) }}</option>
-    </select>
-    <select :aria-label="t('模型')" v-model="filter.model">
-      <option value="">{{ t('全部模型') }}</option>
-      <option v-for="m in report?.models" :key="m">{{ m }}</option>
-    </select>
-    <select :aria-label="t('项目')" v-model="filter.project">
-      <option value="">{{ t('全部项目') }}</option>
-      <option v-for="p in report?.projects" :key="p">{{ p }}</option>
-    </select>
-    <div class="segments push">
-      <button
-        v-for="days in [1, 7, 30, 0]"
-        :key="days"
-        :class="{ selected: days === period && !detail }"
-        @click="choosePeriod(days)"
+    <div v-if="showExport" class="card export">
+      <div v-for="(dir, key) in prefs.roots" class="row" :key="key">
+        <span>{{ key === 'antigravity' ? 'Gemini / Antigravity' : local[key] }}</span>
+        <button class="clip push" @click="selectRoot(String(key))" :title="dir">
+          <span class="clip">{{ dir }}</span
+          ><FolderOpen />
+        </button>
+      </div>
+      <div class="row end">
+        <button class="outline" :disabled="busy" @click="scan">{{ t('重新扫描') }}</button>
+        <button class="action" @click="download" :disabled="exporting || !total?.calls || busy">
+          <Download />{{ t('导出 Excel') }}
+        </button>
+      </div>
+    </div>
+    <div class="filters">
+      <select :aria-label="t('来源')" v-model="filter.provider" @change="resetSource">
+        <option value="">{{ t('全部平台') }}</option>
+        <option v-for="(label, k) in local" :key="k" :value="k">{{ label }}</option>
+      </select>
+      <select :aria-label="t('模型')" v-model="filter.model">
+        <option value="">{{ t('全部模型') }}</option>
+        <option v-for="model in report?.models" :key="model">{{ model }}</option>
+      </select>
+      <select
+        :aria-label="t('日期')"
+        :value="detail ? -1 : period"
+        @change="choosePeriod(+($event.target as HTMLSelectElement).value)"
       >
-        {{ days === 1 ? t('今日') : days ? days + t(' 天') : t('全部') }}
-      </button>
+        <option
+          v-for="[days, label] in [
+            [1, '今日'],
+            [7, '最近 7 天'],
+            [30, '最近 30 天'],
+            [0, '全部'],
+            [-1, '自定义'],
+          ]"
+          :key="days"
+          :value="days"
+        >
+          {{ t(String(label)) }}
+        </option>
+      </select>
     </div>
-  </div>
-  <div class="row filters">
-    <input
-      type="date"
-      :aria-label="t('开始日期')"
-      v-model="filter.start"
-      :max="filter.end"
-      @change="manualRange"
-    />
-    <span class="muted">{{ t('至') }}</span>
-    <input
-      type="date"
-      :aria-label="t('结束日期')"
-      v-model="filter.end"
-      :min="filter.start"
-      :max="date()"
-      @change="manualRange"
-    />
-    <small class="push" v-if="report"
-      >{{ report.files }} {{ t('个文件 ·') }} {{ report.issues }} {{ t('条异常') }}</small
-    >
-  </div>
-  <template v-if="total">
-    <section class="card metric-grid numbers">
-      <div v-for="m in metrics" :key="m[0]">
-        <small>{{ t(m[0] as string) }}</small
-        ><strong>{{ m[1] }}</strong>
+    <div class="row" v-if="detail">
+      <span>{{ detail }}</span
+      ><button class="link push" @click="restore">{{ t('恢复筛选') }}</button>
+    </div>
+    <div class="row" v-else-if="period === -1">
+      <input type="date" :aria-label="t('开始日期')" v-model="filter.start" :max="filter.end" />
+      <span>{{ t('至') }}</span
+      ><input
+        type="date"
+        :aria-label="t('结束日期')"
+        v-model="filter.end"
+        :min="filter.start"
+        :max="date()"
+      />
+    </div>
+    <div class="row dimension">
+      <input
+        class="project"
+        type="search"
+        :placeholder="t('筛选项目')"
+        v-model="filter.project"
+        list="projects"
+      />
+      <select
+        v-if="view === 'groups' || (view === 'trend' && mode === 'rank')"
+        v-model="by"
+        :aria-label="t('分组')"
+      >
+        <option value="by_model">{{ t('模型') }}</option>
+        <option value="by_project">{{ t('项目') }}</option>
+        <option value="day">{{ t('日期') }}</option>
+        <option value="session">{{ t('会话') }}</option>
+      </select>
+    </div>
+    <datalist id="projects">
+      <option v-for="p in report?.projects" :key="p" :value="p"></option>
+    </datalist>
+    <div class="cards">
+      <div class="card" v-for="[label, value] in columns" :key="label">
+        <small>{{ t(label) }}</small
+        ><strong class="clip" :title="String(value ?? '')">{{ count(value) }}</strong>
       </div>
-    </section>
-    <section class="card chart">
-      <div class="row between">
-        <h2 v-if="!detail">{{ t('Token 用量趋势') }}</h2>
-        <button v-else @click="detail = ''"><ArrowLeft />{{ detail }} {{ t('· 恢复筛选') }}</button>
-        <select v-if="detail" v-model="filter.interval" :aria-label="t('分时粒度')">
-          <option v-for="m in [5, 15, 30, 60]" :value="m" :key="m">{{ m }} {{ t('分钟') }}</option>
-        </select>
-        <small v-else
-          >{{ t('缓存命中') }} {{ compact(total.read) }} {{ t('· 写入') }}
-          {{ compact(total.write) }}</small
-        >
-      </div>
-      <div class="bars" v-if="total.calls">
-        <button
-          v-for="(item, i) in series"
-          :key="item.label"
-          :title="item.label + ' · ' + item.value.toLocaleString() + ' Token'"
-          :disabled="!!detail"
-          @click="detail = item.label"
-          :style="{ minWidth: series.length <= 31 ? '0' : '8px' }"
-        >
-          <small v-if="series.length <= 7 && item.value">{{ compact(item.value) }}</small>
-          <i
-            :style="{
-              height: Math.max(2, (item.value / peak) * 75) + '%',
-              opacity: item.value ? 1 : 0.15,
-            }"
-          ></i>
-          <small class="tick" v-if="i % Math.max(1, Math.ceil(series.length / 8)) === 0">{{
-            item.label.slice(-5)
-          }}</small>
-        </button>
-      </div>
-      <div v-else class="no-data">{{ busy ? t('正在读取本机用量…') : t('当前筛选范围内暂无记录') }}</div>
-      <div class="row stats">
-        <small v-if="total.duration"
-          >{{ t('输出') }} {{ ((total.timed_output * 1000) / total.duration).toFixed(1) }} Token/s</small
-        >
-        <small v-if="total.first_count"
-          >{{ t('首字') }} {{ (total.first / total.first_count / 1000).toFixed(2) }} s</small
-        >
-        <small v-if="total.usd != null">{{ t('等价估算 &#36;') }}{{ total.usd.toFixed(3) }}</small>
-      </div>
-    </section>
-    <section v-if="total.calls" class="card table">
+    </div>
+    <div class="row analytic-tabs">
       <div class="segments">
-        <button :class="{ selected: by === 'by_model' }" @click="by = 'by_model'">
-          {{ t('按模型') }}
-        </button>
-        <button :class="{ selected: by === 'by_project' }" @click="by = 'by_project'">
-          {{ t('按项目') }}
+        <button
+          v-for="(label, id) in { trend: '趋势', groups: '分组汇总', records: '用量记录' }"
+          :key="id"
+          :class="{ selected: view === id }"
+          @click="view = id"
+        >
+          {{ t(label) }}
         </button>
       </div>
+      <select v-if="view === 'trend'" v-model="mode" class="push" :aria-label="t('图表')">
+        <option value="trend">{{ t('用量趋势') }}</option>
+        <option value="rank">{{ t('Top 排行') }}</option>
+        <option value="daily">{{ t('按日模型对比') }}</option>
+      </select>
+    </div>
+    <div v-if="view === 'trend'" class="plot">
+      <p>
+        {{
+          !total?.calls
+            ? t(busy ? '扫描中' : '暂无本机统计')
+            : mode === 'daily'
+              ? t('各模型每日 Token 使用量')
+              : mode === 'rank'
+                ? t('用量排行')
+                : detail
+                  ? t('分时用量')
+                  : t('每日 Token')
+        }}
+      </p>
+      <div class="row local-legend" v-if="mode === 'daily'">
+        <small
+          v-for="(label, i) in modelNames"
+          :key="label"
+          :style="{ color: palette[i % palette.length] }"
+          >{{ label }}</small
+        >
+      </div>
+      <div class="bars">
+        <div v-for="n in 4" :key="n" class="tick" :style="{ bottom: n * 21.5 + '%' }">
+          <span v-if="total?.calls">{{ count(Math.round((peak * n) / 4)) }}</span>
+        </div>
+        <div class="points">
+          <button
+            v-for="(item, i) in series"
+            :key="item.label"
+            :title="item.label + ' · ' + item.value.toLocaleString() + ' Token'"
+            @click="toggleDay(item.label)"
+          >
+            <template v-if="mode === 'daily'">
+              <i
+                v-for="(label, j) in modelNames"
+                :key="label"
+                :style="{
+                  height: ((report?.grouped?.[item.label]?.[label]?.total || 0) / peak) * 86 + '%',
+                  background: palette[j % palette.length],
+                  width: 72 / modelNames.length + '%',
+                }"
+                :title="
+                  item.label +
+                  ' · ' +
+                  label +
+                  ' · ' +
+                  count(report?.grouped?.[item.label]?.[label]?.total || 0) +
+                  ' Token'
+                "
+              />
+            </template>
+            <i v-else :style="{ height: (item.value / peak) * 86 + '%' }"></i>
+            <small v-if="i % Math.max(1, Math.ceil(series.length / 8)) === 0">{{
+              mode === 'rank' ? item.label : item.label.slice(-5)
+            }}</small>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="table" v-else-if="view === 'groups'">
       <table>
         <thead>
           <tr>
-            <th>{{ t('名称') }}</th>
-            <th>{{ t('请求') }}</th>
+            <th v-if="!filter.provider">{{ t('平台') }}</th>
+            <th>{{ t('分组') }}</th>
+            <th>Token</th>
             <th>{{ t('输入') }}</th>
             <th>{{ t('输出') }}</th>
-            <th>{{ t('Token 总量') }}</th>
-            <th>{{ t('占比') }}</th>
+            <th>{{ t('读缓存') }}</th>
+            <th>{{ t('写缓存') }}</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="[key, row] in list" :key="key">
-            <td class="clip" :title="key">{{ key || t('未知') }}</td>
-            <td>{{ row.calls }}</td>
-            <td>{{ compact(row.input) }}</td>
-            <td>{{ compact(row.output) }}</td>
-            <td>{{ compact(row.total) }}</td>
-            <td>{{ percent(row).toFixed(1) }}%</td>
+          <tr v-for="{ provider, label, p } in groups" :key="provider + label">
+            <td v-if="!filter.provider">{{ local[provider] || '--' }}</td>
+            <td class="clip" :title="label">{{ label || '--' }}</td>
+            <td v-for="key in ['total', 'input', 'output', 'read', 'write'] as const" :key="key">
+              {{ count(p[key]) }}
+            </td>
           </tr>
         </tbody>
       </table>
-    </section>
-    <p class="small muted">{{ t('本机日志无法确认账号归属，实际费用以平台账单为准。') }}</p>
-  </template>
+    </div>
+    <template v-else>
+      <div class="table">
+        <table>
+          <thead>
+            <tr>
+              <th>{{ t('时间') }}</th>
+              <th v-if="!filter.provider">{{ t('平台') }}</th>
+              <th>{{ t('模型') }}</th>
+              <th>Token</th>
+              <th>{{ t('速度') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, i) in report?.records" :key="i">
+              <td>{{ recordTime(r.at) }}</td>
+              <td v-if="!filter.provider">{{ local[r.provider] }}</td>
+              <td class="clip" :title="r.model">{{ r.model }}</td>
+              <td>{{ count(r.total) }}</td>
+              <td>{{ r.duration ? ((1000 * r.output) / r.duration).toFixed(1) : '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="row end">
+        <button class="outline" :disabled="!recordPage" @click="recordPage--"><ChevronLeft /></button
+        >{{ recordPage + 1 }} / {{ pages
+        }}<button class="outline" :disabled="recordPage >= pages - 1" @click="recordPage++">
+          <ChevronRight />
+        </button>
+      </div>
+    </template>
+    <div class="between status">
+      <small>{{ t('本机日志 · 账户归属未知') }}</small>
+      <small v-if="report" :title="t('本机日志无法确认账号归属，实际费用以平台账单为准。')"
+        >{{ report.totals.calls }} {{ t('条记录') }} · {{ report.issues }} {{ t('项读取异常') }}</small
+      >
+    </div>
+    <div v-if="detail && total" class="row end">
+      <small v-if="total.duration"
+        >{{ ((total.timed_output * 1000) / total.duration).toFixed(1) }} Token/s</small
+      ><small v-if="total.first_count"
+        >{{ t('首字') }} {{ (total.first / total.first_count / 1000).toFixed(2) }} s</small
+      >
+    </div>
+  </section>
 </template>
 <style scoped>
-.filters {
-  margin: 12px 0;
-  flex-wrap: wrap;
-}
-.filters select {
-  max-width: 23%;
+.analytics {
   flex: 1;
-  min-width: 90px;
-}
-.numbers {
-  grid-template-columns: repeat(4, 1fr);
-  margin: 18px 0;
-  padding: 19px;
-}
-.numbers strong {
-  font-size: clamp(18px, 2.4vw, 27px);
-  font-weight: 600;
-  letter-spacing: -0.04em;
-}
-.chart,
-.table {
-  padding: 18px 20px;
-  margin-bottom: 16px;
-}
-.bars {
+  padding: 14px 8px;
   display: flex;
-  height: 156px;
-  overflow-x: auto;
-  background: repeating-linear-gradient(
-    to top,
-    transparent 0,
-    transparent 31px,
-    var(--line) 31px,
-    var(--line) 32px
-  );
-  background-clip: content-box;
-  padding: 0 0 28px;
-  align-items: stretch;
-  margin-top: 8px;
+  gap: 8px;
+  flex-direction: column;
+  overflow: auto;
 }
-.bars button {
+.analytics > * {
+  flex-shrink: 0;
+}
+.analytics .outline,
+.analytics select,
+.project {
+  background: var(--input);
+  height: 30px;
+  padding: 0 9px;
+}
+.analytics .outline {
+  height: 33px;
+}
+.down {
+  transform: rotate(90deg);
+  margin-left: 12px;
+}
+.export {
+  padding: 10px;
+}
+.export .clip {
+  max-width: 72%;
+}
+.filters,
+.cards {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.cards {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.cards > div {
+  height: 57px;
+  padding: 8px;
+}
+.cards strong {
+  display: block;
+  font-size: 18px;
+  line-height: 24px;
+}
+.dimension .project {
   flex: 1;
-  position: relative;
+  min-width: 0;
+}
+.dimension select {
+  width: 96px;
+}
+.analytics input[type='search'] {
+  height: 35px;
+}
+.local-legend {
+  overflow: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.points button:has(i + i) {
+  gap: 1px;
+}
+.analytic-tabs {
+  gap: 5px;
+}
+.segments {
+  border-radius: 9px;
+  height: 30px;
+  background: var(--input);
+  border: 1px solid var(--stroke);
+}
+.segments button {
+  font-size: 12px;
+  padding: 0 8px;
+  border-radius: 7px;
+}
+.segments .selected {
+  background: var(--tint);
+  color: var(--link);
+}
+.plot {
   display: flex;
   flex-direction: column;
-  justify-content: end;
-  align-items: center;
-  height: auto;
-  padding: 0;
-  gap: 3px;
-  border-radius: 0;
+  min-height: 155px;
+  flex: 1;
+  color: var(--sub);
+  padding: 6px 0 17px 60px;
 }
-.bars button:disabled {
-  opacity: 1;
+.plot p {
+  text-align: center;
+  font-size: 13px;
+  margin-bottom: 5px;
 }
-.bars i {
-  width: 64%;
-  max-width: 36px;
-  background: var(--accent);
-  border-radius: 4px 4px 0 0;
-}
-.bars button:hover i {
-  background: var(--mint);
+.bars {
+  flex: 1;
+  border-bottom: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  position: relative;
 }
 .tick {
+  border-top: 1px solid var(--line);
   position: absolute;
-  top: calc(100% + 5px);
-  font-size: 11px;
-}
-.bars button:first-child .tick {
   left: 0;
+  right: 0;
 }
-.no-data {
-  display: grid;
-  place-items: center;
-  height: 130px;
-  color: var(--muted);
+.tick span {
+  position: absolute;
+  right: 101%;
+  font-size: 10px;
+  transform: translateY(-55%);
 }
-.stats {
-  gap: 16px;
+.points {
+  display: flex;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+}
+.points button {
+  height: 100%;
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  align-items: end;
+  padding: 0;
+  border-radius: 0;
+}
+.points i {
+  width: 61%;
+  max-width: 40px;
+  background: var(--accent);
+  border-radius: 4px;
+}
+.points small {
+  position: absolute;
+  top: 100%;
+  font-size: 10px;
+  max-width: 48px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.table {
+  flex: 1;
+  min-height: 134px;
+  overflow: auto;
+  background: var(--input);
 }
 table {
   width: 100%;
-  font-size: 12px;
-  text-align: right;
-  margin-top: 10px;
   border-collapse: collapse;
+  text-align: right;
 }
-th,
-td {
+td,
+th {
+  padding: 6px 4px;
+  max-width: 104px;
   font-weight: 400;
-  height: 36px;
-  border-bottom: 1px solid var(--line);
 }
 th {
-  color: var(--muted);
+  border-bottom: 1px solid var(--stroke);
+  height: 40px;
+  position: sticky;
+  top: 0;
+  background: var(--input);
 }
-td:first-child,
-th:first-child {
+th:first-child,
+td:first-child {
   text-align: left;
-  max-width: 180px;
+}
+tbody tr:hover {
+  background: var(--control);
 }
 </style>

@@ -367,18 +367,29 @@ mod tests {
     use super::*;
     #[test]
     fn channels_do_not_mix_main_and_pet() {
-        let releases = || {
-            serde_json::from_str(r#"[{"tag_name":"v1.0.1","assets":[]},{"tag_name":"pet-v3.0.0","assets":[]},{"tag_name":"v2.0.0-beta.1","assets":[],"prerelease":true}]"#).unwrap()
-        };
-        assert_eq!(select(releases(), false, false).unwrap().tag_name, "v1.0.1");
-        assert_eq!(
-            select(releases(), true, false).unwrap().tag_name,
-            "pet-v3.0.0"
-        );
-        assert_eq!(
-            select(releases(), false, true).unwrap().tag_name,
-            "v2.0.0-beta.1"
-        )
+        for pet in [false, true] {
+            let prefix = if pet { "pet-v" } else { "v" };
+            let other = if pet { "v" } else { "pet-v" };
+            for preview in [false, true] {
+                for rotate in 0..6 {
+                    let mut items: Vec<Release> = serde_json::from_value(serde_json::json!([
+                        {"tag_name":format!("{prefix}1.2.0"),"assets":[]},
+                        {"tag_name":format!("{prefix}1.10.0"),"assets":[]},
+                        {"tag_name":format!("{prefix}2.0.0-beta.1"),"assets":[]},
+                        {"tag_name":format!("{prefix}2.1.0"),"assets":[],"prerelease":true},
+                        {"tag_name":format!("{other}9.0.0"),"assets":[]},
+                        {"tag_name":format!("{prefix}8.0.0"),"assets":[],"draft":true}
+                    ]))
+                    .unwrap();
+                    items.rotate_left(rotate);
+                    let expected = if preview { "2.1.0" } else { "1.10.0" };
+                    assert_eq!(
+                        select(items, pet, preview).unwrap().tag_name,
+                        format!("{prefix}{expected}")
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn automatic_update_cache_expires_and_rejects_clock_rollback() {
@@ -392,9 +403,12 @@ mod tests {
             hash: "a".repeat(64),
         };
         fs::write(&path, serde_json::to_vec(&(100, &info)).unwrap()).unwrap();
-        assert!(cached_info(&path, 99).is_none());
-        assert!(cached_info(&path, 86499).is_some());
-        assert!(cached_info(&path, 86500).is_none());
+        for elapsed in [i64::MIN, -1, 0, 1, 86_399, 86_400, 86_401, i64::MAX - 100] {
+            assert_eq!(
+                cached_info(&path, 100 + elapsed).is_some(),
+                (0..86_400).contains(&elapsed)
+            );
+        }
     }
     #[test]
     fn ambiguous_checksum_is_rejected() {

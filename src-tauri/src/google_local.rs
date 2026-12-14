@@ -234,14 +234,81 @@ fn buckets(data: &Value) -> Value {
     }
     quota
 }
-pub fn native(path: &Path) -> Option<Value> {
-    if path.extension().is_some_and(|s| s == "exe") {
-        return Some(json!({"quota":buckets(&cli_quota(path)?)}));
+pub fn usage(root: &Path, source: &str) -> Option<Result<Value, &'static str>> {
+    // 显式选择时只查询该来源，避免桌面程序和命令行登录不同账号时意外切换。
+    let desktop = if source == "cli" { None } else { hub(root) };
+    if let Some(path) = &desktop {
+        if let Some(quota) = rpc(path, false).map(|v| buckets(&v)).filter(usable) {
+            let plan = rpc(path, true).as_ref().map(tier).unwrap_or_default();
+            return Some(Ok(
+                json!({"quota":quota,"plan":plan,"source":"Antigravity Desktop"}),
+            ));
+        }
     }
-    let quota = buckets(&rpc(path, false)?);
-    let plan = rpc(path, true).as_ref().map(tier).unwrap_or_default();
-    Some(json!({"quota":quota,"plan":plan}))
+    if source == "desktop" {
+        return Some(Err("DESKTOP_ERROR"));
+    }
+    // agy 独立查询自己的登录会话。不能把桌面端的套餐或上次余额拼入 CLI 的返回值。
+    if let Some(path) = cli() {
+        let quota = cli_quota(&path).map(|v| buckets(&v)).filter(usable);
+        return Some(
+            quota
+                .map(|v| json!({"quota":v,"source":"Antigravity CLI"}))
+                .ok_or("AGY_ERROR"),
+        );
+    }
+    if source == "cli" {
+        return Some(Err("AGY_MISSING"));
+    }
+    desktop.map(|_| Err("DESKTOP_ERROR"))
 }
+fn usable(quota: &Value) -> bool {
+    quota.as_object().is_some_and(|values| {
+        values.values().any(|b| {
+            b["disabled"] != true
+                && (b["remaining_fraction"]
+                    .as_f64()
+                    .is_some_and(|n| (0.0..=1.).contains(&n))
+                    || b["remaining_amount"].as_f64().is_some()
+                    || b["remaining_amount"]
+                        .as_str()
+                        .is_some_and(|s| s.parse::<u64>().is_ok()))
+        })
+    })
+}
+// 只取同一来源、同一账号、同一额度周期的实测序列，不能用本机预测样本替代平台历史。
+fn magpie_history(data: &Value, account: &str, window: &str) -> Vec<f64> {
+    let Some((_, record)) = data
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(key, _)| key.replace('|', "/").eq_ignore_ascii_case(account))
+    else {
+        return vec![];
+    };
+    let series = record["lines"]
+        .as_array()
+        .and_then(|lines| lines.iter().find(|line| line["name"] == window))
+        .map(|line| &line["points"])
+        .unwrap_or(&record[window]);
+    let mut points = series
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .take(96)
+        .filter_map(|pt| {
+            let remaining = pt["left"].as_f64()?;
+            let time = timestamp(&pt["at"])?;
+            (0.0..=100.)
+                .contains(&remaining)
+                .then_some((time, remaining))
+        })
+        .collect::<Vec<_>>();
+    points.sort_by_key(|p| p.0);
+    points.into_iter().map(|p| p.1).collect()
+}
+
 pub fn magpie(source: &str, user: &str, r: &mut Reading) -> bool {
     let Some(home) = dirs::home_dir() else {
         return false;
@@ -266,7 +333,7 @@ pub fn magpie(source: &str, user: &str, r: &mut Reading) -> bool {
                 .as_str()
                 .is_none_or(|v| v.eq_ignore_ascii_case(account))
     });
-    let Some((_, entry)) = matching.next() else {
+    let Some((account, entry)) = matching.next() else {
         return false;
     };
     if matching.next().is_some() {
@@ -280,6 +347,7 @@ pub fn magpie(source: &str, user: &str, r: &mut Reading) -> bool {
         return false;
     }
     let count = r.windows.len();
+    let history = read(home.join(".config/magpie/quota-history.json"), 4194304).ok();
     for (i, w) in card["windows"].as_array().into_iter().flatten().enumerate() {
         let label = text(&w["name"]);
         if label.is_empty() || w["isText"] == true {
@@ -302,7 +370,28 @@ pub fn magpie(source: &str, user: &str, r: &mut Reading) -> bool {
                 _ => 0,
             });
         let pool = text(&w["pool"]);
-        r.window(format!("{pool} {label}").trim(), left, reset, mins);
+        let key = if pool.is_empty() {
+            label.to_string()
+        } else {
+            format!("{pool} · {label}")
+        };
+        let group = match pool {
+            "Claude & GPT" | "Claude and GPT models" => "Claude/GPT",
+            _ => pool,
+        };
+        let title = match (group, mins) {
+            ("Claude/GPT" | "Gemini", 300) => format!("{group} · 5h"),
+            ("Claude/GPT" | "Gemini", 10080) => format!("{group} · 7d"),
+            _ => key.clone(),
+        };
+        let index = r.windows.len();
+        r.window(&title, left, reset, mins);
+        if let (Some(data), Some(window)) = (&history, r.windows.get_mut(index)) {
+            window.remaining_history = magpie_history(data, account, &key);
+        }
+    }
+    if count == 0 && !r.windows.is_empty() {
+        r.quota_source = "local_snapshot".into()
     }
     if count < r.windows.len() && r.plan.is_empty() {
         r.plan = text(&card["plan"]).chars().take(100).collect()
@@ -312,6 +401,25 @@ pub fn magpie(source: &str, user: &str, r: &mut Reading) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_only_never_tries_cli() {
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(usage(empty.path(), "desktop"), Some(Err("DESKTOP_ERROR")));
+        let data = buckets(
+            &json!({"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":1,"reset_time":"2026-12-21T00:00:00Z"}]}]}),
+        );
+        assert!(usable(&data));
+        assert!(!usable(
+            &json!({"unknown":{"disabled":true,"remaining_fraction":1}})
+        ));
+    }
+    #[test]
+    fn history_matches_only_the_requested_series() {
+        let data = json!({"source|one":{"lines":[{"name":"7d","points":[{"at":2000,"left":52},{"at":1000,"left":59},{"at":2100,"left":122}]}]},"source/two":{"5h":[{"at":1200,"left":20}]}});
+        assert_eq!(magpie_history(&data, "source/one", "7d"), [59., 52.]);
+        assert_eq!(magpie_history(&data, "source/two", "5h"), [20.]);
+        assert!(magpie_history(&data, "source/two", "7d").is_empty());
+    }
     #[test]
     fn desktop_and_cli_use_same_window_names() {
         let v = buckets(

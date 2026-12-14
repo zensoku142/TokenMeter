@@ -80,8 +80,33 @@ fn scan_performance() {
     }
 }
 
-fn codex(at: u32, total: u64) -> String {
+pub(super) fn codex(at: u32, total: u64) -> String {
     json!({"timestamp":format!("2026-12-01T02:00:{at:02}Z"),"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":total/2,"output_tokens":total/2,"total_tokens":total}}}}).to_string()
+}
+#[test]
+fn codex_rejects_invalid_records_without_losing_the_next_delta() {
+    let good: Value = serde_json::from_str(&codex(1, 100)).unwrap();
+    for bad in [
+        json!(-1),
+        json!(1.5),
+        json!(true),
+        json!(1u64 << 53),
+        json!("10"),
+        Value::Null,
+    ] {
+        let mut source = Source::default();
+        source.record("codex", &good).unwrap();
+        let mut row = good.clone();
+        row["payload"]["info"]["total_token_usage"]["total_tokens"] = bad;
+        assert!(source.record("codex", &row).is_none());
+        row = serde_json::from_str(&codex(2, 120)).unwrap();
+        row["timestamp"] = json!("2026-02-30T00:00:00Z");
+        assert!(source.record("codex", &row).is_none());
+        source
+            .record("codex", &serde_json::from_str(&codex(3, 140)).unwrap())
+            .unwrap();
+        assert_eq!(source.events.values().map(|r| r.total).sum::<u64>(), 140);
+    }
 }
 #[test]
 fn incremental_scan_waits_for_newline_and_deduplicates_archive() {
@@ -124,13 +149,18 @@ fn incremental_scan_waits_for_newline_and_deduplicates_archive() {
 }
 #[test]
 fn claude_cache_and_replay() {
-    let mut source = Source::default();
-    for n in [10, 50, 20] {
-        source.record("claude",&json!({"type":"assistant","timestamp":"2026-11-02T12:31:02Z","message":{"id":"same","usage":{"input_tokens":n,"cache_creation_input_tokens":12,"cache_read_input_tokens":8,"output_tokens":15}}})).unwrap();
+    for a in [1, 10, 50] {
+        for b in [1, 20, 60] {
+            let mut source = Source::default();
+            for n in [a, b, a, b] {
+                let msg = json!({"id":"same","usage":{"input_tokens":n,"cache_creation_input_tokens":12,"cache_read_input_tokens":8,"output_tokens":15}});
+                source.record("claude",&json!({"type":"assistant","timestamp":"2026-11-02T12:31:02Z","message":msg})).unwrap();
+            }
+            let row = source.events.values().next().unwrap();
+            assert_eq!(source.events.len(), 1);
+            assert_eq!((row.input, row.total), (a.max(b) + 20, a.max(b) + 35));
+        }
     }
-    let row = source.events.values().next().unwrap();
-    assert_eq!(source.events.len(), 1);
-    assert_eq!((row.input, row.total), (70, 85));
 }
 #[test]
 fn gemini_cache_is_included() {

@@ -99,6 +99,7 @@ pub async fn finish_login(
     account_id: Option<String>,
     provider: String,
     name: String,
+    pinned: Option<bool>,
 ) -> Result<(), String> {
     let site = site(&provider)?;
     let label = format!("login-{provider}");
@@ -141,7 +142,15 @@ pub async fn finish_login(
     if app.get_webview_window(&label).is_none() {
         return Err("登录已取消".into());
     }
-    settings::save_connection(app.clone(), store, account_id, provider, name, fields)?;
+    settings::save_connection(
+        app.clone(),
+        store,
+        account_id,
+        provider,
+        name,
+        fields,
+        pinned,
+    )?;
     let _ = window.destroy();
     Ok(())
 }

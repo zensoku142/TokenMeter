@@ -18,6 +18,9 @@ const MAX_LINE: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Row {
+    // 仅供进程内统计分组，原始会话和日志路径不发送给 WebView。
+    #[serde(skip)]
+    session_tag: u64,
     provider: String,
     project: String,
     model: String,
@@ -168,8 +171,15 @@ fn counts<const N: usize>(value: &Value, fields: [&str; N]) -> Option<[u64; N]> 
     Some(result)
 }
 
+fn session_tag(session: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    session.hash(&mut hash);
+    hash.finish()
+}
+
 impl Source {
-    fn put(&mut self, event: String, row: Row) {
+    fn put(&mut self, event: String, mut row: Row) {
         if row.total == 0 {
             return;
         }
@@ -178,6 +188,9 @@ impl Source {
             .get(&event)
             .is_none_or(|old| old.total < row.total)
         {
+            if row.session_tag == 0 {
+                row.session_tag = session_tag(&self.session);
+            }
             self.events.insert(event, Arc::new(row));
         }
     }
@@ -412,6 +425,7 @@ pub struct Scanner {
     files: HashMap<(String, PathBuf), Source>,
     // 文件缓存与排序索引共享不可变读数，单次追加无需复制全部记录的模型和项目字符串。
     rows: Vec<Arc<Row>>,
+    choices: std::sync::OnceLock<BTreeMap<String, report::Choices>>,
     errors: usize,
     last_scan: i64,
 }
@@ -562,6 +576,8 @@ impl Scanner {
                 }
             }
         }
+        // 只有扫描结果改变才需要重建筛选选项，单纯的额度采样无需建立此索引。
+        self.choices.take();
         self.rows = unique.into_values().cloned().collect();
         self.rows.sort_by_key(|row| row.at);
     }

@@ -1,40 +1,204 @@
 <script setup lang="ts">
 import { prefs } from '../state'
 import type { Quota } from '../types'
-import { computed } from 'vue'
-const props = defineProps<{ windows: Quota[] }>()
-const pair = computed(() => {
-  const primary = props.windows[0]
-  if (!primary) return []
-  // 两个不同模型的短周期不能画成主额度与周额度，尤其是 Gemini 与 Claude/GPT 同时显示时。
-  if (primary.minutes !== 300 && !primary.title.endsWith('5h')) return [primary]
-  const group = primary.title.replace(/5h$/, '')
-  const weekly = props.windows
-    .slice(1)
-    .find((w) => w.title === group + '7d' && (!w.minutes || w.minutes === 10080))
-  return weekly ? [primary, weekly] : [primary]
-})
+import { computed, ref, onUnmounted, watch } from 'vue'
+import { tone, compactQuotas } from '../metrics'
+const props = defineProps<{
+  windows: Quota[]
+  kind: 'rail' | 'ball'
+  awake?: boolean
+  api?: boolean
+  stale?: boolean
+}>()
+const pair = computed(() => compactQuotas(props.windows))
+
+const radius = computed(() => (pair.value.length === 2 ? 49 : 54))
+const remaining = computed(() => pair.value[0]?.remaining ?? 0)
+const level = computed(() => 60 + radius.value * (1 - remaining.value / 50))
+const front = ref('')
+const back = ref('')
+let frame = 0,
+  last = 0,
+  phase = 0,
+  tilt = 0,
+  velocity = 0
+function nudge(dx: number) {
+  velocity = Math.max(-5, Math.min(5, velocity - dx * 0.08))
+}
+defineExpose({ nudge })
+// 两层水面反向流动，拖动带来的倾斜逐步回弹。文字的水下遮罩复用前景路径，避免水线错位。
+function wave(offset: number, amplitude: number) {
+  const y = (x: number) =>
+    (level.value + (tilt * (x - 60)) / 60 + amplitude * Math.sin(offset + x * 0.055)).toFixed(2)
+  let path = 'M0 ' + y(0)
+  for (let x = 4; x <= 120; x += 4) path += ' L' + x + ' ' + y(x)
+  return path + ' V120 H0 Z'
+}
+function animate(time: number) {
+  if (time - last >= 32 || !last) {
+    phase += Math.min(64, time - last) * 0.0021
+    last = time
+    velocity = (velocity - tilt * 0.105) * 0.87
+    tilt = Math.max(-10, Math.min(10, tilt + velocity))
+    const amplitude = Math.min(4.3, remaining.value * 0.39, (100 - remaining.value) * 0.39)
+    front.value = wave(phase, amplitude)
+    back.value = wave(1.4 - phase * 0.74, -amplitude * 0.8)
+  }
+  frame = requestAnimationFrame(animate)
+}
+watch(
+  [() => props.awake, () => props.kind, level],
+  () => {
+    cancelAnimationFrame(frame)
+    last = 0
+    if (props.kind !== 'ball' || props.awake === false) return
+    if (remaining.value > 0 && remaining.value < 100) animate(performance.now())
+    else {
+      tilt = velocity = 0
+      front.value = back.value = wave(0, 0)
+    }
+  },
+  { immediate: true },
+)
+onUnmounted(() => cancelAnimationFrame(frame))
+const ink = (q: Quota) =>
+  ({
+    stale: 'var(--muted)',
+    low: 'var(--warn)',
+    'empty-quota': 'var(--red)',
+    normal:
+      props.kind === 'rail' && prefs.value.ring_follow_theme === false
+        ? prefs.value.ring_color
+        : 'var(--accent)',
+  })[tone(q, props.stale)]
 </script>
 <template>
-  <svg class="rings" viewBox="0 0 100 100" aria-hidden="true">
-    <g v-for="(w, i) in pair" :key="i" fill="none" :stroke-width="i ? 4 : 6">
-      <circle cx="50" cy="50" :r="i ? 38 : 46" class="track" />
+  <svg v-if="kind === 'ball'" class="water" viewBox="0 0 120 120" aria-hidden="true">
+    <defs>
+      <clipPath id="cavity"><circle cx="60" cy="60" :r="radius" /></clipPath>
+      <linearGradient
+        id="water"
+        gradientUnits="userSpaceOnUse"
+        x1="0"
+        :y1="level"
+        x2="0"
+        :y2="60 + radius"
+      >
+        <stop stop-color="var(--accent-light)" />
+        <stop offset=".52" stop-color="var(--accent)" />
+        <stop offset="1" stop-color="var(--deep)" />
+      </linearGradient>
+      <clipPath id="wet"><path :d="front" /></clipPath>
+    </defs>
+    <circle cx="60" cy="60" r="55.5" class="shell" :class="{ paired: pair.length > 1 }" />
+    <g v-if="pair[1]" class="secondary-ring" :style="{ color: ink(pair[1]) }">
+      <circle cx="60" cy="60" r="52" opacity=".25" />
       <circle
-        cx="50"
-        cy="50"
-        :r="i ? 38 : 46"
+        cx="60"
+        cy="60"
+        r="52"
+        :transform="
+          prefs.counterclockwise ? 'translate(120 0) scale(-1 1) rotate(-90 60 60)' : 'rotate(-90 60 60)'
+        "
+        stroke-linecap="round"
+        pathLength="100"
+        :stroke-dasharray="pair[1].remaining + ' 100'"
+        :opacity="pair[1].remaining ? 1 : 0"
+      />
+    </g>
+    <g clip-path="url(#cavity)">
+      <circle cx="60" cy="60" r="54" class="void" />
+      <template v-if="pair[0]?.remaining">
+        <path :d="back" fill="var(--accent-light)" opacity=".55" />
+        <path class="liquid" :d="front" fill="url(#water)" stroke="#ffffff80" stroke-width="1.1" />
+      </template>
+      <g class="labels"><slot /></g>
+      <g v-if="pair[0]?.remaining" clip-path="url(#wet)" class="labels submerged"><slot /></g>
+      <path d="M18 27 Q57 1 101 28 Q68 19 34 39Z" fill="#fff" opacity=".075" />
+    </g>
+    <circle cx="60" cy="60" :r="radius - 0.7" fill="none" stroke="#ffffff38" />
+  </svg>
+  <svg v-else viewBox="0 0 44 44" class="rings" aria-hidden="true">
+    <circle
+      v-if="!pair.length"
+      cx="22"
+      cy="22"
+      r="20"
+      class="track"
+      :stroke-width="api ? 1.6 : 3.2"
+      :stroke-dasharray="api ? '106 20' : undefined"
+      transform="rotate(119 22 22)"
+    />
+    <g v-for="(w, i) in pair" :key="i" fill="none" :stroke-width="i ? 2.6 : 3.2">
+      <circle
+        cx="22"
+        cy="22"
+        :r="i ? 15 : 20"
+        class="track"
+        :class="{ empty: kind === 'rail' && tone(w, stale) === 'empty-quota' }"
+      />
+      <circle
+        cx="22"
+        cy="22"
+        :r="i ? 15 : 20"
         pathLength="100"
         stroke-linecap="round"
-        :stroke="w.remaining <= prefs.threshold ? 'var(--warn)' : i ? 'var(--mint)' : 'var(--accent)'"
+        :stroke="ink(w)"
         :stroke-dasharray="w.remaining + ' 100'"
         :opacity="w.remaining ? 1 : 0"
         :transform="
           i && prefs.counterclockwise
-            ? 'translate(100 0) scale(-1 1) rotate(-90 50 50)'
-            : 'rotate(-90 50 50)'
+            ? 'translate(44 0) scale(-1 1) rotate(-90 22 22)'
+            : 'rotate(-90 22 22)'
         "
       />
     </g>
-    <circle v-if="!windows.length" cx="50" cy="50" r="46" fill="none" stroke-width="5" class="track" />
   </svg>
 </template>
+<style scoped>
+.track {
+  stroke: var(--track);
+  fill: none;
+}
+.track.empty {
+  stroke: var(--red);
+  stroke-opacity: 0.59;
+}
+.water {
+  display: block;
+  shape-rendering: geometricPrecision;
+  width: 100%;
+  height: 100%;
+  --deep: color-mix(in srgb, var(--accent) 67%, #051738);
+  --accent-light: color-mix(in srgb, var(--accent) 78%, white);
+}
+.shell {
+  fill: var(--rail);
+  stroke: var(--accent);
+  stroke-width: 1.8;
+}
+.shell.paired {
+  stroke-opacity: 0.36;
+  stroke-width: 1;
+}
+.void {
+  fill: color-mix(in srgb, var(--accent) 32%, #253043);
+}
+[data-theme='light'] .void {
+  fill: #fff;
+}
+.secondary-ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+}
+.labels {
+  text-anchor: middle;
+  fill: var(--value);
+  font-weight: 700;
+  filter: drop-shadow(0 1px 0.6px #0005);
+}
+.submerged {
+  fill: white;
+}
+</style>

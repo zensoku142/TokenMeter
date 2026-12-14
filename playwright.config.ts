@@ -6,6 +6,6 @@ export default defineConfig({
   workers: 1,
   timeout: 60_000,
   reporter: 'line',
-  use: { baseURL: 'http://127.0.0.1:1420', channel: 'chrome', viewport: { width: 948, height: 680 } },
+  use: { baseURL: 'http://127.0.0.1:1420', channel: 'chrome', viewport: { width: 460, height: 612 } },
   webServer: { command: 'npm run dev', url: 'http://127.0.0.1:1420', reuseExistingServer: false },
 })

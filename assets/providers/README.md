@@ -15,6 +15,7 @@ directory. The complete upstream copyright and license notice is retained in
 | --- | --- |
 | `deepseek-color.svg` | DeepSeek |
 | `xiaomimimo.svg` | Xiaomi MiMo |
+| `codex.svg` | Codex |
 | `cursor.svg` | Cursor |
 | `claude-color.svg` | Claude / Claude Code |
 | `gemini-color.svg` | Gemini / Antigravity / Code Assist |

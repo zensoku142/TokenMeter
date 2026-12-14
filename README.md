@@ -14,31 +14,26 @@
   <a href="https://github.com/zensoku142/TokenMeter/discussions">反馈与讨论</a>
 </p>
 
-## 2.0 开发分支
+## TokenMeter v2.0.0
 
 TokenMeter 在 Windows 桌面显示 AI 平台的可用额度、重置时间和费用。2.0 的主程序使用 Rust、Tauri 2、Vue 3 和 TypeScript，图表与悬浮窗使用本地 WebView2 渲染。可选桌宠继续使用独立的 C# 宿主。
 
-此分支仍在迁移。正式下载对应 1.x，开发构建沿用当前公开版本号。试用时从源码启动，避免用本地测试安装包覆盖正式版。
+[下载 Windows x64 安装包](https://github.com/zensoku142/TokenMeter/releases/download/v2.0.0/TokenMeter-Setup-v2.0.0-x64.exe) · [查看发布说明和校验文件](https://github.com/zensoku142/TokenMeter/releases/tag/v2.0.0)
 
-### 开发环境
+支持 Windows 10 / 11 x64，需要 Microsoft Edge WebView2 Runtime。已安装 1.x 的用户可在应用内检查更新，或退出托盘程序后运行安装包。首次启动会尝试导入旧版设置，建议升级前备份数据目录。
 
-Windows 10 / 11 x64、WebView2 Runtime、Visual Studio C++ Build Tools、Windows SDK、Rust stable MSVC、Node.js 24。
-
-```powershell
-npm ci
-npm run tauri -- dev
-```
+### 使用方法
 
 主程序与 1.x 共用单实例锁。首次运行会识别已配置的平台。没有可用连接时会显示引导页，可直接打开本机统计。连接后点击悬浮窗或系统托盘图标打开主面板。关闭面板后继续在托盘运行，右键托盘菜单可以退出。
 
 - `Ctrl+K` 搜索和管理连接。固定控制快捷入口，后台开关控制非当前账户的采集。
 - `Ctrl+,` 打开设置。可调整主题、语言、悬浮窗、启动项、提醒、桌宠和更新通道。
 - `F5` 刷新当前平台或重新扫描本机日志。平台请求失败时显示对应账户的缓存和失败状态。
-- 右键悬浮窗打开设置。按住 Ctrl 滚动滚轮调整尺寸，在细环或胶囊中长按图标可拖动排序。
+- 右键悬浮窗打开菜单。悬浮球用滚轮调整大小，细环按住 Ctrl 滚动滚轮调整宽度，长按图标可拖动排序。
 
 ### 数据来源
 
-| 来源 | 开发版支持的读数 |
+| 来源 | 支持的读数 |
 | --- | --- |
 | Codex、Claude Code、Cursor | 本机登录、额度、重置时间，部分平台支持活动趋势 |
 | Gemini | Gemini CLI、Antigravity 桌面与 CLI、状态栏快照、Magpie |
@@ -55,6 +50,15 @@ npm run tauri -- dev
 - 迁移时请选择独立的空文件夹。下次启动时复制数据并校验 SQLite 数据库，保留原目录。1.x 继续使用原目录。
 - 主程序与桌宠独立更新。安装前核对 SHA256。校验值与附件来自同一发布源，无法替代代码签名。
 - 桌宠可按角色安装、更新、启用多个实例。鲸鱼娘素材仅限非商业使用。详见[桌宠开发说明](pet_host/README.md)和[来源与授权](pet_host/THIRD_PARTY_NOTICES.md)。
+
+### 开发环境
+
+从源码运行还需要 Visual Studio C++ Build Tools、Windows SDK、Rust stable MSVC 和 Node.js 24。
+
+```powershell
+npm ci
+npm run tauri -- dev
+```
 
 ### 测试和构建
 
@@ -81,14 +85,15 @@ cargo test --manifest-path src-tauri/Cargo.toml packaged_host_roundtrip -- --ign
 
 运行 `npm run package` 构建优化版并使用 Inno Setup 6 打包。可以使用 `ISCC` 环境变量指定编译器。可执行文件输出到 `dist/TokenMeter/`，安装程序和 `SHA256SUMS.txt` 输出到 `dist-installer/`。GitHub Actions 分别使用主程序标签 `vX.Y.Z` 和桌宠标签 `pet-vX.Y.Z`。发布说明在 [release-notes/](release-notes/)。
 
-### 迁移状态
+### 连接与兼容性
 
 主程序的运行和打包均无需 Python。独立的桌宠资源构建和可选的状态栏快照脚本仍使用 Python。1.x 的实现可在 Git 历史中查看。
 
 - 多账户模式可以发现 CC Switch 托管的 Codex 账户。在设置中点击连接后，TokenMeter 尝试通过本机专用调试端口向 CC Switch 查询额度。已打开的 CC Switch 可能需要先从托盘退出，账户续期由 CC Switch 负责。
 - MiMo、WorkBuddy 和 DeepSeek 提供独立的网页登录窗口。完成登录后在连接页点击验证并保存。会话无法直接验证时可手动填写。OpenAI API 与 NayutoAI 使用手动授权。
 - DeepSeek 峰谷时段使用北京时间。Codex 社区重置提示默认关闭，启用后从 tibo.cc 读取公开消息。个人额度以实际刷新为准。
-- 真实平台的登录授权、覆盖升级与多显示器行为需在目标设备上复核。
+- 在「设置 → 采集与提醒 → 提醒规则」中开启额度消耗预测。Codex 按近一小时的本机 Token 用量和同期额度变化估算，需要至少 10 分钟的连续样本和至少 2 个百分点的降幅。
+- Antigravity CLI（`agy`）为可选工具，需要单独安装并登录。
 
 ## 许可与致谢
 

@@ -41,6 +41,7 @@ fn public_fields(provider: &str) -> &'static [&'static str] {
         "claude" => &["CREDENTIALS_FILE", "STATUSLINE_FILE"],
         "antigravity" => &[
             "CREDENTIALS_FILE",
+            "ANTIGRAVITY_SOURCE",
             "STATUSLINE_FILE",
             "PROJECT_ID",
             "MAGPIE_USER",
@@ -110,6 +111,23 @@ pub struct Prefs {
     pub language: String,
     pub accent: String,
     pub opacity: u8,
+    pub light_opacity: Option<u8>,
+    pub dark_opacity: Option<u8>,
+    pub light_transparency: u8,
+    pub dark_transparency: u8,
+    pub glass: bool,
+    pub sync_accent: bool,
+    pub light_accent: String,
+    pub dark_accent: String,
+    pub minute_interval: u32,
+    pub minute_chart: String,
+    pub minute_days: u32,
+    pub provider_order: Vec<String>,
+    pub ring_order: Vec<String>,
+    pub extra_pins: Option<Vec<String>>,
+    pub ring_follow_theme: bool,
+    pub ring_color: String,
+    pub ring_width: u32,
     pub floating: String,
     pub size: u32,
     pub edge_hide: bool,
@@ -150,7 +168,24 @@ impl Default for Prefs {
             theme: "dark".into(),
             language: "system".into(),
             accent: "#3478F6".into(),
-            opacity: 95,
+            opacity: 70,
+            light_opacity: None,
+            dark_opacity: None,
+            light_transparency: 12,
+            dark_transparency: 16,
+            glass: true,
+            sync_accent: true,
+            light_accent: "#2F72E8".into(),
+            dark_accent: "#3478F6".into(),
+            minute_interval: 5,
+            minute_chart: "bar".into(),
+            minute_days: 3,
+            provider_order: Vec::new(),
+            ring_order: Vec::new(),
+            extra_pins: None,
+            ring_follow_theme: true,
+            ring_color: "#2F72E8".into(),
+            ring_width: 58,
             floating: "ball".into(),
             size: 88,
             edge_hide: true,
@@ -227,6 +262,61 @@ fn legacy(dir: &Path) -> Config {
     copy("ACTIVE_PROVIDER", &mut p.active);
     copy("UI_THEME", &mut p.theme);
     copy("UI_LANGUAGE", &mut p.language);
+    copy("UI_LIGHT_ACCENT_COLOR", &mut p.light_accent);
+    copy("UI_DARK_ACCENT_COLOR", &mut p.dark_accent);
+    p.sync_accent = old["UI_SYNC_ACCENT_COLOR"].as_bool().unwrap_or(true);
+    p.glass = old["UI_GLASS_EFFECT"].as_bool().unwrap_or(true);
+    // 1.x 两种主题各自保存不透明度。已安装的早期 2.0 若只有 opacity，前端继续沿用它。
+    p.light_opacity = old["UI_LIGHT_PANEL_OPACITY"]
+        .as_u64()
+        .map(|n| n.clamp(70, 100) as u8);
+    p.dark_opacity = old["UI_DARK_PANEL_OPACITY"]
+        .as_u64()
+        .map(|n| n.clamp(70, 100) as u8);
+    p.light_transparency = old["UI_LIGHT_BASIC_TRANSPARENCY"]
+        .as_u64()
+        .unwrap_or(12)
+        .min(25) as u8;
+    p.dark_transparency = old["UI_DARK_BASIC_TRANSPARENCY"]
+        .as_u64()
+        .unwrap_or(16)
+        .min(25) as u8;
+    p.minute_interval = old["MINUTE_USAGE_INTERVAL_MINUTES"]
+        .as_u64()
+        .unwrap_or(5)
+        .clamp(1, 60) as u32;
+    p.minute_days = old["MINUTE_USAGE_RETENTION_DAYS"]
+        .as_u64()
+        .unwrap_or(3)
+        .clamp(1, 365) as u32;
+    if old["MINUTE_USAGE_CHART_TYPE"] == "line" {
+        p.minute_chart = "line".into()
+    }
+    // 顶部平台和长按排序的细环在 1.x 分开保存。按平台标识继承顺序，包括尚未连接的快捷入口。
+    let order = |key: &str| {
+        layout[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|id| {
+                match id {
+                    "gemini" | "gemini_web" => "antigravity",
+                    _ => id,
+                }
+                .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    p.provider_order = order("pinned_providers");
+    p.ring_order = order("light_ring_order");
+    if !layout["pinned_providers"].is_array() {
+        p.provider_order = vec!["codex".into(), "claude".into(), "cursor".into()];
+    }
+    p.ring_width = layout["light_ring_width"]
+        .as_u64()
+        .unwrap_or(58)
+        .clamp(40, 120) as u32;
     if matches!(p.active.as_str(), "gemini" | "gemini_web") {
         p.active = "antigravity".into();
     }
@@ -240,6 +330,8 @@ fn legacy(dir: &Path) -> Config {
         .unwrap_or(p.opacity as u64)
         .clamp(70, 100) as u8;
     copy("FLOATING_STYLE", &mut p.floating);
+    copy("FLOATING_RING_COLOR", &mut p.ring_color);
+    p.ring_follow_theme = old["FLOATING_RING_FOLLOW_THEME"].as_bool().unwrap_or(true);
     copy("QUOTA_QUIET_START", &mut p.quiet_start);
     copy("QUOTA_QUIET_END", &mut p.quiet_end);
     copy(
@@ -355,8 +447,7 @@ fn legacy(dir: &Path) -> Config {
             legacy: true,
             revision: id(),
             background: contains(&old["BACKGROUND_PROVIDER_IDS"], provider),
-            pinned: !layout["pinned_providers"].is_array()
-                || contains(&layout["pinned_providers"], provider),
+            pinned: p.provider_order.iter().any(|id| id == provider),
             ..Default::default()
         });
     }
@@ -421,6 +512,17 @@ fn legacy(dir: &Path) -> Config {
             });
         }
     }
+    p.extra_pins = Some(
+        p.provider_order
+            .iter()
+            .filter(|key| {
+                PROVIDERS.contains(&key.as_str())
+                    && !contains(&old["DISABLED_PROVIDER_IDS"], key)
+                    && !accounts.iter().any(|a| !a.profile && &a.provider == *key)
+            })
+            .cloned()
+            .collect(),
+    );
     let mut config = Config { prefs: p, accounts };
     config.ensure_active();
     config
@@ -467,6 +569,10 @@ impl Store {
         } else {
             legacy(&dir)
         };
+        // 旧的胶囊样式已移除，加载后映射到悬浮球，避免下次保存其他设置时校验失败。
+        if config.prefs.floating == "pill" {
+            config.prefs.floating = "ball".into();
+        }
         // 角色也可以在主桌宠右键菜单切换；重启时沿用宿主最后保存的选择。
         if let Some(first) = config.prefs.pets.first_mut() {
             if let Some(layout) = read_json(&dir.join("vpet/layout.json")) {
@@ -527,7 +633,7 @@ impl Store {
             return Err(error);
         }
         *state = next;
-        for label in ["main", "floating"] {
+        for label in ["main", "floating", "ring-details"] {
             let _ = app.emit_to(label, "configuration", &*state);
         }
         Ok(())
@@ -574,10 +680,24 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
             || !(72..=124).contains(&p.size)
             || !(1..=50).contains(&p.threshold)
             || !(70..=100).contains(&p.opacity)
-            || !matches!(
-                p.floating.as_str(),
-                "ball" | "pill" | "light_ring" | "hidden"
-            )
+            || [p.light_opacity, p.dark_opacity]
+                .into_iter()
+                .flatten()
+                .any(|v| !(70..=100).contains(&v))
+            || p.light_transparency > 25
+            || p.dark_transparency > 25
+            || !(1..=60).contains(&p.minute_interval)
+            || !(1..=365).contains(&p.minute_days)
+            || !matches!(p.minute_chart.as_str(), "bar" | "line")
+            || !(40..=120).contains(&p.ring_width)
+            || [&p.light_accent, &p.dark_accent, &p.ring_color]
+                .iter()
+                .any(|color| {
+                    color.len() != 7
+                        || !color.starts_with('#')
+                        || !color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            || !matches!(p.floating.as_str(), "ball" | "light_ring" | "hidden")
             || !matches!(p.theme.as_str(), "dark" | "light" | "system")
             || p.accent.len() != 7
             || !p.accent.starts_with('#')
@@ -629,6 +749,7 @@ pub fn save_connection(
     provider: String,
     name: String,
     fields: Values,
+    pinned: Option<bool>,
 ) -> Result<(), String> {
     if !PROVIDERS.contains(&provider.as_str()) {
         return Err("未知平台".into());
@@ -649,7 +770,7 @@ pub fn save_connection(
         let mut account = previous.clone().unwrap_or_else(|| Account {
             id: id(),
             provider: provider.clone(),
-            pinned: true,
+            pinned: pinned.unwrap_or(true),
             profile: config
                 .accounts
                 .iter()
@@ -680,10 +801,14 @@ pub fn save_connection(
                 vault::write(&account.credential_key(field), value)?;
             }
         }
-        config.prefs.active = account.id.clone();
         if let Some(i) = index {
+            // 编辑已有连接不应切换正在查看的平台。
             config.accounts[i] = account
         } else {
+            if let Some(pins) = config.prefs.extra_pins.as_mut() {
+                pins.retain(|id| id != &provider);
+            }
+            config.prefs.active = account.id.clone();
             config.accounts.push(account)
         }
         Ok(())
@@ -727,11 +852,14 @@ mod tests {
             .filter(|p| !matches!(*p, "codex" | "claude"))
             .collect();
         let old = json!({"DISABLED_PROVIDER_IDS":disabled,"CODEX_HOME":"C:/sample","CLAUDE_STATUSLINE_FILE":"C:/sample/snapshot.json",
-            "ACTIVE_PROVIDER":"claude","UI_THEME":"light","UI_LIGHT_PANEL_OPACITY":84,"REFRESH_INTERVAL":90000,"BACKGROUND_PROVIDER_IDS":["codex"]});
+            "ACTIVE_PROVIDER":"claude","UI_THEME":"light","UI_LIGHT_PANEL_OPACITY":84,
+            "FLOATING_RING_COLOR":"#778899","FLOATING_RING_FOLLOW_THEME":false,"UI_DARK_PANEL_OPACITY":73,"UI_LIGHT_BASIC_TRANSPARENCY":8,"UI_DARK_BASIC_TRANSPARENCY":20,
+            "REFRESH_INTERVAL":90000,"BACKGROUND_PROVIDER_IDS":["codex"]});
         fs::write(dir.join("config.json"), old.to_string()).unwrap();
         fs::write(
             dir.join("panel-layout.json"),
-            json!({"pinned_providers":["claude","codex"]}).to_string(),
+            json!({"pinned_providers":["claude","codex"],"light_ring_order":["codex","claude"]})
+                .to_string(),
         )
         .unwrap();
         let profile = json!({"id":"a".repeat(32),"revision":"b".repeat(32),"provider":"gemini_web","name":"test","fields":{"MAGPIE_USER":"example","unexpected":"private-marker"}});
@@ -742,8 +870,16 @@ mod tests {
         .unwrap();
         let config = legacy(dir);
         assert_eq!(config.prefs.active, "claude");
+        assert_eq!(config.prefs.provider_order, ["claude", "codex"]);
+        assert_eq!(config.prefs.ring_order, ["codex", "claude"]);
         assert_eq!(config.prefs.interval, 90);
         assert_eq!(config.prefs.opacity, 84);
+        assert_eq!(config.prefs.light_opacity, Some(84));
+        assert_eq!(config.prefs.dark_opacity, Some(73));
+        assert!(!config.prefs.ring_follow_theme);
+        assert_eq!(config.prefs.ring_color, "#778899");
+        assert_eq!(config.prefs.light_transparency, 8);
+        assert_eq!(config.prefs.dark_transparency, 20);
         assert_eq!(config.accounts.len(), 3);
         assert_eq!(config.accounts[0].id, "claude");
         assert!(config.accounts[1].background);

@@ -19,6 +19,8 @@ pub struct Window {
     pub remaining: f64,
     pub reset: Option<i64>,
     pub minutes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remaining_history: Vec<f64>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
@@ -32,6 +34,7 @@ pub struct Reading {
     pub currency: String,
     pub metrics: BTreeMap<String, f64>,
     pub warning: String,
+    pub quota_source: String,
 }
 
 pub(crate) fn text(value: &Value) -> &str {
@@ -130,6 +133,7 @@ impl Reading {
                 remaining,
                 reset,
                 minutes,
+                remaining_history: Vec::new(),
             })
         }
     }
@@ -368,15 +372,28 @@ impl Source {
                     }),
                 );
                 let explicit = fields.contains_key("STATUSLINE_FILE");
-                let native = if !claude && !explicit && !fields.contains_key("MAGPIE_USER") {
-                    crate::google_local::hub(&dir).or_else(crate::google_local::cli)
-                } else {
+                let mode = value(&fields, "ANTIGRAVITY_SOURCE");
+                let selected = !claude && matches!(mode, "cli" | "desktop");
+                let automatic = !claude && !explicit && !fields.contains_key("MAGPIE_USER");
+                // 桌面进程退出后 hub 文件可能尚在。只使用实际可读的来源，不能把别的会话当成缓存。
+                let native = (selected || automatic)
+                    .then(|| crate::google_local::usage(&dir, mode))
+                    .flatten();
+                // 可选 CLI 未登录时，保留原来已经配置好的本机快照或 Gemini CLI。
+                let native = if !selected
+                    && matches!(native, Some(Err(_)))
+                    && (file.is_file()
+                        || login.is_file()
+                        || fields.contains_key("ACCESS_TOKEN")
+                        || fields.contains_key("CREDENTIALS_FILE"))
+                {
                     None
+                } else {
+                    native
                 };
-                if let Some(path) = native {
-                    // 桌面服务没有稳定账号标识，当前读数不能进入跨会话缓存。
+                if let Some(native) = native {
                     cacheable = false;
-                    snapshot = Some(crate::google_local::native(&path).ok_or("DESKTOP_ERROR")?);
+                    snapshot = Some(native?);
                 } else if explicit
                     || file.is_file()
                         && ((!claude && !fields.contains_key("MAGPIE_USER"))
@@ -396,21 +413,26 @@ impl Source {
                     }
                     cacheable = !text(&data["account_scope"]).is_empty();
                     fields.insert("ACCOUNT".into(), text(&data["account_scope"]).into());
+                    fields.insert("QUOTA_SOURCE".into(), "local_snapshot".into());
                     snapshot = Some(data)
                 }
                 let magpie = !claude && home.join(".config/magpie/quotas.json").is_file();
                 if magpie {
                     cacheable = false
                 }
-                let cli_allowed = claude
-                    || read(dir.join("settings.json"), 65536).map_or(true, |v| {
+                let cli_allowed = if selected {
+                    false
+                } else if claude {
+                    snapshot.is_none()
+                } else {
+                    read(dir.join("settings.json"), 65536).map_or(true, |v| {
                         !matches!(
                             text(&v["security"]["auth"]["selectedType"]),
                             "api-key" | "gemini-api-key" | "vertex-ai"
                         )
-                    });
+                    })
+                };
                 if cli_allowed
-                    && !(claude && snapshot.is_some())
                     && !fields.contains_key("ACCESS_TOKEN")
                     && (login.is_file() || snapshot.is_none() && !magpie)
                 {
@@ -534,7 +556,10 @@ impl Source {
         let client = self.client()?;
         let f = |key: &str| value(&self.fields, key);
         let token = f("ACCESS_TOKEN");
-        let mut r = Reading::default();
+        let mut r = Reading {
+            quota_source: f("QUOTA_SOURCE").to_owned(),
+            ..Default::default()
+        };
         match self.provider.as_str() {
             "codex" => {
                 let mut q = client
@@ -593,6 +618,11 @@ impl Source {
                 if let Ok(plan) = rpc("GetPlanInfo") {
                     r.plan = text(&plan["planInfo"]["planName"]).into()
                 }
+                for key in ["autoPercentUsed", "apiPercentUsed"] {
+                    if let Some(pct) = number(&p[key]) {
+                        r.metrics.insert(key.into(), pct.clamp(0., 100.));
+                    }
+                }
                 for key in [
                     "includedSpend",
                     "limit",
@@ -607,13 +637,19 @@ impl Source {
             }
             "antigravity" => {
                 if let Some(s) = &self.snapshot {
+                    if r.quota_source.is_empty() {
+                        r.quota_source = text(&s["source"]).to_owned();
+                    }
                     r.plan = text(&s["plan"]).into();
                     r.antigravity(&s["quota"]);
                 } else {
                     crate::google_local::magpie("antigravity", f("MAGPIE_USER"), &mut r);
                 }
-                crate::google_local::magpie("gemini-web", f("WEB_MAGPIE_USER"), &mut r);
-                if !token.is_empty() {
+                let selected = matches!(f("ANTIGRAVITY_SOURCE"), "cli" | "desktop");
+                if !selected {
+                    crate::google_local::magpie("gemini-web", f("WEB_MAGPIE_USER"), &mut r);
+                }
+                if !selected && !token.is_empty() {
                     if let Err(e) = google(&client, token, f("PROJECT_ID"), &mut r) {
                         if r.windows.is_empty() && r.metrics.is_empty() {
                             return Err(e);
@@ -678,7 +714,10 @@ impl Source {
                     if amount < 0. || amount > number(&g["CycleTotalCapacity"]).ok_or(INVALID)? {
                         return Err(INVALID);
                     }
-                    *r.metrics.entry(text(&g["Kind"]).into()).or_default() += amount;
+                    let kind = text(&g["Kind"]);
+                    *r.metrics.entry(kind.into()).or_default() += amount;
+                    *r.metrics.entry(format!("{kind}_total")).or_default() +=
+                        number(&g["CycleTotalCapacity"]).ok_or(INVALID)?;
                 }
             }
             _ => return Err(MISSING),
@@ -768,6 +807,11 @@ fn deepseek(client: &Client, fields: &Fields, r: &mut Reading) -> Result<()> {
                 let s = &data["biz_data"];
                 if r.balance.is_none() {
                     r.balance = cny(&s["normal_wallets"], "balance")
+                }
+                if let Some(estimate) =
+                    cny(&s["normal_wallets"], "token_estimation").filter(|n| *n > 0.)
+                {
+                    r.metrics.insert("balance_tokens".into(), estimate);
                 }
                 r.metric("month_cost", &s["monthly_costs"][0]["amount"]);
                 r.metric("month_tokens", &s["monthly_token_usage"]);

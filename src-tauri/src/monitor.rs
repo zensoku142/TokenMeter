@@ -23,6 +23,8 @@ pub struct Status {
     pub data: Option<Reading>,
     pub forecast: Option<f64>,
     pub remaining_tokens: Option<u64>,
+    pub forecast_window: Option<String>,
+    pub forecast_note: Option<&'static str>,
     pub history: Vec<(i64, f64)>,
 }
 #[derive(Default)]
@@ -75,6 +77,7 @@ fn cache(path: &Path) -> rusqlite::Result<Connection> {
     db.busy_timeout(Duration::from_secs(3))?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS readings(scope TEXT PRIMARY KEY,payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS samples(scope TEXT,window TEXT,reset INTEGER,stamp INTEGER,remaining REAL,PRIMARY KEY(scope,window,stamp));
+      CREATE TABLE IF NOT EXISTS auth_notices(revision TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS alerts(scope TEXT,window TEXT,reset INTEGER,PRIMARY KEY(scope,window));")?;
     Ok(db)
 }
@@ -103,60 +106,81 @@ pub(crate) fn silent(p: &Prefs, now: &str) -> bool {
 fn continuous(samples: &[(i64, f64)]) -> Option<(i64, f64, f64)> {
     let start = samples
         .windows(2)
-        .rposition(|w| w[1].0 <= w[0].0 || w[1].0 - w[0].0 > 900 || w[1].1 > w[0].1)
+        .rposition(|w| w[1].0 <= w[0].0 || w[1].0.saturating_sub(w[0].0) > 900 || w[1].1 > w[0].1)
         .map_or(0, |i| i + 1);
     let valid = &samples[start..];
-    if valid.len() < 3 {
+    // 非法百分比不能参与趋势外推，尤其是 NaN 会绕过大小比较。
+    if valid.len() < 3 || valid.iter().any(|(_, left)| !(0.0..=100.).contains(left)) {
         return None;
     }
     let (first, last) = (valid[0], *valid.last()?);
-    let elapsed = last.0 - first.0;
+    let elapsed = last.0.checked_sub(first.0)?;
     let spent = first.1 - last.1;
-    if elapsed < 600 || spent <= 0. || last.1 <= 0. {
+    if elapsed < 600 || last.1 <= 0. {
         return None;
     }
     Some((first.0, last.1, spent))
 }
 fn estimate(samples: &[(i64, f64)]) -> Option<f64> {
     let (start, left, spent) = continuous(samples)?;
+    if spent <= 0. {
+        return None;
+    }
     Some(left * (samples.last()?.0 - start) as f64 / spent)
 }
-fn remaining_tokens(
+fn remaining_tokens<'a>(
     db: &Connection,
     scope: &str,
-    data: &Reading,
-    scanner: &crate::usage::Scanner,
-) -> Option<u64> {
-    let midnight = chrono::DateTime::from_timestamp(data.at, 0)?
+    data: &'a Reading,
+    mut usage: impl FnMut(i64, i64) -> Option<u64>,
+) -> Result<(&'a str, u64), &'static str> {
+    let midnight = chrono::DateTime::from_timestamp(data.at, 0)
+        .ok_or("unavailable")?
         .with_timezone(&Local)
         .date_naive()
-        .and_hms_opt(0, 0, 0)?
+        .and_hms_opt(0, 0, 0)
+        .ok_or("unavailable")?
         .and_local_timezone(Local)
-        .earliest()?
+        .earliest()
+        .ok_or("unavailable")?
         .timestamp();
-    let mut q=db.prepare("SELECT stamp,remaining FROM samples WHERE scope=? AND window=? AND reset=? AND stamp BETWEEN ? AND ? ORDER BY stamp").ok()?;
-    // 本机日志不能归因给某个专项额度。只估算通用 5 小时与周窗口，取较紧的一个。
-    data.windows
-        .iter()
-        .filter(|w| matches!(w.title.as_str(), "5h" | "7d"))
-        .filter_map(|w| {
-            let reset = w.reset.filter(|v| *v > data.at)?;
-            let rows = q
-                .query_map(
-                    params![scope, w.title, reset, midnight.max(data.at - 3600), data.at],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .ok()?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .ok()?;
-            let (start, left, spent) = continuous(&rows)?;
-            if spent < 2. {
-                return None;
+    let mut q=db.prepare("SELECT stamp,remaining FROM samples WHERE scope=? AND window=? AND reset=? AND stamp BETWEEN ? AND ? ORDER BY stamp").map_err(|_| "unavailable")?;
+    let mut best = None;
+    let mut reason = "sampling";
+    // 本机用量无法归因到专项模型。通用窗口中取估算余量较少的一个，保留周期给面板标注。
+    for w in &data.windows {
+        let Some(reset) = w.reset.filter(|v| *v > data.at) else {
+            continue;
+        };
+        if !matches!(w.title.as_str(), "5h" | "7d") || w.remaining <= 0. {
+            continue;
+        }
+        let rows = q
+            .query_map(
+                params![scope, w.title, reset, midnight.max(data.at - 3600), data.at],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+            .map_err(|_| "unavailable")?;
+        let Some((start, left, spent)) = continuous(&rows) else {
+            continue;
+        };
+        // 百分比只跳一格时舍入误差过大。双窗口同时不足时，提示已满足更多条件的窗口。
+        if spent < 2. {
+            if reason == "sampling" {
+                reason = "low_spend";
             }
-            let n = (scanner.codex_since(start, data.at)? as f64 * left / spent).round() as u64;
-            (n > 0).then_some(n)
-        })
-        .min()
+            continue;
+        }
+        reason = "local_usage";
+        if let Some(total) = usage(start, data.at) {
+            let n = (total as f64 * left / spent).round() as u64;
+            if n > 0 && best.is_none_or(|(_, old)| n < old) {
+                best = Some((w.title.as_str(), n));
+            }
+        }
+    }
+    best.ok_or(reason)
 }
 
 fn record(
@@ -172,6 +196,11 @@ fn record(
         params![scope, serde_json::to_string(r).unwrap()],
     )?;
     tx.execute("DELETE FROM samples WHERE stamp<?", [r.at - 3600])?;
+    // 同一账户的时钟回拨后，旧时间线上的未来采样不能在时钟追上后再次参与预测。
+    tx.execute(
+        "DELETE FROM samples WHERE scope=? AND stamp>?",
+        params![scope, r.at],
+    )?;
     let mut alerts = Vec::new();
     for (index, w) in r.windows.iter().enumerate() {
         if w.reset.is_some_and(|v| v <= r.at) {
@@ -214,14 +243,16 @@ fn record(
             )
             .optional()?;
         if w.remaining <= p.threshold as f64 {
-            if old != Some(reset) {
+            // 重置时间的预估可能变化，旧周期确实结束后才允许再次发出低额度提醒。
+            if old.is_none_or(|end| end > 0 && end <= r.at) {
                 alerts.push(format!("{key} · 剩余 {:.0}%", w.remaining));
                 tx.execute(
                     "INSERT OR REPLACE INTO alerts VALUES(?,?,?)",
                     params![scope, key, reset],
                 )?;
             }
-        } else if old.is_some() {
+        } else if old.is_some() && w.remaining > p.threshold as f64 + 5. {
+            // 与 1.x 相同的恢复区间，避免读数仅回升一个百分点时反复打扰。
             if p.recovery {
                 alerts.push(format!("{key} · 已恢复到 {:.0}%", w.remaining))
             }
@@ -235,9 +266,34 @@ fn record(
     Ok(alerts)
 }
 fn emit(app: &AppHandle, id: &str, status: &Status) {
-    for label in ["main", "floating"] {
+    for label in ["main", "floating", "ring-details"] {
         let _ = app.emit_to(label, "reading", (id, status));
     }
+}
+fn auth_notice(
+    db: &Connection,
+    revision: &str,
+    repeated: bool,
+    error: &str,
+) -> rusqlite::Result<bool> {
+    // 同一版连接连续两次失效才通知。跨重启去重，只有成功读取才能结束这轮提醒。
+    if error.is_empty() {
+        db.execute("DELETE FROM auth_notices WHERE revision=?", [revision])?;
+    } else if repeated && error == "AUTH_EXPIRED" {
+        return Ok(db.execute("INSERT OR IGNORE INTO auth_notices VALUES(?)", [revision])? == 1);
+    }
+    Ok(false)
+}
+fn notify_account(app: &AppHandle, account: &Account, message: String, edit: bool) {
+    let _ = app
+        .notification()
+        .builder()
+        .title(format!("TokenMeter · {}", account.provider))
+        .body(message)
+        .extra("account", &account.id)
+        .extra("revision", &account.revision)
+        .extra("edit", edit)
+        .show();
 }
 fn collect(app: AppHandle, account: Account) {
     let store = app.state::<Shared>();
@@ -285,12 +341,7 @@ fn collect(app: AppHandle, account: Account) {
             if let Some(db) = db.as_mut().filter(|_| !scope.is_empty()) {
                 if let Ok(alerts) = record(db, scope, &data, &config.prefs, &mut status) {
                     for message in alerts {
-                        let _ = app
-                            .notification()
-                            .builder()
-                            .title(format!("TokenMeter · {}", account.provider))
-                            .body(message)
-                            .show();
+                        notify_account(&app, &account, message, false);
                     }
                 }
             }
@@ -300,6 +351,7 @@ fn collect(app: AppHandle, account: Account) {
                 && !account.fields.contains_key("CC_SWITCH_ACCOUNT_ID")
             {
                 status.forecast = None;
+                status.forecast_note = Some("local_usage");
                 let path = account
                     .fields
                     .get("HOME")
@@ -310,9 +362,22 @@ fn collect(app: AppHandle, account: Account) {
                         root.pop();
                     }
                     if root.is_dir() {
-                        let mut scanner = monitor.codex.lock().unwrap();
-                        scanner.scan(&std::collections::BTreeMap::from([("codex".into(), root)]));
-                        status.remaining_tokens = remaining_tokens(db, scope, &data, &scanner);
+                        // 降幅不足时完全跳过日志遍历。双窗口满足条件时只扫描一次，使用同一份读数。
+                        let scanner = std::cell::LazyCell::new(|| {
+                            let mut scan = monitor.codex.lock().unwrap();
+                            scan.scan(&std::collections::BTreeMap::from([("codex".into(), root)]));
+                            scan
+                        });
+                        match remaining_tokens(db, scope, &data, |start, end| {
+                            scanner.codex_since(start, end)
+                        }) {
+                            Ok((window, amount)) => {
+                                status.remaining_tokens = Some(amount);
+                                status.forecast_window = Some(window.into());
+                                status.forecast_note = None;
+                            }
+                            Err(reason) => status.forecast_note = Some(reason),
+                        }
                     }
                 }
             }
@@ -343,11 +408,57 @@ fn collect(app: AppHandle, account: Account) {
         _ => base.saturating_mul(1 << job.failures).min(900),
     };
     job.next = Some(Instant::now() + Duration::from_secs(delay));
+    let previous_auth = job.status.error == "AUTH_EXPIRED";
     job.status = status;
     emit(&app, &account.id, &job.status);
+    let code = job.status.error.clone();
+    drop(jobs);
+    if let Some(db) = db {
+        if auth_notice(&db, &account.revision, previous_auth, &code).unwrap_or(false) {
+            let message = match config.prefs.language.as_str() {
+                "en" => "Sign-in expired. Click to reconnect.",
+                "zh-tw" => "登入已失效，點擊重新連接。",
+                "ja" => "ログインの有効期限が切れました。クリックして再接続してください。",
+                "ko" => "로그인이 만료되었습니다. 클릭하여 다시 연결하세요.",
+                _ => "登录已失效，点击重新连接",
+            };
+            notify_account(&app, &account, message.into(), true);
+        }
+    }
 }
 
 pub fn start(app: AppHandle) {
+    let handle = app.clone();
+    let _ = app.notification().on_action(move |action| {
+        if action.action_id() != "tap" {
+            return;
+        }
+        let Some(notification) = action.notification() else {
+            return;
+        };
+        let extra = notification.extra();
+        let Some(id) = extra.get("account").and_then(|v| v.as_str()) else {
+            return;
+        };
+        let Some(revision) = extra.get("revision").and_then(|v| v.as_str()) else {
+            return;
+        };
+        // 点击旧通知不能进入刚换过的账户，更不能把当前用户的表单填到另一个连接。
+        let config = handle.state::<Shared>().snapshot();
+        if !config
+            .accounts
+            .iter()
+            .any(|a| a.id == id && a.revision == revision && config.enabled(a))
+        {
+            return;
+        }
+        let edit = extra
+            .get("edit")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_default();
+        crate::show_panel(handle.clone(), None);
+        let _ = handle.emit_to("main", "notice-account", (id, revision, edit));
+    });
     thread::spawn(move || {
         let store = app.state::<Shared>();
         let monitor = app.state::<SharedMonitor>();
@@ -361,6 +472,24 @@ pub fn start(app: AppHandle) {
                         .accounts
                         .iter()
                         .any(|a| a.id == *id && config.enabled(a))
+                });
+                // 只有需要显示组织余额的订阅才关联刷新，单独开启细环或后台采集仍按各自设置。
+                let pro = config.accounts.iter().any(|a| {
+                    a.id == config.prefs.active
+                        && a.provider == "codex"
+                        && jobs
+                            .get(&a.id)
+                            .filter(|j| j.status.revision == a.revision)
+                            .and_then(|j| j.status.data.as_ref())
+                            .is_some_and(|r| {
+                                matches!(
+                                    r.plan
+                                        .to_ascii_lowercase()
+                                        .replace([' ', '-', '_'], "")
+                                        .as_str(),
+                                    "pro" | "prolite"
+                                )
+                            })
                 });
                 let mut running = jobs.values().filter(|j| j.status.loading).count();
                 for a in config.accounts.iter().filter(|a| config.enabled(a)) {
@@ -381,8 +510,14 @@ pub fn start(app: AppHandle) {
                     if running >= 4 || job.status.loading {
                         continue;
                     }
+                    // 原版轻底细环的可见平台也参与刷新，否则非当前平台会一直显示 --。
+                    let on_rail = config.prefs.floating == "light_ring" && a.pinned && !a.profile;
+                    let api_for_codex = pro && a.provider == "openai" && !a.profile;
                     if !job.forced
-                        && ((a.id != config.prefs.active && !a.background)
+                        && ((a.id != config.prefs.active
+                            && !a.background
+                            && !on_rail
+                            && !api_for_codex)
                             || job.next.is_some_and(|at| at > Instant::now()))
                     {
                         continue;
@@ -438,12 +573,14 @@ mod tests {
                         title: "5h".into(),
                         remaining: 50. - 2. * i as f64,
                         minutes: 300,
+                        remaining_history: vec![],
                         reset: Some(start + 18000),
                     },
                     crate::providers::Window {
                         title: "7d".into(),
                         remaining: 14. - i as f64,
                         minutes: 10080,
+                        remaining_history: vec![],
                         reset: Some(start + 604800),
                     },
                 ],
@@ -451,16 +588,100 @@ mod tests {
             };
             record(&mut db, "scope", &r, &prefs, &mut status).unwrap();
             assert_eq!(
-                remaining_tokens(&db, "scope", &r, &scanner),
-                if i == 2 { Some(600) } else { None }
+                remaining_tokens(&db, "scope", &r, |start, end| scanner
+                    .codex_since(start, end)),
+                if i == 2 {
+                    Ok(("7d", 600))
+                } else {
+                    Err("sampling")
+                }
             );
+            if i == 2 {
+                assert_eq!(
+                    remaining_tokens(&db, "scope", &r, |_, _| None),
+                    Err("local_usage")
+                );
+                let mut weekly = r.clone();
+                weekly.windows.remove(0);
+                for remaining in [50., 49.] {
+                    weekly.windows[0].remaining = remaining;
+                    db.execute("UPDATE samples SET remaining=50 WHERE window='7d'", [])
+                        .unwrap();
+                    record(&mut db, "scope", &weekly, &prefs, &mut status).unwrap();
+                    assert_eq!(
+                        remaining_tokens(&db, "scope", &weekly, |_, _| panic!(
+                            "降幅不足时不应访问本机日志"
+                        )),
+                        Err("low_spend")
+                    );
+                }
+            }
         }
     }
     #[test]
     fn discontinuity_breaks_forecast() {
         assert_eq!(estimate(&[(0, 90.), (300, 80.), (600, 70.)]), Some(2100.));
+        assert!(estimate(&[(0, 50.), (300, 50.), (600, 50.)]).is_none());
         assert!(estimate(&[(0, 90.), (300, 80.), (1201, 70.)]).is_none());
         assert!(estimate(&[(0, 90.), (300, 20.), (600, 70.)]).is_none());
+    }
+    #[test]
+    fn forecast_uses_only_the_continuous_suffix() {
+        for gap in [1, 299, 300, 301, 600, 900, 901] {
+            for left in [0., 1., 49., 90.] {
+                let valid = [(0, 100.), (gap, 99.), (2 * gap, left)];
+                let actual = estimate(&valid);
+                assert_eq!(actual.is_some(), (300..=900).contains(&gap) && left > 0.);
+                for bad in [(-901, 100.), (-1, 20.), (0, 100.), (50, 100.)] {
+                    assert_eq!(estimate(&[bad, valid[0], valid[1], valid[2]]), actual);
+                }
+            }
+        }
+        for bad in [f64::NAN, f64::INFINITY, -0.1, 100.1] {
+            assert!(
+                estimate(&[(0, bad), (300, 80.), (600, 70.)]).is_none(),
+                "{bad}"
+            );
+        }
+    }
+    #[test]
+    fn clock_rollback_cannot_resurrect_future_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = cache(dir.path()).unwrap();
+        let prefs = Prefs::default();
+        let mut status = Status::default();
+        for at in [100, 200, 800, 300, 900] {
+            let data = Reading {
+                at,
+                windows: vec![crate::providers::Window {
+                    title: "7d".into(),
+                    remaining: 49.,
+                    reset: Some(9000),
+                    minutes: 10080,
+                    remaining_history: vec![],
+                }],
+                ..Default::default()
+            };
+            record(&mut db, "scope", &data, &prefs, &mut status).unwrap();
+        }
+        assert_eq!(
+            status.history.iter().map(|s| s.0).collect::<Vec<_>>(),
+            [100, 200, 300, 900]
+        );
+    }
+    #[test]
+    fn expired_logins_are_deduplicated_until_success() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = cache(temp.path()).unwrap();
+        assert!(!auth_notice(&db, "old", false, "AUTH_EXPIRED").unwrap());
+        assert!(auth_notice(&db, "old", true, "AUTH_EXPIRED").unwrap());
+        assert!(!auth_notice(&db, "old", true, "NETWORK_ERROR").unwrap());
+        drop(db);
+        let db = cache(temp.path()).unwrap();
+        assert!(!auth_notice(&db, "old", true, "AUTH_EXPIRED").unwrap());
+        assert!(auth_notice(&db, "new", true, "AUTH_EXPIRED").unwrap());
+        assert!(!auth_notice(&db, "old", false, "").unwrap());
+        assert!(auth_notice(&db, "old", true, "AUTH_EXPIRED").unwrap());
     }
     #[test]
     fn reminders_and_cache_are_account_scoped() {
@@ -479,6 +700,7 @@ mod tests {
                 remaining: 4.,
                 reset: Some(9000),
                 minutes: 300,
+                remaining_history: vec![],
             }],
             ..Default::default()
         };
@@ -488,6 +710,15 @@ mod tests {
             .is_empty());
         assert!(cached(&db, "b").is_none());
         assert_eq!(cached(&db, "a").unwrap().at, 100);
+        r.windows[0].remaining = p.threshold as f64 + 5.;
+        assert!(record(&mut db, "a", &r, &p, &mut status)
+            .unwrap()
+            .is_empty());
+        r.windows[0].remaining = 4.;
+        r.windows[0].reset = Some(9010);
+        assert!(record(&mut db, "a", &r, &p, &mut status)
+            .unwrap()
+            .is_empty());
         r.windows[0].remaining = 80.;
         assert_eq!(record(&mut db, "a", &r, &p, &mut status).unwrap().len(), 1);
     }

@@ -148,7 +148,26 @@ pub fn data_location(store: State<Shared>) -> Result<Location> {
     load(&pointer()?, &store.dir)
 }
 #[tauri::command]
-pub fn move_data(store: State<Shared>, target: Option<PathBuf>) -> Result<Location> {
+pub fn move_data(
+    store: State<Shared>,
+    target: Option<PathBuf>,
+    restore_default: Option<bool>,
+) -> Result<Location> {
+    let target = if restore_default.unwrap_or(false) {
+        // 恢复安装目录也走原来的复制和空目录检查，不能覆盖以前保留的配置或账单。
+        let root = std::env::current_exe().map_err(|_| "无法定位程序")?;
+        let dir = root.parent().ok_or("目录位置无效")?.join("data");
+        if dir == store.dir {
+            None
+        } else {
+            if !dir.exists() {
+                fs::create_dir(&dir).map_err(|_| "目标目录不可写")?;
+            }
+            Some(dir)
+        }
+    } else {
+        target
+    };
     if let Some(dir) = &target {
         check_target(&store.dir, dir)?
     }

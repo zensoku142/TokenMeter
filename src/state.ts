@@ -50,7 +50,6 @@ export const accounts = computed(() =>
   ),
 )
 export const active = computed(() => accounts.value.find((a) => a.id === prefs.value.active))
-export const pinned = computed(() => accounts.value.filter((a) => a.pinned))
 export const readings = ref<Record<string, Status>>({})
 export function status(a?: Account) {
   const item = a && readings.value[a.id]
@@ -70,7 +69,35 @@ export const message = ref('')
 export const now = ref(Date.now())
 export const page = ref('overview')
 export const analyticalDate = ref<{ day: string; provider: string }>()
+export const analyticsFilter = shallowRef<{
+  provider: string
+  model: string
+  project: string
+  start: string
+  end: string
+  period: number
+}>()
 export const dark = ref(true)
+export const material = ref<'glass' | 'solid' | 'basic'>('basic')
+export const surfaceLevel = computed(() => {
+  const p = prefs.value
+  return material.value === 'basic'
+    ? dark.value
+      ? (p.dark_transparency ?? 16)
+      : (p.light_transparency ?? 12)
+    : ((dark.value ? p.dark_opacity : p.light_opacity) ?? p.opacity)
+})
+
+let surfaceRevision = 0
+export async function applySurface(outline: number[][] = []) {
+  const revision = ++surfaceRevision
+  const result = await invoke<'glass' | 'solid' | 'basic'>('apply_surface', {
+    glass: prefs.value.glass,
+    outline,
+  }).catch(() => 'basic' as const)
+  // 快速换样式或主题时较早的回调可能晚到，不能覆盖正在显示的材质。
+  if (revision === surfaceRevision) material.value = result || 'basic'
+}
 let timer: number
 export function notify(text: unknown) {
   message.value = t(String(text))
@@ -115,15 +142,34 @@ export async function start() {
     root.lang = locale.value === 'system' ? navigator.language : locale.value
     dark.value = p.theme === 'system' ? osDark.value : p.theme === 'dark'
     root.dataset.theme = dark.value ? 'dark' : 'light'
-    root.style.setProperty('--accent', p.accent)
-    root.style.setProperty('--opacity', p.opacity + '%')
+    root.style.setProperty(
+      '--accent',
+      p.sync_accent === false ? (dark.value ? p.dark_accent : p.light_accent) : p.accent,
+    )
+    // 原版的磨砂不透明度只映射到背景染色；卡片、数字和图标保持独立。
+    const minimum = dark.value ? 143 : 163
+    const maximum = dark.value ? 204 : 214
+    const alpha =
+      material.value === 'glass'
+        ? (minimum + ((maximum - minimum) * (surfaceLevel.value - 70)) / 30) / 255
+        : material.value === 'solid'
+          ? 1
+          : 1 - surfaceLevel.value / 100
+    root.dataset.material = material.value
+    root.style.setProperty('--surface-alpha', String(alpha))
   })
   setInterval(() => {
     now.value = Date.now()
   }, 15000)
 }
 export function save(patch: Partial<Preferences>) {
-  return invoke('save_preferences', { patch }).catch(notify)
+  return invoke('save_preferences', { patch }).then(
+    () => true,
+    (e) => {
+      notify(e)
+      return false
+    },
+  )
 }
 export function choose(a: Account) {
   page.value = 'overview'
@@ -136,7 +182,13 @@ export function option(
   a: Account,
   options: { pinned?: boolean; background?: boolean; position?: number },
 ) {
-  return invoke('account_options', { id: a.id, ...options }).catch(notify)
+  return invoke('account_options', { id: a.id, ...options }).then(
+    () => true,
+    (e) => {
+      notify(e)
+      return false
+    },
+  )
 }
 export function name(a: Account) {
   return a.name || t(providers[a.provider])
@@ -147,9 +199,13 @@ export function compact(n: number) {
   if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K'
   return n.toLocaleString()
 }
-export function amount(data?: Reading, short = false) {
+export function amount(data?: Reading, short = false, provider?: string) {
   if (data?.windows.length) return Math.round(data.windows[0].remaining) + '%'
   if (data?.unlimited) return short ? '∞' : t('不限量')
+  if (provider === 'antigravity' && data?.metrics) {
+    const count = Object.values(data.metrics)[0]
+    if (count != null) return short ? compact(count) : count.toLocaleString()
+  }
   if (data?.balance == null) return '—'
   const value = data.balance
   if (data.currency === 'credits') return short ? compact(value) : value.toLocaleString() + t(' 积分')
@@ -182,6 +238,9 @@ export function error(code: string) {
         NO_DATA: t('未返回可用额度'),
         PROJECT_REQUIRED: t('请填写 Google Cloud 项目 ID'),
         STALE_DATA: t('本机快照已过期'),
+        AGY_ERROR: t('请检查 Antigravity CLI 登录和网络连接'),
+        AGY_MISSING: t('未安装 agy，可选择自动识别或桌面版'),
+        DESKTOP_ERROR: t('Antigravity 暂时无法读取额度'),
         INVALID_RESPONSE: t('平台返回的数据格式异常'),
         ACCOUNT_INACTIVE: t('账户暂不可用'),
         SERVER_ERROR: t('平台服务暂不可用'),
@@ -189,3 +248,107 @@ export function error(code: string) {
     )[code] || t('获取失败，请检查账户连接')
   )
 }
+
+// 1.x 允许尚未连接的平台也显示快捷入口，不能为此创建空凭据或发起采集。
+const pinKey = 'tokenmeter.provider.shortcuts'
+function loadExtra(): string[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(pinKey) || 'null')
+    if (Array.isArray(value))
+      return value.filter((id) => typeof id === 'string' && Object.hasOwn(providers, id))
+  } catch {
+    /* 本地布局损坏时保留已配置的平台 */
+  }
+  return config.value?.accounts.length ? [] : ['codex', 'claude', 'cursor']
+}
+// 旧版 2.0 的未连接入口存在 WebView，首次修改后统一由桌面配置广播到两个窗口。
+export const extraPins = computed(() => prefs.value.extra_pins ?? loadExtra())
+export function toggleExtra(id: string, on: boolean) {
+  const ids = new Set(extraPins.value)
+  if (on) ids.add(id)
+  else ids.delete(id)
+  return save({ extra_pins: [...ids] })
+}
+
+// 连接重新保存会更换 revision，未连接平台还没有账户 ID。使用平台和档案的稳定标识。
+export const entryKey = (a: Account) => (a.profile ? 'profile:' + a.id : a.provider)
+function sorted(entries: Account[], keys: string[] = []) {
+  const rank = new Map(keys.map((key, index) => [key, index]))
+  return entries.sort(
+    (a, b) => (rank.get(entryKey(a)) ?? keys.length) - (rank.get(entryKey(b)) ?? keys.length),
+  )
+}
+export const platformEntries = computed(() => {
+  const connected = config.value!.accounts.filter((a) => !a.profile || prefs.value.multi)
+  const available = [
+    'deepseek',
+    'mimo',
+    'codex',
+    'cursor',
+    'nayuto',
+    'claude',
+    'openai',
+    'workbuddy',
+    'antigravity',
+  ]
+    .filter((id) => !connected.some((a) => a.provider === id))
+    .map((provider) => ({
+      provider,
+      id: 'add-' + provider,
+      revision: '',
+      pinned: extraPins.value.includes(provider),
+      name: '',
+      fields: {},
+      background: false,
+      profile: false,
+      legacy: false,
+    }))
+  return sorted([...connected, ...available], prefs.value.provider_order)
+})
+export const shortcuts = computed(() =>
+  platformEntries.value.filter((a) => a.pinned && (!a.revision || accounts.value.includes(a))),
+)
+export const railItems = computed(() => {
+  const visible = shortcuts.value.filter((a) => !a.profile)
+  // 额外账户随所属平台开关显示，长按排序只修改细环，不重排顶部。
+  const profiles = accounts.value.filter(
+    (a) => a.profile && a.background && visible.some((p) => p.provider === a.provider),
+  )
+  return sorted([...visible, ...profiles], prefs.value.ring_order)
+})
+export function reorderEntries(items: Account[], from: Account, to: Account, ring = false) {
+  const key = ring ? 'ring_order' : 'provider_order'
+  const ids = items.map(entryKey)
+  const start = ids.indexOf(entryKey(from)),
+    end = ids.indexOf(entryKey(to))
+  if (start < 0 || end < 0 || start === end) return
+  // 只交换当前筛选结果占用的位置，隐藏项和另一分组保留自己的顺序。
+  const all = (ring ? railItems.value : platformEntries.value).map(entryKey)
+  const order = [...new Set([...(prefs.value[key] || []), ...all])]
+  if (
+    all.filter((id) => ids.includes(id)).some((id, i) => id !== ids[i]) ||
+    ids.some((id) => !all.includes(id))
+  )
+    return
+  ids.splice(end, 0, ...ids.splice(start, 1))
+  let i = 0
+  return save({ [key]: order.map((id) => (ids.includes(id) ? ids[i++] : id)) })
+}
+export function shortName(a: Account) {
+  return (
+    a.name ||
+    ({ claude: 'Claude', mimo: 'MiMo' } as Record<string, string>)[a.provider] ||
+    providers[a.provider]
+  )
+}
+export function dayKey(offset = 0) {
+  const d = new Date(now.value)
+  d.setDate(d.getDate() + offset)
+  return [
+    d.getFullYear(),
+    String(d.getMonth() + 1).padStart(2, '0'),
+    String(d.getDate()).padStart(2, '0'),
+  ].join('-')
+}
+export const interval = computed(() => prefs.value.minute_interval || 5)
+export const chartType = computed(() => prefs.value.minute_chart || 'bar')

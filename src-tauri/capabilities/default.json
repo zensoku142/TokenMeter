@@ -1,6 +1,6 @@
 {
   "identifier": "desktop",
-  "windows": ["main", "floating"],
+  "windows": ["main", "floating", "ring-details"],
   "permissions": [
     "core:default", "core:window:allow-start-dragging", "core:window:allow-hide",
     "core:window:allow-minimize", "core:window:allow-toggle-maximize",
