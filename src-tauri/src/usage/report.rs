@@ -316,18 +316,48 @@ fn summarize(scanner: &Scanner, filter: &Filter) -> Report {
     report
 }
 
-#[tauri::command]
-pub async fn scan_usage(
-    scanner: State<'_, SharedScanner>,
-    mut roots: BTreeMap<String, PathBuf>,
-) -> Result<(), String> {
+fn scan_roots(scanner: &mut Scanner, mut roots: BTreeMap<String, PathBuf>) {
     if let Some(root) = roots.get("antigravity").cloned() {
         roots.insert("gemini".into(), root);
     }
     roots.retain(|_, v| v.is_absolute());
+    scanner.scan(&roots);
+}
+
+// 平台面板只持久化按日合计，本机统计和导出仍以原始日志为准。
+pub(crate) fn panel_usage(
+    scanner: &mut Scanner,
+    roots: BTreeMap<String, PathBuf>,
+    provider: &str,
+    force: bool,
+) -> BTreeMap<String, (u64, u64)> {
+    // 切换日志目录后必须先重扫，不能将上一目录的内存快照写入新目录的历史。
+    if force || scanner.last_scan == 0 || scanner.scanned_roots.get(provider) != roots.get(provider)
+    {
+        scan_roots(scanner, roots);
+    }
+    let filter = Filter {
+        provider: provider.into(),
+        ..Default::default()
+    };
+    let mut days = BTreeMap::new();
+    for (row, _, day) in filter.matching(scanner) {
+        let (tokens, calls) = days.entry(day).or_insert((0, 0));
+        *tokens += row.total;
+        *calls += 1;
+    }
+    days
+}
+
+#[tauri::command]
+pub async fn scan_usage(
+    scanner: State<'_, SharedScanner>,
+    roots: BTreeMap<String, PathBuf>,
+) -> Result<(), String> {
     let scanner = scanner.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        scanner.lock().map_err(|_| "扫描器不可用")?.scan(&roots);
+        let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
+        scan_roots(&mut state, roots);
         Ok(())
     })
     .await
@@ -609,6 +639,25 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn panel_totals_follow_the_selected_log_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = BTreeMap::from([("codex".into(), dir.path().into())]);
+        let folder = dir.path().join("sessions");
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            folder.join("a.jsonl"),
+            format!("{}\n", super::super::tests::codex(1, 100)),
+        )
+        .unwrap();
+        let mut scanner = Scanner::default();
+        let days = panel_usage(&mut scanner, roots, "codex", false);
+        assert_eq!(days.values().next().unwrap().1, 1);
+        let other = tempfile::tempdir().unwrap();
+        let roots = BTreeMap::from([("codex".into(), other.path().into())]);
+        assert!(panel_usage(&mut scanner, roots, "codex", false).is_empty());
+    }
+
     #[test]
     fn scan_changes_invalidate_options() {
         let dir = tempfile::tempdir().unwrap();

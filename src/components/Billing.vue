@@ -46,6 +46,7 @@ type Point = {
 }
 type History = {
   archives: number
+  cleared?: [string, string][]
   expires?: number
   days: Record<string, Record<string, Point>>
   minutes: Record<string, Record<string, Point>>
@@ -123,7 +124,6 @@ const detailStats = computed(() =>
     return n == null ? [] : [[key, n] as const]
   }),
 )
-const local = ref<Report>()
 const requests = ref<ActivityRow[]>([])
 const readingMinutes = ref(false)
 const minutesFailed = ref(false)
@@ -134,6 +134,11 @@ const archive = ref(false)
 const slot = ref(0)
 const day = ref('')
 const selectedDay = computed(() => day.value || dayKey())
+const firstDay = computed(() => {
+  // 日历只展示一年，分时选择器仍需能回看更早的已保存记录。
+  const dates = Object.keys(report.value?.days || {})
+  return dates.reduce((first, date) => (date < first ? date : first), dayKey(-364))
+})
 const monthLabel = computed(() =>
   new Date(now.value).toLocaleDateString(
     prefs.value.language === 'system' ? navigator.language : prefs.value.language,
@@ -159,7 +164,6 @@ let seq = 0
 let minuteSeq = 0
 const source = active.value!
 const managed = !!source.fields.CC_SWITCH_ACCOUNT_ID
-const localOnly = google || provider === 'claude'
 async function reload(force = false) {
   if (managed || provider === 'openai') return
   if (force && codex && showActivity.value) void loadMinutes()
@@ -167,25 +171,15 @@ async function reload(force = false) {
   loading.value = true
   warning.value = ''
   try {
-    if (localOnly) {
-      // 本机统计与平台额度分开。沿用已有扫描器，尚无快照或用户点击刷新时才重扫。
-      let result = await invoke<Report>('local_report', { filter: { provider } })
-      if (!result.last_scan || force) {
-        await invoke('scan_usage', { roots: prefs.value.roots })
-        result = await invoke<Report>('local_report', { filter: { provider } })
-      }
-      if (revision === seq) local.value = result
-    } else {
-      const result = await invoke<History>('billing_history', {
-        id: source.id,
-        archive: archive.value,
-        slot: slot.value,
-        force,
-      })
-      if (revision === seq) {
-        report.value = result
-        balanceOnly.value = false
-      }
+    const result = await invoke<History>('billing_history', {
+      id: source.id,
+      archive: archive.value,
+      slot: slot.value,
+      force,
+    })
+    if (revision === seq) {
+      report.value = result
+      balanceOnly.value = false
     }
   } catch (e) {
     if (revision === seq && e === 'BALANCE_ONLY') balanceOnly.value = true
@@ -230,8 +224,6 @@ const daily = computed(() => {
     }
     values[key] = total
   }
-  for (const [key, p] of Object.entries(local.value?.daily || {}))
-    values[key] = { tokens: p.total, cost: 0, calls: p.calls }
   return values
 })
 const today = computed(() => daily.value[dayKey()])
@@ -307,11 +299,11 @@ const stats = computed(() => {
       ['近 7 天 Token', tokens(hasHistory.value ? weekTokens.value : undefined)],
     ]
   if (google) {
-    if (local.value?.totals.calls)
+    if (hasHistory.value)
       return [
         ['今日 Token', tokens(dayTokens.value)],
         ['近 7 天 Token', tokens(weekTokens.value)],
-        ['累计 Token', tokens(local.value.totals.total)],
+        ['累计 Token', tokens(Object.values(daily.value).reduce((sum, p) => sum + p.tokens, 0))],
       ]
     const limits = quotas.value
     return [
@@ -452,7 +444,9 @@ const monthLabels = computed(() => {
 const summary = computed(() => {
   if (provider === 'openai' || warning.value === t('当前连接仅提供余额'))
     return t('平台未提供 Token 明细')
+  if (loading.value && !report.value) return t('正在加载用量…')
   const all = days.value.reduce((s, d) => s + d.amount, 0)
+  if (report.value?.stale) return t('使用明细尚未完整加载')
   return days.value.some((d) => !d.future && !!daily.value[d.label])
     ? t('12 个月') + ' ' + tokens(all, codex ? 1 : 2)
     : t('暂无 Token 活动')
@@ -491,7 +485,13 @@ const creditBars = computed(() =>
     ? monthly.value.map(([label, r]) => ({ label, value: r.cost }))
     : week.value,
 )
-const creditMax = computed(() => Math.max(0.001, ...creditBars.value.map((r) => r.value)))
+const creditMax = computed(() => Math.max(0, ...creditBars.value.map((r) => r.value)))
+const creditTotal = computed(() => (creditPeriod.value === 'month' ? monthlyCost.value : weekValue.value))
+// 月账单只返回有请求的日期，日均按本月已过的自然日（含今天）计算。
+const creditAverage = computed(() =>
+  creditTotal.value / (creditPeriod.value === 'month' ? Number(dayKey().slice(-2)) : 7),
+)
+const rankedTotal = computed(() => ranks.value.reduce((sum, [, amount]) => sum + amount, 0))
 const showModes = computed(
   () =>
     (codex && !managed) || (pay && provider !== 'openai' && warning.value !== t('当前连接仅提供余额')),
@@ -522,8 +522,10 @@ watch([showActivity, selectedDay], () => {
   void loadMinutes()
 })
 const activityRows = computed<ActivityRow[]>(() => {
-  if (codex) return requests.value
   const key = selectedDay.value
+  // Codex 分时从原始日志读取，面板仍须遵循当前账户已清除的日期。
+  if (report.value?.cleared?.some(([start, end]) => start <= key && key <= end)) return []
+  if (codex) return requests.value
   const rows = report.value?.activity?.[key]
   if (rows) return rows
   // 早期缓存只有每分钟汇总；可还原三类 Token，不能用汇总值冒充单次速度。
@@ -640,13 +642,20 @@ function calendarTitle(label: string) {
         <template v-else-if="credit">
           <div class="main-line">{{ t('剩余积分') }}</div>
           <div class="hero row">
-            <strong>{{ formatMoney(data?.balance) }}</strong
-            ><span v-if="metrics.addon">{{ t('购买积分') }} {{ metrics.addon }}</span>
+            <strong class="clip" :title="formatMoney(data?.balance)">{{
+              formatMoney(data?.balance)
+            }}</strong>
+            <span v-if="metrics.addon" class="push clip">
+              {{ t('购买积分') }} {{ formatMoney(metrics.addon) }}
+            </span>
           </div>
-          <template v-for="key in ['plan_base', 'benefit']" :key="key">
-            <div v-if="metrics[key] != null && metrics[key + '_total'] !== 0" class="secondary">
-              <div class="between">
-                {{ t(key === 'plan_base' ? '套餐基础' : '平台奖励') }}
+          <div class="credit-groups">
+            <template v-for="key in ['plan_base', 'benefit']" :key="key">
+              <div v-if="metrics[key] != null && metrics[key + '_total'] !== 0" class="secondary row">
+                <span>{{ t(metricLabels[key]) }}</span>
+                <div class="progress" v-if="metrics[key + '_total'] > 0">
+                  <i :style="{ width: (100 * metrics[key]) / metrics[key + '_total'] + '%' }" />
+                </div>
                 <b
                   >{{ formatMoney(metrics[key])
                   }}<template v-if="metrics[key + '_total'] != null">
@@ -654,11 +663,8 @@ function calendarTitle(label: string) {
                   ></b
                 >
               </div>
-              <div class="progress" v-if="metrics[key + '_total'] > 0">
-                <i :style="{ width: (100 * metrics[key]) / metrics[key + '_total'] + '%' }" />
-              </div>
-            </div>
-          </template>
+            </template>
+          </div>
         </template>
         <template v-else>
           <div class="main-line between">
@@ -746,7 +752,7 @@ function calendarTitle(label: string) {
           {{ t('本月累计') }}
           <b>{{ formatMoney(metrics.month_cost ?? (hasHistory ? monthlyCost : undefined)) }}</b>
         </div>
-        <div v-else-if="credit && hasHistory" class="between">
+        <div v-else-if="credit && hasHistory" class="between next-reset">
           {{ t('使用模型数') }}<b>{{ ranks.length || '--' }}</b>
         </div>
         <div v-else-if="codex && (metrics.Credits != null || data?.unlimited)" class="between">
@@ -858,7 +864,7 @@ function calendarTitle(label: string) {
           <div class="segments push day-picker" v-else>
             <button
               :title="t('前一天')"
-              :disabled="selectedDay <= dayKey(1 - (prefs.minute_days || 3))"
+              :disabled="selectedDay <= firstDay"
               @click="shiftDay(-1)"
             >
               <ChevronLeft />
@@ -868,7 +874,7 @@ function calendarTitle(label: string) {
               }}<input
                 type="date"
                 v-model="day"
-                :min="dayKey(1 - (prefs.minute_days || 3))"
+                :min="firstDay"
                 :max="dayKey()"
                 :aria-label="t('日期')"
               />
@@ -926,9 +932,12 @@ function calendarTitle(label: string) {
       </section>
     </template>
     <template v-else>
-      <section class="card credit-trend" :class="{ vacant: !hasHistory }">
-        <div class="row">
-          <h3>{{ t('积分活动') }}</h3>
+      <section class="card trend credit-trend" :class="{ vacant: !hasHistory || !creditBars.length }">
+        <div class="between">
+          <div class="row">
+            <h3>{{ t('积分消耗') }}</h3>
+            <small v-if="creditPeriod === 'month'" class="clip">{{ monthLabel }}</small>
+          </div>
           <div class="segments">
             <button
               v-for="(text, key) in { month: '本月', week: '近 7 天' }"
@@ -939,27 +948,40 @@ function calendarTitle(label: string) {
               {{ t(text) }}
             </button>
           </div>
-          <small class="push clip">{{ monthLabel }}</small>
         </div>
-        <div v-if="hasHistory" class="weekly">
-          <button
-            v-for="item in creditBars"
-            :key="item.label"
-            :title="item.label + ' · ' + item.value"
-            @click="selectDate(item.label)"
-          >
-            <i :style="{ height: Math.max(2, (item.value / creditMax) * 54) + 'px' }"></i>
-            <small>{{
-              creditBars.length <= 15 || Number(item.label.slice(-2)) % 3 === 1
-                ? item.label.slice(-2)
-                : ' '
-            }}</small>
-          </button>
+        <div v-if="creditBars.length && hasHistory" class="trend-body">
+          <div class="trend-values">
+            <strong class="clip" :title="formatMoney(creditTotal)">{{ formatMoney(creditTotal) }}</strong>
+            <span>{{ t('日均') }} {{ formatMoney(creditAverage) }}</span>
+            <span>{{ t('单日峰值') }} {{ formatMoney(creditMax) }}</span>
+          </div>
+          <div class="weekly">
+            <button
+              v-for="(item, i) in creditBars"
+              :key="item.label"
+              :title="item.label + ' · ' + formatMoney(item.value)"
+              @click="selectDate(item.label)"
+            >
+              <i
+                :style="{
+                  height: (item.value ? Math.max(3, (56 * item.value) / creditMax) : 2) + 'px',
+                  background: item.label === dayKey() ? 'var(--accent)' : 'var(--bar)',
+                }"
+              ></i>
+              <small>{{
+                creditPeriod === 'week'
+                  ? dateLabel(item.label)
+                  : creditBars.length <= 15 || i % 3 === 0
+                    ? item.label.slice(-2)
+                    : ' '
+              }}</small>
+            </button>
+          </div>
         </div>
         <div v-else class="no-rows">{{ t('本月暂无积分统计') }}</div>
       </section>
       <section v-if="hasHistory" class="card credit-rank" :class="{ vacant: !ranks.length }">
-        <div class="row">
+        <div class="between">
           <h3>{{ t('模型积分消耗') }}</h3>
           <div class="segments">
             <button
@@ -973,8 +995,12 @@ function calendarTitle(label: string) {
           </div>
         </div>
         <div class="ranking" v-if="ranks.length">
-          <div class="between" v-for="[label, n] in ranks" :key="label">
-            {{ label }}<b>{{ formatMoney(n) }}</b>
+          <div class="row" v-for="[label, n] in ranks" :key="label">
+            <span class="clip" :title="label">{{ label }}</span>
+            <div class="progress">
+              <i :style="{ width: (rankedTotal ? (100 * n) / rankedTotal : 0) + '%' }" />
+            </div>
+            <b>{{ formatMoney(n) }}</b>
           </div>
         </div>
         <div class="no-rows" v-else>{{ t('使用明细暂不可用') }}</div>
@@ -1263,9 +1289,6 @@ function calendarTitle(label: string) {
 }
 .secondary .row b {
   color: var(--tone, var(--text));
-}
-.secondary .between + .progress {
-  margin-top: 3px;
 }
 
 .hint.muted {
@@ -1695,42 +1718,64 @@ function calendarTitle(label: string) {
   padding-top: 6px;
   border-top: 1px solid var(--line);
 }
-.credits .secondary {
-  margin-top: 5px;
+.credit-groups {
+  display: grid;
+  grid-template-columns: auto minmax(23px, 1fr) auto;
+  column-gap: 7px;
 }
-.credits .credit-trend:not(.vacant) {
-  height: 120px;
+.credit-groups .secondary {
+  margin-top: 3px;
+  line-height: 19px;
+  white-space: nowrap;
 }
-.credits .credit-rank:not(.vacant) {
-  max-height: 168px;
+.credit-groups b {
+  grid-column: 3;
+  text-align: right;
+}
+.credit-trend.vacant {
+  height: auto;
 }
 .credits .vacant .no-rows {
   padding: 10px 0 4px;
   height: auto;
   font-size: 12px;
 }
-.credit-trend .weekly button {
-  height: 80px;
+.credit-trend .weekly i {
+  max-width: 32px;
 }
-.credit-trend .weekly button:last-child i {
-  background: var(--accent);
-}
-.credit-trend .weekly button:not(:last-child) i {
-  background: var(--bar);
-}
-.credit-trend,
 .credit-rank {
-  padding: 10px 13px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-height: 0;
+  gap: 6px;
+  max-height: 168px;
+}
+.credit-rank h3 {
+  font-weight: 700;
 }
 .ranking {
   overflow: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 32%) 1fr minmax(48px, max-content);
+  column-gap: 12px;
 }
-.ranking .between {
+.credit-groups .secondary,
+.ranking .row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  column-gap: inherit;
+}
+.ranking .row {
   padding: 6px 0;
+}
+.ranking .progress {
+  height: 5px;
+  --tone: var(--accent);
+}
+.ranking b {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .details {
   width: 394px;

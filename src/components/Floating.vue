@@ -625,6 +625,19 @@ onMounted(async () => {
   background: var(--glass);
   padding: 8px 2px;
 }
+/* 圆弧没有原生磨砂，整条只叠一层 25% 的主题色，保留玻璃高光和用户设置的透明度变化。 */
+:root[data-material='glass'] .rail {
+  --rail-base: #24252b40;
+  background: linear-gradient(var(--rail-base), var(--rail-base)), var(--glass);
+}
+:root[data-material='glass'][data-theme='light'] .rail {
+  --rail-base: #ebeef240;
+  --panel-edge: #1b233329;
+}
+:root[data-material='glass'] .rail-rim {
+  /* 裁剪会去掉描边的外半侧，保留内侧 1px 让同色背景上也能看清轮廓。 */
+  stroke-width: 2;
+}
 .rail-rim {
   position: absolute;
   inset: 0;

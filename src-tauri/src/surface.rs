@@ -92,14 +92,34 @@ fn clip(hwnd: HWND, scale: f64, main: bool, outline: &[[f64; 2]]) -> bool {
         if !(3..=96).contains(&outline.len()) {
             return false;
         }
-        // 只用相对于窗口本身的比例坐标，避免非 100% DPI 或副屏负坐标裁错位置。
-        let points: Vec<_> = outline
-            .iter()
-            .map(|[x, y]| POINT {
-                x: (x.clamp(0., 1.) * width as f64).round() as i32,
-                y: (y.clamp(0., 1.) * height as f64).round() as i32,
-            })
-            .collect();
+        // 贴边细环的首尾点固定在屏幕边缘，内凹曲线和外侧圆角朝同一侧扩展。
+        let docked = outline[0][1] == 0.;
+        let anchor = if outline[0][0] == 1. { width } else { 0 };
+        let mut points = Vec::with_capacity(outline.len() + 2);
+        if docked {
+            points.push(POINT { x: anchor, y: 0 });
+        }
+        // GDI 只能整像素裁剪，向外取整再留一像素，避免截断 WebView 的抗锯齿边缘。
+        let expand = |ratio: f64, size: i32, toward_start: bool| {
+            let p = ratio.clamp(0., 1.) * size as f64;
+            if toward_start {
+                (p.floor() as i32 - 1).max(0)
+            } else {
+                (p.ceil() as i32 + 1).min(size)
+            }
+        };
+        for &[x, y] in outline {
+            points.push(POINT {
+                x: expand(x, width, if docked { anchor == width } else { x < 0.5 }),
+                y: expand(y, height, y < 0.5),
+            });
+        }
+        if docked {
+            points.push(POINT {
+                x: anchor,
+                y: height,
+            });
+        }
         unsafe { CreatePolygonRgn(points.as_ptr(), points.len() as i32, WINDING) }
     } else {
         // 原生区域是二值裁剪，球的抗锯齿边缘由内缩后的 SVG 绘制。
@@ -193,9 +213,10 @@ fn compact_glass(owner: HWND, scale: f64, outline: &[[f64; 2]]) -> bool {
     let height = rect.bottom - rect.top;
     let px = |n: f64| (n * scale).round() as i32;
     let insets = match outline.first() {
-        Some([x, y]) if *y == 0. && *x == 1. => [px(3.), px(15.), px(1.), px(15.)],
-        Some([_, y]) if *y == 0. => [px(1.), px(15.), px(3.), px(15.)],
-        Some(_) => [px(4.); 4],
+        // 矩形磨砂层要避开两端圆弧，吸附时还要让出 14px 的凹弧（见 railGeometry.ts）。
+        Some([x, y]) if *y == 0. && *x == 1. => [px(3.), px(30.), px(1.), px(30.)],
+        Some([_, y]) if *y == 0. => [px(1.), px(30.), px(3.), px(30.)],
+        Some(_) => [px(4.), px(16.), px(4.), px(16.)],
         None => [(width as f64 * 0.18).ceil() as i32; 4],
     };
     let hwnd = if let Some(bg) = BACKDROP.get() {
@@ -228,11 +249,17 @@ fn compact_glass(owner: HWND, scale: f64, outline: &[[f64; 2]]) -> bool {
                 DestroyWindow(bg);
                 return false;
             }
-            dwm(bg, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32);
             dwm(bg, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
             bg
         }
     };
+    // 系统圆角会给磨砂底窗附加矩形投影。切换细环和悬浮球时会复用同一个底窗。
+    let corners = if outline.is_empty() {
+        DWMWCP_ROUND
+    } else {
+        DWMWCP_DONOTROUND
+    };
+    dwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, corners as u32);
     BACKDROP.set(Some(Backdrop { hwnd, insets }));
     place_backdrop(owner);
     acrylic(hwnd, true)

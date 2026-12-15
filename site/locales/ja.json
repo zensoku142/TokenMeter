@@ -35,7 +35,7 @@
   "tab_cost": "API 料金",
   "tab_analytics": "ローカル統計",
   "tab_speed": "生成速度",
-  "preview": "TokenMeter 2.0 体験版 · サンプルデータ",
+  "preview": "TokenMeter 2.0 · サンプルデータ",
   "quota_alt": "Codex の週間残り枠、7 日間のトークン使用量と活動カレンダー",
   "cost_alt": "DeepSeek の残高、日別料金と時間帯別のトークン使用量",
   "analytics_alt": "日別・モデル別のローカルトークン使用量",
@@ -64,7 +64,7 @@
   "connect_desc": "使用量の照会は各サービスまたは指定の接続先に、更新確認は GitHub Releases にアクセスします。",
   "start_title": "最初のサービスを接続",
   "start_desc": "Windows x64 版をインストールし、Ctrl + K でサービスを選んで接続を追加します。既定では 60 秒ごとに更新されます。",
-  "release_note": "安定版は v1.17.3 です。画像は 2.0 体験版です。既知の不具合があるため、事前にデータをバックアップしてください。",
+  "release_note": "更新前にタスクトレイからアプリを終了し、データフォルダーをバックアップしてください。",
   "docs": "使い方",
   "feedback": "フィードバック",
   "release_notes": "リリースノート",
@@ -73,5 +73,5 @@
   "panel_deepseek_src": "./assets/panel-deepseek-ja.webp",
   "panel_analytics_src": "./assets/panel-analytics-ja.webp",
   "panel_token_speed_src": "./assets/panel-token-speed-ja.webp",
-  "preview_version": "v2.0.0 体験版"
+  "preview_version": "v2.0.1 安定版"
 }

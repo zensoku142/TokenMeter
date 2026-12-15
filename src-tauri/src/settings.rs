@@ -121,7 +121,6 @@ pub struct Prefs {
     pub dark_accent: String,
     pub minute_interval: u32,
     pub minute_chart: String,
-    pub minute_days: u32,
     pub provider_order: Vec<String>,
     pub ring_order: Vec<String>,
     pub extra_pins: Option<Vec<String>>,
@@ -179,7 +178,6 @@ impl Default for Prefs {
             dark_accent: "#3478F6".into(),
             minute_interval: 5,
             minute_chart: "bar".into(),
-            minute_days: 3,
             provider_order: Vec::new(),
             ring_order: Vec::new(),
             extra_pins: None,
@@ -285,10 +283,6 @@ fn legacy(dir: &Path) -> Config {
         .as_u64()
         .unwrap_or(5)
         .clamp(1, 60) as u32;
-    p.minute_days = old["MINUTE_USAGE_RETENTION_DAYS"]
-        .as_u64()
-        .unwrap_or(3)
-        .clamp(1, 365) as u32;
     if old["MINUTE_USAGE_CHART_TYPE"] == "line" {
         p.minute_chart = "line".into()
     }
@@ -687,7 +681,6 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
             || p.light_transparency > 25
             || p.dark_transparency > 25
             || !(1..=60).contains(&p.minute_interval)
-            || !(1..=365).contains(&p.minute_days)
             || !matches!(p.minute_chart.as_str(), "bar" | "line")
             || !(40..=120).contains(&p.ring_width)
             || [&p.light_accent, &p.dark_accent, &p.ring_color]

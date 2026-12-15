@@ -15,9 +15,7 @@
   <a href="https://github.com/zensoku142/TokenMeter/discussions">反馈与讨论</a>
 </p>
 
-## TokenMeter v2.0.0 体验版
-
-> 日常使用推荐 [v1.17.3 正式版](https://github.com/zensoku142/TokenMeter/releases/tag/v1.17.3)。以下截图和功能介绍对应 2.0 体验版，仍有已知问题，试用前请备份数据。
+## TokenMeter v2.0.1 正式版
 
 在 Windows 桌面查看 AI 订阅额度、重置时间和 API 费用。收起面板后，用悬浮球查看当前额度，或用细环同时关注多个平台。
 
@@ -36,9 +34,9 @@
 
 <p align="center">以上为 2.0 界面与演示数据，点击可查看原图。另见 <a href="site/assets/panel-dark.webp">深色面板</a> · <a href="site/assets/panel-token-speed.webp">输出速度</a> · <a href="site/assets/ball-light.png">悬浮球</a> · <a href="site/assets/light-ring.png">细环</a></p>
 
-[下载 2.0 体验版（Windows x64）](https://github.com/zensoku142/TokenMeter/releases/download/v2.0.0/TokenMeter-Setup-v2.0.0-x64.exe) · [查看发布说明和校验文件](https://github.com/zensoku142/TokenMeter/releases/tag/v2.0.0)
+[下载 2.0 正式版（Windows x64）](https://github.com/zensoku142/TokenMeter/releases/download/v2.0.1/TokenMeter-Setup-v2.0.1-x64.exe) · [查看发布说明和校验文件](https://github.com/zensoku142/TokenMeter/releases/tag/v2.0.1)
 
-支持 Windows 10 / 11 x64，需要 Microsoft Edge WebView2 Runtime。如需试用，请先退出托盘程序再运行体验版安装包。首次启动会尝试导入旧版设置，建议升级前备份数据目录。
+支持 Windows 10 / 11 x64，需要 Microsoft Edge WebView2 Runtime。升级前请先退出托盘程序，备份数据目录，再运行安装包。首次启动会尝试导入旧版设置。
 
 ### 使用方法
 
@@ -47,6 +45,8 @@
 - `Ctrl+K` 搜索和管理连接。固定控制快捷入口，后台开关控制非当前账户的采集。
 - `Ctrl+,` 打开设置。可调整主题、语言、悬浮窗、启动项、提醒、桌宠和更新通道。
 - `F5` 刷新当前平台或重新扫描本机日志。平台请求失败时显示对应账户的缓存和失败状态。
+- 平台面板的用量历史默认长期保存在本机。DeepSeek 和 MiMo 按月补取最近 365 天的可用数据，其他平台保留历次获取的记录。
+- 在「设置 → 系统与数据 → 数据存储」选择起止日期，可清除所有已缓存账户的面板记录。包含首尾两天，所选日期不会再次写入这些缓存。选中今天也会排除当天后续用量。平台账单、旧版历史及本机日志不受影响。
 - 右键悬浮窗打开菜单。悬浮球用滚轮调整大小，细环按住 Ctrl 滚动滚轮调整宽度，长按图标可拖动排序。
 
 ### 数据来源

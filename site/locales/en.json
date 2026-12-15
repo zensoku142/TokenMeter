@@ -35,7 +35,7 @@
   "tab_cost": "API costs",
   "tab_analytics": "Local usage",
   "tab_speed": "Speed",
-  "preview": "TokenMeter 2.0 Preview · Sample data",
+  "preview": "TokenMeter 2.0 · Sample data",
   "quota_alt": "Codex weekly quota, seven-day token usage and activity calendar",
   "cost_alt": "DeepSeek balance, daily costs and intraday token usage",
   "analytics_alt": "Local token usage grouped by date and model",
@@ -64,7 +64,7 @@
   "connect_desc": "Usage queries go to the selected provider or configured endpoint. Update checks use GitHub Releases.",
   "start_title": "Connect your first platform",
   "start_desc": "Run the Windows x64 installer. Press Ctrl + K to choose a platform and add a connection. By default, usage refreshes every 60 seconds.",
-  "release_note": "Stable release: v1.17.3. Screenshots show the 2.0 preview. It has known issues. Back up your data before trying it.",
+  "release_note": "Quit TokenMeter from the system tray and back up your data folder before upgrading.",
   "docs": "User guide",
   "feedback": "Discussions",
   "release_notes": "Release notes",
@@ -73,5 +73,5 @@
   "panel_deepseek_src": "./assets/panel-deepseek-en.webp",
   "panel_analytics_src": "./assets/panel-analytics-en.webp",
   "panel_token_speed_src": "./assets/panel-token-speed-en.webp",
-  "preview_version": "v2.0.0 Preview"
+  "preview_version": "v2.0.1 Stable"
 }

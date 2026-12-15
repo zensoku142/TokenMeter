@@ -428,6 +428,7 @@ pub struct Scanner {
     choices: std::sync::OnceLock<BTreeMap<String, report::Choices>>,
     errors: usize,
     last_scan: i64,
+    scanned_roots: BTreeMap<String, PathBuf>,
 }
 
 impl Scanner {
@@ -561,6 +562,7 @@ impl Scanner {
         }
         changed |= !self.files.is_empty();
         self.files = next;
+        self.scanned_roots.clone_from(roots);
         self.last_scan = Utc::now().timestamp();
         if !changed {
             return;

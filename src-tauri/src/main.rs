@@ -470,6 +470,7 @@ fn main() {
                 scan_usage,
                 local_report,
                 providers::billing::billing_history,
+                providers::billing::clear_history,
                 export_usage,
                 configuration,
                 notices::notices,
