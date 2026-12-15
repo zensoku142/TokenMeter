@@ -14,7 +14,6 @@ export interface Preferences {
   light_accent: string
   minute_interval: number
   minute_chart: 'line' | 'bar'
-  minute_days: number
   provider_order?: string[]
   ring_order?: string[]
   extra_pins?: string[] | null

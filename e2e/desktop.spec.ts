@@ -20,7 +20,6 @@ async function launch(page: Page, floating = false) {
       glass: true,
       sync_accent: true,
       minute_interval: 5,
-      minute_days: 3,
       minute_chart: 'bar',
       ring_width: 58,
       ring_follow_theme: true,
@@ -318,6 +317,9 @@ async function launch(page: Page, floating = false) {
               return true
             case 'rendered':
               return false
+            case 'clear_history':
+              sessionStorage.setItem('cleared', JSON.stringify(args))
+              return
             case 'data_location':
               return { current: 'C:/example/data', error: '' }
             case 'pet_state':
@@ -1138,6 +1140,31 @@ test('settings scroll is clipped below fixed tabs and resets on switch', async (
   await page.screenshot({ path: info.outputPath('scrolled.png') })
   await page.getByText('采集与统计', { exact: true }).click()
   await expect.poll(() => content.evaluate((el) => el.scrollTop)).toBe(0)
+  expect(issues).toEqual([])
+})
+test('usage history requires a valid inclusive range and explicit confirmation', async ({ page }) => {
+  const issues = await launch(page)
+  await page.getByTitle('设置', { exact: true }).click()
+  await page.locator('.home-link').filter({ hasText: '系统与数据' }).click()
+  const start = page.getByLabel('开始日期')
+  const end = page.getByLabel('结束日期')
+  const clear = page.getByRole('button', { name: '清除数据' })
+  await expect(clear).toBeDisabled()
+  await start.fill('2024-02-29')
+  await end.fill('2024-02-28')
+  await expect(clear).toBeDisabled()
+  await end.fill('2024-02-29')
+  await clear.click()
+  await expect(start).toBeDisabled()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  expect(await page.evaluate(() => sessionStorage.getItem('cleared'))).toBeNull()
+  await end.fill('2024-03-01')
+  await clear.click()
+  await page.getByRole('button', { name: '确认清除' }).click()
+  await expect(clear).toBeDisabled()
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('cleared')!))).toEqual({
+    start: '2024-02-29', end: '2024-03-01',
+  })
   expect(issues).toEqual([])
 })
 test('original settings navigation', async ({ page }, info) => {

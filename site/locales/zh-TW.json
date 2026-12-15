@@ -35,7 +35,7 @@
   "tab_cost": "API 費用",
   "tab_analytics": "本機統計",
   "tab_speed": "輸出速度",
-  "preview": "TokenMeter 2.0 體驗版 · 示範資料",
+  "preview": "TokenMeter 2.0 · 示範資料",
   "quota_alt": "Codex 每週剩餘額度、近 7 天 Token 趨勢與活動日曆",
   "cost_alt": "DeepSeek 帳戶餘額、每日費用與分時 Token 明細",
   "analytics_alt": "本機統計中依日期和模型比較 Token 用量",
@@ -64,7 +64,7 @@
   "connect_desc": "查詢用量時會連線至對應平台或設定的服務位址，檢查更新時會存取 GitHub Releases。",
   "start_title": "安裝後，連線第一個平台",
   "start_desc": "下載 Windows x64 安裝程式並執行。首次開啟後按 Ctrl + K 選擇平台並新增連線。預設每 60 秒重新整理一次。",
-  "release_note": "正式版為 v1.17.3。截圖為 2.0 體驗版，仍有已知問題，試用前請備份資料。",
+  "release_note": "升級前請先結束系統匣中的程式並備份資料目錄。",
   "docs": "使用說明",
   "feedback": "意見與討論",
   "release_notes": "發行說明",
@@ -73,5 +73,5 @@
   "panel_deepseek_src": "./assets/panel-deepseek-zh-tw.webp",
   "panel_analytics_src": "./assets/panel-analytics-zh-tw.webp",
   "panel_token_speed_src": "./assets/panel-token-speed-zh-tw.webp",
-  "preview_version": "v2.0.0 體驗版"
+  "preview_version": "v2.0.1 正式版"
 }

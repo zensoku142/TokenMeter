@@ -1,6 +1,9 @@
 //! 平台用量单独采集。慢接口、分页中断或缺失数据不能把已刷新的余额替换成零。
 use super::*;
-use crate::{settings::Shared, usage::report::ActivityRow};
+use crate::{
+    settings::Shared,
+    usage::report::{panel_usage, ActivityRow, SharedScanner},
+};
 use chrono::{Datelike, FixedOffset, Local, Months, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use rusqlite::{params, Connection, OpenFlags};
 use std::{collections::HashSet, time::Instant};
@@ -42,21 +45,22 @@ pub struct History {
     expires: Option<i64>,
     #[serde(default)]
     archives: usize,
+    #[serde(default)]
+    completed_months: std::collections::BTreeSet<NaiveDate>,
+    #[serde(default)]
+    cleared: Vec<(String, String)>,
 }
 
 impl History {
     // DeepSeek 和 MiMo 只返回按日累计值。仅在同一账号、同一自然日内按两次快照的增量估算。
-    fn estimate_minutes(&mut self, previous: &mut Self, days: u32) {
+    fn estimate_minutes(&mut self, previous: &mut Self) {
         let Some(now) = Local.timestamp_opt(self.at, 0).single() else {
             return;
         };
         let Some(before) = Local.timestamp_opt(previous.at, 0).single() else {
             return;
         };
-        let cutoff =
-            (now.date_naive() - chrono::Duration::days(days.max(1) as i64 - 1)).to_string();
         self.minutes = std::mem::take(&mut previous.minutes);
-        self.minutes.retain(|date, _| date >= &cutoff);
         if before.date_naive() != now.date_naive() || before > now {
             return;
         }
@@ -94,6 +98,28 @@ impl History {
             row.cost += (cost - old_cost).max(0.) / span as f64;
         }
     }
+    fn merge(&mut self, mut previous: Self, estimate: bool) {
+        if estimate {
+            self.estimate_minutes(&mut previous);
+        }
+        // 同一天返回的是完整快照，覆盖该日即可。滚动窗口外的日期仍由本机保留。
+        previous.days.append(&mut self.days);
+        previous.minutes.append(&mut self.minutes);
+        previous.activity.append(&mut self.activity);
+        self.days = previous.days;
+        self.minutes = previous.minutes;
+        self.activity = previous.activity;
+        self.completed_months.extend(previous.completed_months);
+        self.cleared = previous.cleared;
+        self.exclude_cleared();
+    }
+    fn exclude_cleared(&mut self) {
+        // 平台会重复下发已清除的日期，按当前账户记录范围，防止刷新后重新写回。
+        let keep = |day: &String| !self.cleared.iter().any(|(lo, hi)| lo <= day && day <= hi);
+        self.days.retain(|day, _| keep(day));
+        self.minutes.retain(|day, _| keep(day));
+        self.activity.retain(|day, _| keep(day));
+    }
     fn record(&mut self, day: NaiveDate, model: &str, usage: &Point) {
         self.days
             .entry(day.to_string())
@@ -124,11 +150,20 @@ impl History {
         }
         Ok(())
     }
-    fn nayuto(&mut self, v: &Value, seen: &mut HashSet<String>) -> Result<NaiveDate> {
+    fn nayuto(
+        &mut self,
+        v: &Value,
+        seen: &mut HashSet<String>,
+        start: NaiveDate,
+    ) -> Result<NaiveDate> {
         let at = DateTime::parse_from_rfc3339(text(&v["created_at"]))
             .map_err(|_| INVALID)?
             .with_timezone(&shanghai());
         let day = at.date_naive();
+        // 最后一页可能只有窗口外某天的少数请求，不能用它们覆盖整日缓存。
+        if day < start {
+            return Ok(day);
+        }
         let n = |key: &str| {
             number(&v[key])
                 .filter(|n| *n >= 0. && n.fract() == 0. && *n < 9e15)
@@ -232,12 +267,93 @@ fn date(value: &Value) -> Result<NaiveDate> {
     text(value).parse().map_err(|_| INVALID)
 }
 
+fn pending_months(
+    today: NaiveDate,
+    cached: Option<&History>,
+) -> impl Iterator<Item = NaiveDate> + '_ {
+    let current = today.with_day(1).unwrap();
+    let first = (today - chrono::Duration::days(364)).with_day(1).unwrap();
+    (0..=12)
+        .map(move |n| current - Months::new(n))
+        .filter(move |month| {
+            *month >= first
+                && (*month == current
+                    || !cached.is_some_and(|h| h.completed_months.contains(month)))
+        })
+}
+
 impl Source {
-    fn history(&self) -> Result<History> {
+    fn monthly(&self, client: &Client, month: NaiveDate) -> Result<History> {
+        let next = month + Months::new(1);
+        let f = |key| value(&self.fields, key);
+        // 费用和 Token 两个请求都成功才合并，避免半份月账单覆盖原记录。
+        let mut history = History::default();
+        if self.provider == "mimo" {
+            let body = json!({"year":month.year(),"month":month.month()});
+            let rows = platform(self.mimo(client, "usage/detail/list", Some(body)))?;
+            for row in rows.as_array().ok_or(INVALID)? {
+                let n = |key: &str| number(&row[key]).unwrap_or_default() as u64;
+                let read = n("inputHitToken");
+                let output = n("outputToken");
+                let point = Point {
+                    read,
+                    output,
+                    tokens: read + output + n("inputMissToken"),
+                    cost: number(&row["consumedAmount"]).ok_or(INVALID)?,
+                    ..Default::default()
+                };
+                history.record(date(&row["date"])?, text(&row["model"]), &point);
+            }
+        } else {
+            // DeepSeek 的月边界采用固定 15 分钟粒度的本地时差。
+            let tz = (Local::now().offset().local_minus_utc() / 900 * 900).clamp(-43200, 50400);
+            let offset = FixedOffset::east_opt(tz).unwrap();
+            let unix = |day: NaiveDate| {
+                day.and_hms_opt(0, 0, 0)
+                    .unwrap()
+                    .and_local_timezone(offset)
+                    .unwrap()
+                    .timestamp()
+            };
+            for endpoint in ["amount", "cost"] {
+                let mut q = client
+                    .get(format!(
+                        "https://platform.deepseek.com/api/v0/usage/by_api_key/{endpoint}"
+                    ))
+                    .header("x-client-platform", "web")
+                    .header("Referer", "https://platform.deepseek.com/usage")
+                    .query(&[
+                        ("start", unix(month)),
+                        ("end", unix(next)),
+                        ("tz", tz as i64),
+                    ]);
+                if !f("AUTH").is_empty() {
+                    q = q.header("Authorization", bearer(f("AUTH")))
+                }
+                if !f("COOKIE").is_empty() {
+                    q = q.header("Cookie", f("COOKIE"))
+                }
+                let payload = platform(q)?;
+                let data = &payload["biz_data"];
+                if endpoint == "amount" {
+                    history.deepseek(&data["series"], offset, false)?
+                } else if let Some(cny) = data["data"]
+                    .as_array()
+                    .ok_or(INVALID)?
+                    .iter()
+                    .find(|v| v["currency"] == "CNY")
+                {
+                    history.deepseek(&cny["series"], offset, true)?
+                }
+            }
+        }
+        Ok(history)
+    }
+
+    fn history(&self, cached: Option<&History>) -> Result<History> {
         let client = self.client()?;
         let f = |key| value(&self.fields, key);
         let today = Local::now().date_naive();
-        let start = today - chrono::Duration::days(30);
         let mut history = History {
             at: Utc::now().timestamp(),
             ..Default::default()
@@ -333,62 +449,34 @@ impl Source {
                 if self.provider == "deepseek" && f("AUTH").is_empty() && f("COOKIE").is_empty() {
                     return Err("BALANCE_ONLY");
                 }
-                let mut month = start.with_day(1).unwrap();
-                while month <= today {
-                    let next = month + Months::new(1);
-                    if self.provider == "mimo" {
-                        let body = json!({"year":month.year(),"month":month.month()});
-                        let rows = platform(self.mimo(&client, "usage/detail/list", Some(body)))?;
-                        for row in rows.as_array().ok_or(INVALID)? {
-                            let n = |key: &str| number(&row[key]).unwrap_or_default() as u64;
-                            let read = n("inputHitToken");
-                            let output = n("outputToken");
-                            let point = Point {
-                                read,
-                                output,
-                                tokens: read + output + n("inputMissToken"),
-                                cost: number(&row["consumedAmount"]).ok_or(INVALID)?,
-                                ..Default::default()
-                            };
-                            history.record(date(&row["date"])?, text(&row["model"]), &point);
+                let timer = Instant::now();
+                for month in pending_months(today, cached) {
+                    // 先取本月，往前补齐年度日历。慢接口分轮补齐，失败月份下次重试。
+                    if timer.elapsed().as_secs() >= 20 {
+                        history.stale = true;
+                        break;
+                    }
+                    match self.monthly(&client, month) {
+                        Ok(rows) => {
+                            history.days.extend(rows.days);
+                            if month < today.with_day(1).unwrap() {
+                                history.completed_months.insert(month);
+                            }
                         }
-                    } else {
-                        // DeepSeek 的月边界采用固定 15 分钟粒度的本地时差。
-                        let tz = (Local::now().offset().local_minus_utc() / 900 * 900)
-                            .clamp(-43200, 50400);
-                        let offset = FixedOffset::east_opt(tz).unwrap();
-                        let unix = |day: NaiveDate| {
-                            day.and_hms_opt(0, 0, 0)
-                                .unwrap()
-                                .and_local_timezone(offset)
-                                .unwrap()
-                                .timestamp()
-                        };
-                        for endpoint in ["amount", "cost"] {
-                            let mut q=client.get(format!("https://platform.deepseek.com/api/v0/usage/by_api_key/{endpoint}"))
-                                .header("x-client-platform","web").header("Referer","https://platform.deepseek.com/usage")
-                                .query(&[("start",unix(month)),("end",unix(next)),("tz",tz as i64)]);
-                            if !f("AUTH").is_empty() {
-                                q = q.header("Authorization", bearer(f("AUTH")))
-                            }
-                            if !f("COOKIE").is_empty() {
-                                q = q.header("Cookie", f("COOKIE"))
-                            }
-                            let payload = platform(q)?;
-                            let data = &payload["biz_data"];
-                            if endpoint == "amount" {
-                                history.deepseek(&data["series"], offset, false)?
-                            } else if let Some(cny) = data["data"]
-                                .as_array()
-                                .ok_or(INVALID)?
-                                .iter()
-                                .find(|v| v["currency"] == "CNY")
-                            {
-                                history.deepseek(&cny["series"], offset, true)?
+                        Err(e) if month == today.with_day(1).unwrap() => return Err(e),
+                        Err(e) => {
+                            history.stale = true;
+                            if matches!(
+                                e,
+                                "AUTH_EXPIRED"
+                                    | "RATE_LIMITED"
+                                    | "NETWORK_TIMEOUT"
+                                    | "NETWORK_ERROR"
+                            ) {
+                                break;
                             }
                         }
                     }
-                    month = next;
                 }
             }
             "workbuddy" | "nayuto" => {
@@ -425,7 +513,7 @@ impl Source {
                         )?;
                         let rows = data["items"].as_array().ok_or(INVALID)?;
                         for row in rows {
-                            if history.nayuto(row, &mut seen)? < start {
+                            if history.nayuto(row, &mut seen, start)? < start {
                                 done = true
                             }
                         }
@@ -444,6 +532,105 @@ impl Source {
         }
         Ok(history)
     }
+}
+
+const CACHE_ERROR: &str = "CACHE_ERROR";
+
+fn open_billing(dir: &std::path::Path) -> Result<Connection> {
+    let db = Connection::open(dir.join("monitor-v2.db")).map_err(|_| CACHE_ERROR)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS billing(scope TEXT PRIMARY KEY,payload TEXT)")
+        .map_err(|_| CACHE_ERROR)?;
+    Ok(db)
+}
+
+fn cached_history(db: &Connection, scope: &str) -> Result<Option<History>> {
+    use rusqlite::OptionalExtension;
+    db.query_row("SELECT payload FROM billing WHERE scope=?", [scope], |r| {
+        r.get::<_, String>(0)
+    })
+    .optional()
+    .map_err(|_| CACHE_ERROR)?
+    .map(|s| serde_json::from_str(&s).map_err(|_| CACHE_ERROR))
+    .transpose()
+}
+
+fn write_history(db: &Connection, scope: &str, history: &History) -> Result<()> {
+    let payload = serde_json::to_string(history).map_err(|_| INVALID)?;
+    db.execute(
+        "INSERT OR REPLACE INTO billing VALUES(?,?)",
+        params![scope, payload],
+    )
+    .map_err(|_| CACHE_ERROR)?;
+    Ok(())
+}
+
+fn save_history(
+    db: &mut Connection,
+    scope: &str,
+    mut history: History,
+    estimate: bool,
+) -> Result<History> {
+    // 网络请求期间用户可能已清除数据或完成另一轮刷新，持写锁后重读最新快照。
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| CACHE_ERROR)?;
+    if let Some(previous) = cached_history(&tx, scope)? {
+        if previous.at > history.at && previous.at <= Utc::now().timestamp() {
+            return Ok(previous);
+        }
+        history.merge(previous, estimate);
+    }
+    write_history(&tx, scope, &history)?;
+    tx.commit().map_err(|_| CACHE_ERROR)?;
+    Ok(history)
+}
+
+fn clear_range(db: &mut Connection, start: &str, end: &str) -> Result<()> {
+    let today = Local::now().date_naive();
+    let valid = |s: &str| {
+        s.parse::<NaiveDate>()
+            .is_ok_and(|d| s.len() == 10 && d.year() > 0 && d.to_string() == s && d <= today)
+    };
+    if !valid(start) || !valid(end) || start > end {
+        return Err("INVALID_DATE");
+    }
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| CACHE_ERROR)?;
+    let scopes = tx
+        .prepare("SELECT scope FROM billing")
+        .map_err(|_| CACHE_ERROR)?
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|_| CACHE_ERROR)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| CACHE_ERROR)?;
+    for scope in scopes {
+        let mut history = cached_history(&tx, &scope)?.ok_or(CACHE_ERROR)?;
+        // 重复清除同一段日期不应无限增加缓存中的范围数。
+        if !history
+            .cleared
+            .iter()
+            .any(|(a, b)| a.as_str() <= start && b.as_str() >= end)
+        {
+            history
+                .cleared
+                .retain(|(a, b)| a.as_str() < start || b.as_str() > end);
+            history.cleared.push((start.into(), end.into()));
+        }
+        history.exclude_cleared();
+        write_history(&tx, &scope, &history)?;
+    }
+    tx.commit().map_err(|_| CACHE_ERROR)
+}
+
+#[tauri::command]
+pub async fn clear_history(store: State<'_, Shared>, start: String, end: String) -> Result<()> {
+    let dir = store.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        clear_range(&mut open_billing(&dir)?, &start, &end)
+    })
+    .await
+    .map_err(|_| CACHE_ERROR)?
 }
 
 fn legacy(dir: &std::path::Path, provider: &str, slot: usize) -> Result<History> {
@@ -499,12 +686,14 @@ fn legacy(dir: &std::path::Path, provider: &str, slot: usize) -> Result<History>
 #[tauri::command]
 pub async fn billing_history(
     store: State<'_, Shared>,
+    scanner: State<'_, SharedScanner>,
     id: String,
     archive: bool,
     slot: Option<usize>,
     force: bool,
 ) -> Result<History> {
     let config = store.snapshot();
+    let scanner = scanner.inner().clone();
     let dir = store.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let account = config
@@ -521,6 +710,35 @@ pub async fn billing_history(
             }
             return legacy(&dir, &account.provider, slot.unwrap_or(0));
         }
+        if matches!(account.provider.as_str(), "claude" | "antigravity") {
+            // 日志无法确认平台登录身份，按平台和本机日志目录隔离，避免切换目录后混算。
+            let provider = &account.provider;
+            let root = config.prefs.roots.get(provider).ok_or(MISSING)?;
+            let scope = format!(
+                "local:{provider}:{:x}",
+                Sha256::digest(root.as_os_str().as_encoded_bytes())
+            );
+            let mut history = History {
+                at: Utc::now().timestamp(),
+                ..Default::default()
+            };
+            let days = {
+                let mut state = scanner.lock().map_err(|_| CACHE_ERROR)?;
+                panel_usage(&mut state, config.prefs.roots, provider, force)
+            };
+            for (day, (tokens, calls)) in days {
+                history.record(
+                    day.parse().map_err(|_| INVALID)?,
+                    provider,
+                    &Point {
+                        tokens,
+                        calls,
+                        ..Default::default()
+                    },
+                );
+            }
+            return save_history(&mut open_billing(&dir)?, &scope, history, false);
+        }
         if !matches!(
             account.provider.as_str(),
             "deepseek" | "mimo" | "nayuto" | "workbuddy" | "cursor" | "codex"
@@ -528,17 +746,8 @@ pub async fn billing_history(
             return Err("NO_DATA");
         }
         let source = Source::resolve(account)?;
-        let db = Connection::open(dir.join("monitor-v2.db")).map_err(|_| "CACHE_ERROR")?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS billing(scope TEXT PRIMARY KEY,payload TEXT)")
-            .map_err(|_| "CACHE_ERROR")?;
-        let cached = db
-            .query_row(
-                "SELECT payload FROM billing WHERE scope=?",
-                [&source.scope],
-                |r| r.get::<_, String>(0),
-            )
-            .ok()
-            .and_then(|s| serde_json::from_str::<History>(&s).ok());
+        let mut db = open_billing(&dir)?;
+        let cached = cached_history(&db, &source.scope)?;
         let ttl = if matches!(account.provider.as_str(), "cursor" | "codex") {
             3600
         } else {
@@ -551,23 +760,15 @@ pub async fn billing_history(
                 }
             }
         }
-        match source.history() {
-            Ok(mut history) => {
-                if matches!(account.provider.as_str(), "deepseek" | "mimo") {
-                    if let Some(mut previous) = cached {
-                        history.estimate_minutes(&mut previous, config.prefs.minute_days)
-                    }
-                }
-                let payload = serde_json::to_string(&history).map_err(|_| INVALID)?;
-                db.execute(
-                    "INSERT OR REPLACE INTO billing VALUES(?,?)",
-                    params![source.scope, payload],
-                )
-                .map_err(|_| "CACHE_ERROR")?;
-                Ok(history)
-            }
+        match source.history(cached.as_ref()) {
+            Ok(history) => save_history(
+                &mut db,
+                &source.scope,
+                history,
+                matches!(account.provider.as_str(), "deepseek" | "mimo"),
+            ),
             Err(e) => {
-                let mut previous = cached.ok_or(e)?;
+                let mut previous = cached_history(&db, &source.scope)?.ok_or(e)?;
                 previous.stale = true;
                 Ok(previous)
             }
@@ -579,6 +780,83 @@ pub async fn billing_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backfill_covers_calendar_then_only_requests_open_or_incomplete_months() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let months: Vec<_> = pending_months(today, None).collect();
+        assert_eq!(months.len(), 13);
+        assert_eq!(months[0].to_string(), "2026-12-01");
+        assert_eq!(months[12].to_string(), "2025-12-01");
+        let mut h = History::default();
+        h.completed_months.extend(&months[1..]);
+        assert_eq!(
+            pending_months(today, Some(&h)).collect::<Vec<_>>(),
+            months[..1]
+        );
+        h.completed_months.remove(&months[5]);
+        assert_eq!(
+            pending_months(today, Some(&h)).collect::<Vec<_>>(),
+            [months[0], months[5]]
+        );
+    }
+
+    #[test]
+    fn cleared_dates_stay_deleted_across_refresh_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open_billing(dir.path()).unwrap();
+        let snapshot = |dates: &[&str], tokens| {
+            let mut h = History::default();
+            for date in dates {
+                h.record(
+                    date.parse().unwrap(),
+                    "m",
+                    &Point {
+                        tokens,
+                        ..Default::default()
+                    },
+                );
+                h.minutes
+                    .entry(date.to_string())
+                    .or_default()
+                    .insert(42, Point::default());
+                h.activity.insert(date.to_string(), vec![]);
+            }
+            h
+        };
+        let dates = ["2023-12-30", "2023-12-31", "2024-01-01", "2024-01-02"];
+        for scope in ["one", "two"] {
+            save_history(&mut db, scope, snapshot(&dates, 11), false).unwrap();
+        }
+        let updated = save_history(&mut db, "one", snapshot(&dates[1..], 15), false).unwrap();
+        assert_eq!(updated.days[dates[0]]["m"].tokens, 11);
+        assert_eq!(updated.days[dates[3]]["m"].tokens, 15);
+        for (lo, hi) in [
+            (dates[3], dates[1]),
+            ("2023-02-29", dates[3]),
+            ("", ""),
+            ("9999-01-01", "9999-01-01"),
+        ] {
+            assert_eq!(clear_range(&mut db, lo, hi), Err("INVALID_DATE"));
+        }
+        clear_range(&mut db, dates[1], dates[2]).unwrap();
+        drop(db);
+        let mut db = open_billing(dir.path()).unwrap();
+        save_history(&mut db, "one", snapshot(&dates[1..], 16), false).unwrap();
+        for (scope, tokens) in [("one", 16), ("two", 11)] {
+            let h = cached_history(&db, scope).unwrap().unwrap();
+            assert_eq!(h.days[dates[3]]["m"].tokens, tokens);
+            assert_eq!(h.days.len(), 2);
+            for date in dates {
+                let keep = date == dates[0] || date == dates[3];
+                assert_eq!(h.days.contains_key(date), keep);
+                assert_eq!(h.minutes.contains_key(date), keep);
+                assert_eq!(h.activity.contains_key(date), keep);
+            }
+        }
+        clear_range(&mut db, dates[0], dates[0]).unwrap();
+        assert_eq!(cached_history(&db, "two").unwrap().unwrap().days.len(), 1);
+    }
+
     #[test]
     fn daily_estimates_use_only_positive_same_day_deltas() {
         let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
@@ -607,11 +885,11 @@ mod tests {
         };
         let mut before = snapshot(0, 500);
         let mut next = snapshot(3, 505);
-        next.estimate_minutes(&mut before, 3);
+        next.estimate_minutes(&mut before);
         let samples = &next.minutes["2026-12-14"];
         assert_eq!((samples[&721].tokens, samples[&723].tokens), (2, 1));
         let mut corrected = snapshot(6, 450);
-        corrected.estimate_minutes(&mut next, 3);
+        corrected.estimate_minutes(&mut next);
         assert_eq!(
             corrected.minutes["2026-12-14"]
                 .values()
@@ -621,8 +899,8 @@ mod tests {
         );
         let mut tomorrow = snapshot(8, 900);
         tomorrow.at += 86400;
-        tomorrow.estimate_minutes(&mut corrected, 1);
-        assert!(tomorrow.minutes.is_empty())
+        tomorrow.estimate_minutes(&mut corrected);
+        assert_eq!(tomorrow.minutes["2026-12-14"].len(), 3)
     }
     #[test]
     fn nayuto_duplicate_and_local_dates() {
@@ -630,7 +908,7 @@ mod tests {
         let mut seen = HashSet::new();
         let row = json!({"created_at":"2026-11-30T17:00:00Z","model":"m","id":1,"input_tokens":4,"output_tokens":1,"cache_read_tokens":3,"actual_cost":0.02,"duration_ms":500});
         for _ in 0..2 {
-            h.nayuto(&row, &mut seen).unwrap();
+            h.nayuto(&row, &mut seen, NaiveDate::MIN).unwrap();
         }
         let point = &h.days["2026-12-01"]["m"];
         assert_eq!((point.tokens, point.calls, point.read), (8, 1, 3));
@@ -640,7 +918,7 @@ mod tests {
         incomplete["id"] = json!(2);
         incomplete["status"] = json!("cancelled");
         incomplete["duration_ms"] = json!(4000);
-        h.nayuto(&incomplete, &mut seen).unwrap();
+        h.nayuto(&incomplete, &mut seen, NaiveDate::MIN).unwrap();
         assert_eq!(h.activity["2026-12-01"][1].duration, None);
         assert_eq!(h.minutes["2026-12-01"][&60].calls, 2);
     }
@@ -701,7 +979,7 @@ mod tests {
                         ..Default::default()
                     },
                 );
-                h.estimate_minutes(&mut old, 1);
+                h.estimate_minutes(&mut old);
                 let mut sum = Point::default();
                 let rows = &h.minutes["2026-12-14"];
                 assert_eq!(rows.len(), span.max(1) as usize);

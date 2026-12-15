@@ -95,6 +95,26 @@ async function connectCC() {
     connecting.value = false
   }
 }
+const clearStart = ref('')
+const clearEnd = ref('')
+const clearValid = computed(
+  () => clearStart.value && clearEnd.value && clearStart.value <= clearEnd.value && clearEnd.value <= dayKey(),
+)
+const confirming = ref(false)
+const clearing = ref(false)
+async function clearHistory() {
+  if (!confirming.value || !clearValid.value || clearing.value) return
+  clearing.value = true
+  try {
+    await invoke('clear_history', { start: clearStart.value, end: clearEnd.value })
+    clearStart.value = clearEnd.value = ''
+    notify(t('已清除所选日期的用量记录'))
+  } catch {
+    notify(t('清除失败，请重试'))
+  } finally {
+    clearing.value = confirming.value = false
+  }
+}
 const fromDate = ref(dayKey())
 const toDate = ref(dayKey())
 async function addDates(preset = false) {
@@ -576,18 +596,6 @@ async function remove(a: Account) {
                 <option value="line">{{ t('折线图') }}</option>
               </select></label
             >
-            <label
-              >{{ t('分时数据保留天数')
-              }}<span class="with-unit"
-                ><input
-                  type="number"
-                  min="1"
-                  max="365"
-                  :value="prefs.minute_days || 3"
-                  @change="update('minute_days', $event)"
-                /><small>{{ t('天') }}</small></span
-              ></label
-            >
           </section>
         </template>
         <template v-if="page === 'collection' && tab === 1">
@@ -717,6 +725,29 @@ async function remove(a: Account) {
                 <option value="ko">한국어</option>
               </select></label
             >
+          </section>
+          <section class="card">
+            <h2>{{ t('用量历史') }}</h2>
+            <small>{{ t('各平台用量长期保存在本机。清除不影响登录、平台账单、旧版历史和原始日志。') }}</small>
+            <label>{{ t('开始日期') }}
+              <input type="date" v-model="clearStart" :max="dayKey()" :disabled="confirming" />
+            </label>
+            <label>{{ t('结束日期') }}
+              <input type="date" v-model="clearEnd" :min="clearStart" :max="dayKey()" :disabled="confirming" />
+            </label>
+            <small v-if="clearEnd && clearStart > clearEnd">{{ t('开始日期不能晚于结束日期。') }}</small>
+            <template v-if="confirming">
+              <small>{{ t('将永久清除所有已缓存账户在所选日期内的记录（含首尾两天），这些日期不再采集。') }}</small>
+              <div class="row end">
+                <button class="outline" :disabled="clearing" @click="confirming = false">{{ t('取消') }}</button>
+                <button class="primary danger" :disabled="clearing" @click="clearHistory">{{ t('确认清除') }}</button>
+              </div>
+            </template>
+            <div v-else class="row end">
+              <button class="outline" :disabled="!clearValid" @click="confirming = true">
+                <Trash2 />{{ t('清除数据') }}
+              </button>
+            </div>
           </section>
           <section class="card" v-if="location">
             <h2>{{ t('应用数据目录') }}</h2>
