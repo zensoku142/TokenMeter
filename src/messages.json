@@ -259,7 +259,7 @@
   "设为默认并启用": ["Set as default and enable","設為預設並啟用","既定に設定して有効化","기본값으로 사용"],
   "设置": ["Settings","設定","設定","설정"],
   "请使用同一次登录的 Cookie 和浏览器标识。": ["Use the cookie and user agent from the same session.","請使用同一次登入的 Cookie 和瀏覽器識別字串。","同じログインの Cookie とユーザーエージェントを指定してください。","동일한 세션의 쿠키와 사용자 에이전트를 사용하세요."],
-  "请同时填写授权信息和组织 ID。API 余额与 Codex 订阅单独统计。": ["Enter your authorization and organization ID. API credit is separate from your Codex subscription.","請填入授權資訊和組織 ID。API 餘額與 Codex 訂閱分開計算。","認証情報と組織 ID を入力してください。API 残高は Codex の契約とは別です。","인증 정보와 조직 ID를 입력하세요. API 잔액은 Codex 구독과 별도입니다."],
+  "登录后选择组织，等待账单页显示余额，再回来验证并保存。也可手动填写两项凭据。": ["Sign in, select your organization and wait for the billing balance. Return here to verify and save, or enter both fields manually.","登入後選擇組織，等帳單頁顯示餘額，再回來驗證並儲存。也可手動填寫兩項憑據。","ログインして組織を選び、請求ページに残高が表示されたら、ここで確認して保存してください。手動入力も可能です。","로그인 후 조직을 선택하고 청구 페이지에 잔액이 표시되면 여기서 확인하고 저장하세요. 두 항목을 직접 입력할 수도 있습니다."],
   "请填写 Google Cloud 项目 ID": ["Enter your Google Cloud project ID","請輸入 Google Cloud 專案 ID","Google Cloud プロジェクト ID を入力してください","Google Cloud 프로젝트 ID를 입력하세요"],
   "请填写小米 MiMo 平台 Cookie。已包含 api-platform_ph 时可留空第二项。": ["Enter your MiMo cookie. Leave the second field blank if it already contains api-platform_ph.","請填入小米 MiMo 平台 Cookie。若已包含 api-platform_ph 可略過第二項。","MiMo の Cookie を入力してください。api-platform_ph が含まれる場合は 2 番目の項目は不要です。","MiMo 쿠키를 입력하세요. api-platform_ph가 포함되면 두 번째 항목을 비워 두세요."],
   "请求": ["Calls","請求","リクエスト","요청"],

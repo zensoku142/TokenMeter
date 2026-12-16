@@ -110,7 +110,8 @@ cargo test --manifest-path src-tauri/Cargo.toml packaged_host_roundtrip -- --ign
 主程序的运行和打包均无需 Python。独立的桌宠资源构建和可选的状态栏快照脚本仍使用 Python。1.x 的实现可在 Git 历史中查看。
 
 - 多账户模式可以发现 CC Switch 托管的 Codex 账户。在设置中点击连接后，TokenMeter 尝试通过本机专用调试端口向 CC Switch 查询额度。已打开的 CC Switch 可能需要先从托盘退出，账户续期由 CC Switch 负责。
-- MiMo、WorkBuddy 和 DeepSeek 提供独立的网页登录窗口。完成登录后在连接页点击验证并保存。会话无法直接验证时可手动填写。OpenAI API 与 NayutoAI 使用手动授权。
+- MiMo、WorkBuddy 和 DeepSeek 提供独立的网页登录窗口。完成登录后在连接页点击验证并保存。会话无法直接验证时可手动填写。NayutoAI 使用手动授权。
+- OpenAI API 可选「浏览器授权…」。登录后选择组织，等账单页显示余额，再回到连接页点击「验证并保存」。程序在本机保留独立的 WebView2 会话，刷新时读取账单页显示的余额。也可手动填写 Authorization 和 OpenAI-Organization。
 - DeepSeek 峰谷时段使用北京时间。Codex 社区重置提示默认关闭，启用后从 tibo.cc 读取公开消息。个人额度以实际刷新为准。
 - 在「设置 → 采集与提醒 → 提醒规则」中开启额度消耗预测。Codex 按近一小时的本机 Token 用量和同期额度变化估算，需要至少 10 分钟的连续样本和至少 2 个百分点的降幅。
 - Antigravity CLI（`agy`）为可选工具，需要单独安装并登录。

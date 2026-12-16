@@ -94,6 +94,11 @@ async function verify() {
   }
 }
 const fields = ref<Record<string, string>>({})
+function fieldChanged() {
+  verified.value = false
+  // 手动填写时验证新凭据，不能沿用已保存的浏览器会话。
+  if (provider.value === 'openai') delete fields.value.OPENAI_PROFILE
+}
 const title = ref('')
 const current = ref<Account>()
 const removing = ref<Account>()
@@ -141,7 +146,7 @@ const hints: Record<string, string> = {
   deepseek: '仅查余额可使用官方 API Key。查询消费摘要需要平台授权。',
   workbuddy: '请使用同一次登录的 Cookie 和浏览器标识。',
   mimo: '请填写小米 MiMo 平台 Cookie。已包含 api-platform_ph 时可留空第二项。',
-  openai: '请同时填写授权信息和组织 ID。API 余额与 Codex 订阅单独统计。',
+  openai: '登录后选择组织，等待账单页显示余额，再回来验证并保存。也可手动填写两项凭据。',
   nayuto: '使用你自己的 NayutoAI 平台授权。',
 }
 const secret = (k: string) =>
@@ -374,7 +379,7 @@ defineExpose({ open, edit, visible, cancel, close })
     <section class="card account-fields">
       <h2>{{ formLocal ? t('本机登录') : providers[provider] + ' ' + t('凭据') }}</h2>
       <p v-if="formLocal">{{ builtIn ? 'CC Switch' : t(hints[provider]) }}</p>
-      <p v-else-if="provider === 'openai' || provider === 'nayuto'">{{ t(hints[provider]) }}</p>
+      <p v-else-if="provider === 'nayuto'">{{ t(hints[provider]) }}</p>
       <button
         v-if="['claude', 'antigravity', 'openai', 'workbuddy'].includes(provider)"
         class="link disclosure"
@@ -421,7 +426,7 @@ defineExpose({ open, edit, visible, cancel, close })
                 spellcheck="false"
                 :disabled="saving || signingIn"
                 :class="{ cookie: k === 'COOKIE' }"
-                @input="verified = false"
+                @input="fieldChanged"
                 :placeholder="
                   secret(k) && current
                     ? t('留空不修改，清空已输入内容可移除')
@@ -445,6 +450,7 @@ defineExpose({ open, edit, visible, cancel, close })
             class="between"
             v-if="
               (provider === 'deepseek' && k === 'AUTH') ||
+              (provider === 'openai' && k === 'ORGANIZATION') ||
               (['mimo', 'workbuddy'].includes(provider) && k === 'COOKIE')
             "
           >
@@ -465,7 +471,7 @@ defineExpose({ open, edit, visible, cancel, close })
     <p class="notice" v-if="failure">{{ failure }}</p>
     <div class="row controls">
       <button
-        v-if="!builtIn"
+        v-if="!builtIn && !(provider === 'openai' && signingIn)"
         type="button"
         class="action"
         :disabled="saving || signingIn"
@@ -475,7 +481,7 @@ defineExpose({ open, edit, visible, cancel, close })
       </button>
       <button
         v-if="
-          !builtIn &&
+          !builtIn && !(provider === 'openai' && signingIn) &&
           (!current || advanced || !formLocal || current.profile || provider === 'antigravity')
         "
         class="action"

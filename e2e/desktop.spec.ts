@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 import { activitySeries } from '../src/activity'
 import { railOutline, railPlacement } from '../src/railGeometry'
 
@@ -237,6 +238,9 @@ async function launch(page: Page, floating = false) {
               return
             case 'test_connection':
               Object.assign(window, { connectionSource: args.fields.ANTIGRAVITY_SOURCE })
+              return
+            case 'finish_login':
+              Object.assign(window, { savedLogin: args.provider })
               return
             case 'place_details':
               return true
@@ -525,7 +529,37 @@ test('the Pro Lite API row opens organization settings and can return', async ({
   )
   await page.locator('.api-row button').click()
   await expect(page.locator('.source button').first()).toContainText('OpenAI API')
+  const auth = page.getByLabel('Authorization', { exact: true })
+  const org = page.getByLabel('OpenAI-Organization', { exact: true })
+  await auth.fill('Bearer manual')
+  await org.fill('org-manual')
+  await page.getByText('浏览器授权…', { exact: true }).click()
+  await expect(auth).toBeDisabled()
+  await page.getByText('手动填写', { exact: true }).click()
+  await expect(auth).toHaveValue('Bearer manual')
+  await expect(org).toHaveValue('org-manual')
+  await page.getByText('测试连接', { exact: true }).click()
+  await expect(page.getByText('验证通过', { exact: true })).toBeVisible()
+  await page.getByText('浏览器授权…', { exact: true }).click()
+  await page.getByText('验证并保存', { exact: true }).click()
+  await expect.poll(() => page.evaluate(() => (window as any).savedLogin)).toBe('openai')
   expect(issues).toEqual([])
+})
+test('OpenAI browser reads only the displayed billing balance', async ({ page }) => {
+  const script = readFileSync('src-tauri/src/login/openai-balance.js', 'utf8')
+  await page.route('https://platform.openai.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<body></body>' }),
+  )
+  await page.goto('https://platform.openai.com/settings/organization/billing/overview')
+  for (const [text, amount] of [
+    ['Credit balance\n$1,234.56\nAuto recharge\n$10', 1234.56],
+    ['Credit balance\n$0.00', 0],
+    ['Credit balance\nAuto recharge\n$10', null],
+    ['Monthly spend\n$20', null],
+  ] as const) {
+    await page.evaluate((value) => (document.body.innerText = value), text)
+    expect(await page.evaluate(script)).toBe(amount)
+  }
 })
 test('failed visibility writes roll back, stale notifications never open another account', async ({
   page,

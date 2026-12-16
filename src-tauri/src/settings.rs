@@ -36,6 +36,7 @@ fn secret_fields(provider: &str) -> &'static [&'static str] {
 }
 fn public_fields(provider: &str) -> &'static [&'static str] {
     match provider {
+        "openai" => &["OPENAI_PROFILE"],
         "codex" => &["HOME", "CC_SWITCH_ACCOUNT_ID"],
         "cursor" => &["GLOBAL_STORAGE"],
         "claude" => &["CREDENTIALS_FILE", "STATUSLINE_FILE"],
@@ -94,7 +95,10 @@ impl Account {
         }
         fields
     }
-    fn cleanup(&self) {
+    fn cleanup(&self, app: &AppHandle) {
+        if let Some(profile) = self.fields.get("OPENAI_PROFILE") {
+            crate::login::openai::discard_unused(app, profile);
+        }
         // 迁移只读旧凭据，删除 2.0 连接不会清空其他客户端或 1.x 的登录。
         if !self.legacy {
             for &field in secret_fields(&self.provider) {
@@ -785,6 +789,9 @@ pub fn save_connection(
         created = Some(account.clone());
         // 新版本密钥全部写入成功后才切换公开元数据，保存失败保留上次连接。
         for &field in secret_fields(&provider) {
+            if provider == "openai" && account.fields.contains_key("OPENAI_PROFILE") {
+                break;
+            }
             if let Some(value) = fields
                 .get(field)
                 .or_else(|| old.get(field))
@@ -807,7 +814,7 @@ pub fn save_connection(
         Ok(())
     });
     if let Some(obsolete) = if result.is_ok() { previous } else { created } {
-        obsolete.cleanup()
+        obsolete.cleanup(&app)
     }
     result
 }
@@ -824,7 +831,7 @@ pub fn remove_connection(app: AppHandle, store: State<Shared>, id: String) -> Re
         Ok(())
     })?;
     if let Some(account) = deleted {
-        account.cleanup()
+        account.cleanup(&app)
     }
     Ok(())
 }

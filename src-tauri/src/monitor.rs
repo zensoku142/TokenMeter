@@ -313,7 +313,9 @@ fn collect(app: AppHandle, account: Account) {
         status.loading = true;
         emit(&app, &account.id, &status);
     }
-    let result = if let Some(id) = account.fields.get("CC_SWITCH_ACCOUNT_ID") {
+    let result = if account.provider == "openai" && account.fields.contains_key("OPENAI_PROFILE") {
+        crate::login::openai::refresh(&app, &account.fields["OPENAI_PROFILE"])
+    } else if let Some(id) = account.fields.get("CC_SWITCH_ACCOUNT_ID") {
         crate::cc_switch::quota(id, &store.dir)
     } else {
         source.as_ref().map_err(|e| *e).and_then(Source::fetch)

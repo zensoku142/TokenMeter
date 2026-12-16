@@ -504,6 +504,7 @@ impl Source {
             {
                 return Err(MISSING)
             }
+            "openai" if fields.contains_key("OPENAI_PROFILE") => {}
             "openai" if !fields.contains_key("AUTH") || !fields.contains_key("ORGANIZATION") => {
                 return Err(MISSING)
             }

@@ -4,6 +4,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
+pub mod openai;
 
 const AGENT:&str="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36 TokenMeter";
 struct Site {
@@ -50,6 +51,9 @@ fn allowed(url: &Url, domains: &[&str]) -> bool {
 }
 #[tauri::command]
 pub async fn start_login(app: AppHandle, provider: String) -> Result<(), String> {
+    if provider == "openai" {
+        return openai::start(&app);
+    }
     let site = site(&provider)?;
     let label = format!("login-{provider}");
     if let Some(window) = app.get_webview_window(&label) {
@@ -85,6 +89,12 @@ pub async fn start_login(app: AppHandle, provider: String) -> Result<(), String>
 }
 #[tauri::command]
 pub fn cancel_login(app: AppHandle, provider: String) {
+    if provider == "openai" {
+        if let Some(window) = openai::pending(&app) {
+            let _ = window.destroy();
+        }
+        return;
+    }
     if site(&provider).is_ok() {
         if let Some(w) = app.get_webview_window(&format!("login-{provider}")) {
             let _ = w.destroy();
@@ -101,6 +111,32 @@ pub async fn finish_login(
     name: String,
     pinned: Option<bool>,
 ) -> Result<(), String> {
+    if provider == "openai" {
+        let window = openai::pending(&app).ok_or("请重新打开登录窗口")?;
+        let profile = window
+            .label()
+            .trim_start_matches("login-openai-")
+            .to_owned();
+        let check = window.clone();
+        tauri::async_runtime::spawn_blocking(move || openai::balance(&check, false))
+            .await
+            .map_err(|_| "验证线程已中断")?
+            .map_err(|_| "会话验证未通过，请检查登录或手动填写")?;
+        if app.get_webview_window(window.label()).is_none() {
+            return Err("登录已取消".into());
+        }
+        settings::save_connection(
+            app,
+            store,
+            account_id,
+            provider,
+            name,
+            BTreeMap::from([("OPENAI_PROFILE".into(), profile)]),
+            pinned,
+        )?;
+        let _ = window.destroy();
+        return Ok(());
+    }
     let site = site(&provider)?;
     let label = format!("login-{provider}");
     let window = app.get_webview_window(&label).ok_or("请重新打开登录窗口")?;
@@ -157,6 +193,7 @@ pub async fn finish_login(
 
 #[tauri::command]
 pub async fn test_connection(
+    app: AppHandle,
     store: State<'_, Shared>,
     account_id: Option<String>,
     provider: String,
@@ -172,6 +209,15 @@ pub async fn test_connection(
         .find(|a| Some(&a.id) == account_id.as_ref() && a.provider == provider);
     tauri::async_runtime::spawn_blocking(move || {
         let mut input = previous.as_ref().map(Account::values).unwrap_or_default();
+        if provider == "openai" {
+            if let Some(profile) = input.remove("OPENAI_PROFILE") {
+                if fields.get("OPENAI_PROFILE") == Some(&profile) {
+                    return openai::refresh(&app, &profile)
+                        .map(|_| ())
+                        .map_err(String::from);
+                }
+            }
+        }
         input.extend(fields);
         input.retain(|_, v| !v.trim().is_empty());
         Source::verify(&provider, input).map_err(String::from)
