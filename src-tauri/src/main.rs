@@ -10,6 +10,7 @@ mod google_local;
 mod login;
 mod notices;
 mod providers;
+mod proxy;
 mod settings;
 mod storage;
 mod surface;

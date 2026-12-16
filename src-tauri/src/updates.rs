@@ -50,29 +50,32 @@ pub struct Info {
     hash: String,
 }
 fn client() -> Result<Client> {
-    Client::builder()
-        .user_agent("TokenMeter")
-        .https_only(true)
-        .connect_timeout(Duration::from_secs(6))
-        .timeout(Duration::from_secs(180))
-        .redirect(Policy::custom(|attempt| {
-            let url = attempt.url();
-            if attempt.previous().len() < 5
-                && url.scheme() == "https"
-                && matches!(
-                    url.host_str(),
-                    Some(
-                        "release-assets.githubusercontent.com"
-                            | "objects.githubusercontent.com"
-                            | "github-releases.githubusercontent.com"
-                    )
-                )
-            {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }))
+    crate::proxy::Setting::resolve()
+        .apply(
+            Client::builder()
+                .user_agent("TokenMeter")
+                .https_only(true)
+                .connect_timeout(Duration::from_secs(6))
+                .timeout(Duration::from_secs(180))
+                .redirect(Policy::custom(|attempt| {
+                    let url = attempt.url();
+                    if attempt.previous().len() < 5
+                        && url.scheme() == "https"
+                        && matches!(
+                            url.host_str(),
+                            Some(
+                                "release-assets.githubusercontent.com"
+                                    | "objects.githubusercontent.com"
+                                    | "github-releases.githubusercontent.com"
+                            )
+                        )
+                    {
+                        attempt.follow()
+                    } else {
+                        attempt.stop()
+                    }
+                })),
+        )
         .build()
         .map_err(|_| "无法初始化下载服务".into())
 }

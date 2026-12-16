@@ -200,10 +200,13 @@ fn news(v: &Value, now: i64) -> Option<Notices> {
     Some(out)
 }
 fn fetch() -> Option<Notices> {
-    let client = reqwest::blocking::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
+    let client = crate::proxy::Setting::resolve()
+        .apply(
+            reqwest::blocking::Client::builder()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(12)),
+        )
         .build()
         .ok()?;
     let res = client

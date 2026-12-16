@@ -528,25 +528,38 @@ impl Source {
     }
     fn client(&self) -> Result<Client> {
         // 复用轮询间的 HTTPS 连接。凭据只在单次请求上设置，不放进共享客户端。
-        static OPENAI_CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+        // 代理可能随系统设置切换，按生效配置缓存，配置变化时重建客户端。
         let openai = matches!(self.provider.as_str(), "codex" | "openai");
+        let proxy = crate::proxy::Setting::resolve();
+        let build = || {
+            proxy
+                .apply(
+                    Client::builder()
+                        .https_only(true)
+                        .redirect(reqwest::redirect::Policy::none())
+                        .user_agent("TokenMeter")
+                        .timeout(Duration::from_secs(15))
+                        .connect_timeout(Duration::from_secs(if openai { 8 } else { 4 })),
+                )
+                .build()
+                .map_err(|_| "NETWORK_ERROR")
+        };
         if openai {
-            if let Some(client) = OPENAI_CLIENT.get() {
-                return Ok(client.clone());
+            static OPENAI_CLIENT: std::sync::Mutex<Option<(String, Client)>> =
+                std::sync::Mutex::new(None);
+            let mut cached = OPENAI_CLIENT
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((key, client)) = cached.as_ref() {
+                if key == &proxy.key() {
+                    return Ok(client.clone());
+                }
             }
+            let client = build()?;
+            *cached = Some((proxy.key(), client.clone()));
+            return Ok(client);
         }
-        let client = Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent("TokenMeter")
-            .timeout(Duration::from_secs(15))
-            .connect_timeout(Duration::from_secs(if openai { 8 } else { 4 }))
-            .build()
-            .map_err(|_| "NETWORK_ERROR")?;
-        if openai {
-            return Ok(OPENAI_CLIENT.get_or_init(|| client).clone());
-        }
-        Ok(client)
+        build()
     }
     fn mimo(&self, client: &Client, endpoint: &str, body: Option<Value>) -> RequestBuilder {
         let f = |key: &str| value(&self.fields, key);
