@@ -71,7 +71,9 @@ fn read_system() -> System {
         .unwrap_or(false);
     System {
         enabled,
-        server: key.get_value::<String, _>("ProxyServer").unwrap_or_default(),
+        server: key
+            .get_value::<String, _>("ProxyServer")
+            .unwrap_or_default(),
         bypass: key
             .get_value::<String, _>("ProxyOverride")
             .unwrap_or_default(),
@@ -209,25 +211,14 @@ mod tests {
         );
         assert_eq!(scoped.proxy.as_deref(), Some("http://127.0.0.1:7891/"));
 
-        let http_only = resolve_with(
-            None,
-            None,
-            None,
-            system(true, "http=127.0.0.1:7890", ""),
-        );
+        let http_only = resolve_with(None, None, None, system(true, "http=127.0.0.1:7890", ""));
         assert_eq!(http_only.proxy.as_deref(), Some("http://127.0.0.1:7890/"));
     }
 
     #[test]
     fn disabled_or_invalid_proxy_falls_back_to_direct() {
         assert_eq!(
-            resolve_with(
-                None,
-                None,
-                None,
-                system(false, "127.0.0.1:7890", "")
-            )
-            .proxy,
+            resolve_with(None, None, None, system(false, "127.0.0.1:7890", "")).proxy,
             None
         );
         assert_eq!(
@@ -259,7 +250,12 @@ mod tests {
         );
         assert_eq!(all.proxy.as_deref(), Some("http://127.0.0.1:9999/"));
 
-        let no_proxy = resolve_with(None, None, Some("example.com"), system(true, "127.0.0.1:7890", "<local>"));
+        let no_proxy = resolve_with(
+            None,
+            None,
+            Some("example.com"),
+            system(true, "127.0.0.1:7890", "<local>"),
+        );
         assert_eq!(no_proxy.proxy.as_deref(), Some("http://127.0.0.1:7890/"));
         assert_eq!(no_proxy.bypass.as_deref(), Some("example.com"));
     }

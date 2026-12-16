@@ -180,7 +180,9 @@ mod tests {
     #[test]
     fn login_domains_allow_chatgpt_redirects() {
         let ok = |url: &str| crate::login::allowed(&url.parse().unwrap(), super::DOMAINS);
-        assert!(ok("https://platform.openai.com/settings/organization/billing/overview"));
+        assert!(ok(
+            "https://platform.openai.com/settings/organization/billing/overview"
+        ));
         assert!(ok("https://auth.openai.com/log-in"));
         assert!(ok("https://chatgpt.com/auth/login"));
         assert!(ok("https://chatgpt.com/"));

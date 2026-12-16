@@ -122,7 +122,9 @@ pub async fn finish_login(
             .await
             .map_err(|_| "验证线程已中断")?
             .map_err(|_| match openai::blocked_host() {
-                Some(host) => format!("会话验证未通过，请检查登录或手动填写（授权窗口无法访问 {host}）"),
+                Some(host) => {
+                    format!("会话验证未通过，请检查登录或手动填写（授权窗口无法访问 {host}）")
+                }
                 None => "会话验证未通过，请检查登录或手动填写".into(),
             })?;
         if app.get_webview_window(window.label()).is_none() {
