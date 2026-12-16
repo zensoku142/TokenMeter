@@ -3,6 +3,29 @@ use std::{path::PathBuf, sync::mpsc, time::Duration};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const BILLING: &str = "https://platform.openai.com/settings/organization/billing/overview";
+const DOMAINS: &[&str] = &[
+    "openai.com",
+    "chatgpt.com",
+    "accounts.google.com",
+    "login.live.com",
+    "login.microsoftonline.com",
+    "appleid.apple.com",
+    "account.apple.com",
+];
+// 仅记录被授权窗口拦下的主机名，用于验证失败时给出可排查的提示，不包含路径或参数。
+static BLOCKED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn note_blocked(url: &tauri::Url) {
+    if let Ok(mut slot) = BLOCKED.lock() {
+        if slot.is_none() {
+            *slot = url.host_str().map(str::to_owned);
+        }
+    }
+}
+
+pub fn blocked_host() -> Option<String> {
+    BLOCKED.lock().ok().and_then(|slot| slot.clone())
+}
 
 fn directory(profile: &str) -> Option<PathBuf> {
     let id = uuid::Uuid::parse_str(profile).ok()?.simple().to_string();
@@ -58,20 +81,19 @@ fn browser(app: &AppHandle, profile: &str, visible: bool) -> Result<WebviewWindo
         .focused(visible)
         .data_directory(dir)
         .devtools(false)
-        .on_navigation(|url| {
-            super::allowed(
-                url,
-                &[
-                    "openai.com",
-                    "accounts.google.com",
-                    "login.live.com",
-                    "login.microsoftonline.com",
-                    "appleid.apple.com",
-                    "account.apple.com",
-                ],
-            )
+        .on_navigation(move |url| {
+            let ok = super::allowed(url, DOMAINS);
+            if !ok && visible {
+                note_blocked(url);
+            }
+            ok
         })
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_new_window(move |url, _| {
+            if visible {
+                note_blocked(&url);
+            }
+            tauri::webview::NewWindowResponse::Deny
+        })
         .build()
         .map_err(|_| "NETWORK_ERROR")
 }
@@ -82,6 +104,9 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         return window.set_focus().map_err(|_| "无法打开登录页".into());
     }
     let profile = uuid::Uuid::new_v4().simple().to_string();
+    if let Ok(mut slot) = BLOCKED.lock() {
+        *slot = None;
+    }
     let window = browser(app, &profile, true).map_err(|_| "无法创建独立登录窗口")?;
     let app = app.clone();
     window.on_window_event(move |event| {
@@ -122,6 +147,19 @@ pub fn balance(window: &WebviewWindow, wait: bool) -> Result<Reading, &'static s
     }
 }
 
+// 登录成功或仍需引导时可能离开账单页（例如进入 chatgpt.com）。验证前先回到账单页，
+// 等待页面完成跳转与渲染；已停留在账单页则保持原有无等待的快速校验。
+pub fn verify(window: &WebviewWindow) -> Result<Reading, &'static str> {
+    let on_billing = window.url().ok().is_some_and(|url| {
+        url.as_str().starts_with(BILLING) && url.host_str() == Some("platform.openai.com")
+    });
+    if on_billing {
+        return balance(window, false);
+    }
+    let _ = window.navigate(BILLING.parse().unwrap());
+    balance(window, true)
+}
+
 pub fn refresh(app: &AppHandle, profile: &str) -> Result<Reading, &'static str> {
     let window = browser(app, profile, false)?;
     let result = balance(&window, true);
@@ -137,5 +175,16 @@ mod tests {
         for invalid in ["", "../other", "C:/", ".."] {
             assert!(super::directory(invalid).is_none());
         }
+    }
+
+    #[test]
+    fn login_domains_allow_chatgpt_redirects() {
+        let ok = |url: &str| crate::login::allowed(&url.parse().unwrap(), super::DOMAINS);
+        assert!(ok("https://platform.openai.com/settings/organization/billing/overview"));
+        assert!(ok("https://auth.openai.com/log-in"));
+        assert!(ok("https://chatgpt.com/auth/login"));
+        assert!(ok("https://chatgpt.com/"));
+        assert!(!ok("http://chatgpt.com/"));
+        assert!(!ok("https://chatgpt.com.evil.example/"));
     }
 }
