@@ -715,7 +715,13 @@ function calendarTitle(label: string) {
           <span>{{ t('本月活跃') }}</span
           ><b>{{ monthly.length ? monthly.length + ' ' + t('天') : '--' }}</b>
         </div>
-        <button v-if="current?.error" class="action" @click="$emit('edit')">{{ t('重新连接') }}</button>
+        <button
+          v-if="current?.error && current.error !== 'NETWORK_TIMEOUT'"
+          class="action"
+          @click="$emit('edit')"
+        >
+          {{ t('重新连接') }}
+        </button>
         <button
           v-else-if="!balanceOnly && (!credit || hasHistory)"
           class="bank"

@@ -978,6 +978,13 @@ test('Codex token estimates and public reset notices stay separate', async ({ pa
       new CustomEvent('fixture-prefs', { detail: { forecast: false, language: 'zh-cn' } }),
     ),
   )
+  const reconnect = page.getByRole('button', { name: '重新连接' })
+  await read({ error: 'AUTH_EXPIRED' })
+  await expect(reconnect).toBeVisible()
+  await read({ error: 'NETWORK_TIMEOUT' })
+  await expect(page.getByText('离线缓存 · 连接超时')).toBeVisible()
+  await expect(reconnect).toHaveCount(0)
+  await expect(page.locator('.account-card .bank')).toBeVisible()
   await read({ remaining_tokens: 245000, forecast_window: '7d' })
   await expect(hint).toHaveCount(0)
   await expect(page.locator('.main-card')).not.toContainText('上次公开重置')

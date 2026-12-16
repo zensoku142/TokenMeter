@@ -93,6 +93,16 @@ fn request(builder: RequestBuilder) -> Result<Value> {
     }
     Ok(data)
 }
+// 仅用于只读额度查询。短暂断连时补试一次，连续失败交回监控调度退避。
+fn quota_request(mut get: impl FnMut() -> Result<Value>) -> Result<Value> {
+    match get() {
+        Err("NETWORK_TIMEOUT" | "NETWORK_ERROR") => {
+            std::thread::sleep(Duration::from_millis(500));
+            get()
+        }
+        result => result,
+    }
+}
 fn platform(builder: RequestBuilder) -> Result<Value> {
     let mut v = request(builder)?;
     for code in [&v["code"], &v["data"]["biz_code"]] {
@@ -516,14 +526,26 @@ impl Source {
         })
     }
     fn client(&self) -> Result<Client> {
-        Client::builder()
+        // 复用轮询间的 HTTPS 连接。凭据只在单次请求上设置，不放进共享客户端。
+        static OPENAI_CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+        let openai = matches!(self.provider.as_str(), "codex" | "openai");
+        if openai {
+            if let Some(client) = OPENAI_CLIENT.get() {
+                return Ok(client.clone());
+            }
+        }
+        let client = Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("TokenMeter")
             .timeout(Duration::from_secs(15))
-            .connect_timeout(Duration::from_secs(4))
+            .connect_timeout(Duration::from_secs(if openai { 8 } else { 4 }))
             .build()
-            .map_err(|_| "NETWORK_ERROR")
+            .map_err(|_| "NETWORK_ERROR")?;
+        if openai {
+            return Ok(OPENAI_CLIENT.get_or_init(|| client).clone());
+        }
+        Ok(client)
     }
     fn mimo(&self, client: &Client, endpoint: &str, body: Option<Value>) -> RequestBuilder {
         let f = |key: &str| value(&self.fields, key);
@@ -561,7 +583,7 @@ impl Source {
             ..Default::default()
         };
         match self.provider.as_str() {
-            "codex" => {
+            "codex" => r.codex(&quota_request(|| {
                 let mut q = client
                     .get("https://chatgpt.com/backend-api/wham/usage")
                     .bearer_auth(token)
@@ -569,8 +591,8 @@ impl Source {
                 if !f("ACCOUNT").is_empty() {
                     q = q.header("ChatGPT-Account-Id", f("ACCOUNT"))
                 }
-                r.codex(&request(q)?)
-            }
+                request(q)
+            })?),
             "claude" => {
                 r.plan = f("PLAN").into();
                 if let Some(s) = &self.snapshot {
@@ -659,12 +681,14 @@ impl Source {
                 }
             }
             "openai" => {
-                let v = request(
-                    client
-                        .get("https://api.openai.com/v1/dashboard/billing/credit_grants")
-                        .header("Authorization", bearer(f("AUTH")))
-                        .header("OpenAI-Organization", f("ORGANIZATION")),
-                )?;
+                let v = quota_request(|| {
+                    request(
+                        client
+                            .get("https://api.openai.com/v1/dashboard/billing/credit_grants")
+                            .header("Authorization", bearer(f("AUTH")))
+                            .header("OpenAI-Organization", f("ORGANIZATION")),
+                    )
+                })?;
                 r.money(&v["total_available"], "USD")?
             }
             "nayuto" => {
@@ -830,6 +854,23 @@ fn deepseek(client: &Client, fields: &Fields, r: &mut Reading) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quota_retries_network_failures_only_once() {
+        let mut responses = [Err("NETWORK_TIMEOUT"), Ok(json!({"remaining": 60}))].into_iter();
+        assert_eq!(
+            quota_request(|| responses.next().unwrap()).unwrap()["remaining"],
+            60
+        );
+        let mut failures = [Err("NETWORK_ERROR"), Err("NETWORK_TIMEOUT")].into_iter();
+        assert_eq!(
+            quota_request(|| failures.next().unwrap()),
+            Err("NETWORK_TIMEOUT")
+        );
+        for code in ["AUTH_EXPIRED", "PERMISSION_DENIED", "RATE_LIMITED", INVALID] {
+            let mut once = Some(Err(code));
+            assert_eq!(quota_request(|| once.take().unwrap()), Err(code));
+        }
+    }
     #[test]
     fn codex_windows_do_not_treat_missing_as_full() {
         let mut r = Reading::default();
