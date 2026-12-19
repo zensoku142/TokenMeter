@@ -177,7 +177,7 @@ async function launch(page: Page, floating = false) {
     )
     window.addEventListener('fixture-all', () => {
       allPlatforms = true
-      for (const id of ['openai', 'mimo', 'nayuto', 'workbuddy'])
+      for (const id of ['openai', 'mimo', 'nayuto', 'workbuddy', 'trae', 'qoder'])
         accounts.push({ ...accounts[0], id, provider: id, revision: id })
       for (const a of accounts) {
         const id = a.id
@@ -198,6 +198,18 @@ async function launch(page: Page, floating = false) {
             currency: 'credits',
             balance: 865,
             metrics: { plan_base: 865, plan_base_total: 1000, benefit: 0, benefit_total: 0 },
+          })
+        if (id === 'trae')
+          Object.assign(item, {
+            currency: 'credits',
+            balance: 1234.56,
+            metrics: { credits: 1234.56, credits_total: 2500, credits_used: 1265.44 },
+          })
+        if (id === 'qoder')
+          Object.assign(item, {
+            currency: 'credits',
+            balance: 300,
+            metrics: { plan_base: 200, plan_base_total: 300, extra: 100, extra_total: 100 },
           })
         if (id === 'mimo' || id === 'nayuto' || id === 'deepseek')
           Object.assign(item, {
@@ -894,7 +906,7 @@ test('speed uses the last valid request per bucket and weighted daily average', 
   expect(data.models[1].points[0].speed).toBe(200)
   expect(data.points[0].output).toBe(2699)
 })
-test('all nine provider cards, direct platform navigation and account-specific units', async ({
+test('all provider cards, direct platform navigation and account-specific units', async ({
   page,
 }, info) => {
   const issues = await launch(page)
@@ -935,6 +947,8 @@ test('all nine provider cards, direct platform navigation and account-specific u
     'mimo',
     'nayuto',
     'workbuddy',
+    'trae',
+    'qoder',
   ]) {
     await page.evaluate(
       (active) => window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { active } })),
@@ -978,6 +992,11 @@ test('all nine provider cards, direct platform navigation and account-specific u
       await expect(page.locator('.trend,.activity')).toHaveCount(0)
     }
     if (id === 'workbuddy') await expect(page.locator('.secondary').first()).toContainText('865 / 1,000')
+    if (id === 'trae' || id === 'qoder') {
+      await expect(page.locator('.hero strong')).toHaveText(id === 'trae' ? '1,234.56' : '300')
+      await expect(page.locator('.checkin')).toHaveCount(3)
+      await expect(page.locator('.trend,.credit-rank,.statistics')).toHaveCount(0)
+    }
     if (['deepseek', 'mimo', 'nayuto'].includes(id)) {
       await page.locator('.trend .segments button').last().click()
       await expect(page.locator('.model-spend')).toContainText('model')
@@ -993,6 +1012,72 @@ test('all nine provider cards, direct platform navigation and account-specific u
       await check()
     }
   }
+  expect(issues).toEqual([])
+})
+test('credit connections use masked fields and explicit verification', async ({ page }, info) => {
+  const issues = await launch(page)
+  await page.keyboard.press('Control+k')
+  await page.getByPlaceholder('搜索 AI 平台').fill('签到')
+  await expect(page.locator('.identity strong')).toHaveText(['WorkBuddy', 'TRAE CN', 'Qoder CN'])
+  await page.locator('[data-entry="add-trae"] .identity').click()
+  await expect(page.getByPlaceholder('X-Cloudide-Session')).toHaveAttribute('type', 'password')
+  await page.screenshot({ path: info.outputPath('trae-login.png') })
+  await page.getByText('浏览器授权…', { exact: true }).click()
+  await page.getByText('验证并保存', { exact: true }).click()
+  expect(await page.evaluate(() => (window as any).savedLogin)).toBe('trae')
+  await page.keyboard.press('Control+k')
+  await page.locator('[data-entry="add-qoder"] .identity').click()
+  await expect(page.getByPlaceholder('个人访问令牌（PAT）')).toHaveAttribute('type', 'password')
+  await expect(page.getByText('打开 Qoder 令牌设置')).toBeVisible()
+  await page.getByText('测试连接', { exact: true }).click()
+  await expect(page.getByText('验证通过', { exact: true })).toBeVisible()
+  expect(issues).toEqual([])
+})
+test('manual check-in isolates accounts, handles partial failure and skips hidden accounts', async ({
+  page,
+}, info) => {
+  const issues = await launch(page)
+  await expect(page.locator('.hero strong')).toBeVisible()
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__
+    const original = bridge.invoke
+    const calls: string[] = []
+    Object.assign(window, { checkins: calls })
+    bridge.invoke = async (cmd: string, args: any) => {
+      if (cmd !== 'daily_checkin') return original(cmd, args)
+      calls.push(args.id + '/' + args.revision)
+      if (args.id === 'workbuddy') throw 'AUTH_EXPIRED'
+      if (args.id === 'qoder') return { state: 'unavailable' }
+      await new Promise<void>((resolve) => window.addEventListener('claimed', () => resolve(), { once: true }))
+      return { state: 'claimed', credits: 50 }
+    }
+    window.dispatchEvent(new Event('fixture-all'))
+    window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { active: 'trae', theme: 'light' } }))
+  })
+  const calls = () => page.evaluate(() => (window as any).checkins)
+  const row = (id: string) => page.locator('.checkin[data-id="' + id + '"]')
+  const all = page.getByRole('button', { name: '全部签到' })
+  await expect(row('trae')).toContainText('1,234.56 积分')
+  await page.keyboard.press('F5')
+  expect(await calls()).toEqual([])
+  await row('trae').getByText('签到', { exact: true }).click()
+  await expect(all).toBeDisabled()
+  await page.locator('.chip[data-entry="qoder"]').click()
+  await expect(row('trae')).toContainText('签到中')
+  await expect(all).toBeDisabled()
+  await page.evaluate(() => window.dispatchEvent(new Event('claimed')))
+  await expect(row('trae')).toContainText('+50 积分')
+  await all.click()
+  await expect(row('workbuddy')).toContainText('登录已过期')
+  await expect(row('qoder')).toContainText('暂无可领积分')
+  expect(await calls()).toEqual(['trae/trae', 'workbuddy/workbuddy', 'qoder/qoder'])
+  await page.screenshot({ path: info.outputPath('checkins.png') })
+  await page.keyboard.press('Control+k')
+  await page.getByRole('checkbox', { name: 'WorkBuddy 显示' }).uncheck()
+  await page.keyboard.press('Escape')
+  await expect(row('workbuddy')).toHaveCount(0)
+  await all.click()
+  expect(await calls()).toEqual(['trae/trae', 'workbuddy/workbuddy', 'qoder/qoder', 'qoder/qoder'])
   expect(issues).toEqual([])
 })
 test('Codex token estimates and public reset notices stay separate', async ({ page }, info) => {

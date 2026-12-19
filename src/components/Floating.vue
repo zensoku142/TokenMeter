@@ -16,6 +16,7 @@ import {
   amount,
   choose,
   accounts,
+  creditProviders,
   duration,
   icon,
   name,
@@ -48,7 +49,7 @@ const width = computed(() => (rail.value ? prefs.value.ring_width || 58 : prefs.
 const reading = computed(() => status(active.value)?.data)
 const quota = computed(() => reading.value?.windows[0])
 const subscription = computed(() =>
-  ['codex', 'claude', 'cursor', 'antigravity', 'workbuddy'].includes(active.value?.provider || ''),
+  ['codex', 'claude', 'cursor', 'antigravity', ...creditProviders].includes(active.value?.provider || ''),
 )
 const primaryValue = computed(() =>
   subscription.value

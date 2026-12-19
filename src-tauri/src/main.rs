@@ -222,6 +222,8 @@ fn provider_home(provider: String) -> Result<(), String> {
         "antigravity" => "https://antigravity.google/docs/cli/commands/usage/",
         "openai" => "https://platform.openai.com/home",
         "workbuddy" => "https://www.workbuddy.cn/profile/plans-usage",
+        "trae" => "https://www.trae.cn/dashboard#usage",
+        "qoder" => "https://qoder.cn/account/integrations",
         _ => return Err("未知平台".into()),
     };
     std::process::Command::new("explorer.exe")
@@ -462,6 +464,7 @@ fn main() {
                 login::cancel_login,
                 login::finish_login,
                 login::test_connection,
+                providers::credits::daily_checkin,
                 show_panel,
                 panel_visible,
                 surface::apply_surface,
@@ -496,7 +499,8 @@ fn main() {
             move |call: tauri::ipc::Invoke<tauri::Wry>| {
                 // 第三方登录页面不属于本地面板，拒绝它们调用自定义桌面命令。
                 let allowed = match call.message.webview().label() {
-                    "main" | "floating" => true,
+                    "main" => true,
+                    "floating" => call.message.command() != "daily_checkin",
                     "ring-details" => matches!(
                         call.message.command(),
                         "configuration"

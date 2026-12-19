@@ -1,6 +1,8 @@
 use crate::settings::Account;
 #[path = "billing.rs"]
 pub mod billing;
+#[path = "credits.rs"]
+pub mod credits;
 use chrono::{DateTime, Utc};
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
@@ -509,6 +511,8 @@ impl Source {
                 return Err(MISSING)
             }
             "mimo" | "workbuddy" if !fields.contains_key("COOKIE") => return Err(MISSING),
+            "trae" if value(&fields, "SESSION").is_empty() => return Err(MISSING),
+            "qoder" if value(&fields, "PAT").is_empty() => return Err(MISSING),
             "nayuto" if !fields.contains_key("AUTH") => return Err(MISSING),
             _ => {}
         }
@@ -734,18 +738,9 @@ impl Source {
                     r.metric("month_tokens", &stats["tokenUsage"]["totalToken"]);
                 }
             }
+            "trae" | "qoder" => self.credit_balance(&client, &mut r)?,
             "workbuddy" => {
-                if f("USER_AGENT").is_empty() {
-                    return Err(MISSING);
-                }
-                let v = platform(
-                    client
-                        .post("https://www.workbuddy.cn/billing/meter/get-user-resource-summary")
-                        .header("Cookie", f("COOKIE").trim_start_matches("Cookie:").trim())
-                        .header("User-Agent", f("USER_AGENT"))
-                        .header("X-Client-Platform", "web")
-                        .json(&json!({})),
-                )?;
+                let v = platform(self.workbuddy_request(&client, "get-user-resource-summary")?)?;
                 r.money(&v["TotalCredits"], "credits")?;
                 for g in v["CreditGroups"].as_array().into_iter().flatten() {
                     let amount = number(&g["CycleRemainCapacity"]).ok_or(INVALID)?;

@@ -40,6 +40,12 @@ pub struct Monitor {
     codex: Mutex<crate::usage::Scanner>,
 }
 impl Monitor {
+    pub fn refresh_after_checkin(&self, id: &str) {
+        // 领取前开始的余额请求可能还在运行。保留一次后续刷新，等它结束后重新取数。
+        let mut jobs = self.jobs.lock().unwrap();
+        jobs.entry(id.into()).or_default().forced = true;
+    }
+
     pub fn status(&self, id: &str) -> Option<Status> {
         self.jobs.lock().ok()?.get(id).map(|job| job.status.clone())
     }
@@ -541,6 +547,29 @@ pub fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn checkin_refresh_coalesces_without_replacing_an_inflight_request() {
+        for loading in [false, true] {
+            let monitor = Monitor::default();
+            let mut job = Job {
+                failures: 2,
+                ..Default::default()
+            };
+            job.status.loading = loading;
+            monitor.jobs.lock().unwrap().insert("one".into(), job);
+            for _ in 0..3 {
+                monitor.refresh_after_checkin("one");
+                let jobs = monitor.jobs.lock().unwrap();
+                assert_eq!(jobs.len(), 1);
+                let job = &jobs["one"];
+                assert_eq!(
+                    (job.failures, job.status.loading, job.forced),
+                    (2, loading, true)
+                );
+            }
+        }
+    }
+
     #[test]
     fn codex_uses_tighter_window_and_requires_two_points_of_consumption() {
         use std::io::Write;

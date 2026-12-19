@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, State};
 
 type Values = BTreeMap<String, String>;
 pub type Shared = Arc<Store>;
-pub const PROVIDERS: [&str; 9] = [
+pub const PROVIDERS: [&str; 11] = [
     "codex",
     "claude",
     "cursor",
@@ -21,6 +21,8 @@ pub const PROVIDERS: [&str; 9] = [
     "nayuto",
     "openai",
     "workbuddy",
+    "trae",
+    "qoder",
 ];
 
 fn secret_fields(provider: &str) -> &'static [&'static str] {
@@ -31,6 +33,8 @@ fn secret_fields(provider: &str) -> &'static [&'static str] {
         "nayuto" => &["AUTH"],
         "mimo" => &["COOKIE", "API_PLATFORM_PH"],
         "workbuddy" => &["COOKIE"],
+        "trae" => &["SESSION"],
+        "qoder" => &["PAT"],
         _ => &[],
     }
 }

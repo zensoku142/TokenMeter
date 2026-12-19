@@ -303,8 +303,13 @@ strong {
   object-fit: contain;
   flex-shrink: 0;
 }
-[data-theme='dark'] :is(.codex, .openai, .cursor, .nayuto, .mimo).logo {
+[data-theme='dark'] :is(.codex, .openai, .cursor, .nayuto, .mimo, .qoder).logo {
   filter: brightness(0) invert(0.89);
+}
+.logo.trae {
+  background: #101413;
+  border-radius: 4px;
+  padding: 2px;
 }
 .frame {
   display: flex;

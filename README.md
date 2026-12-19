@@ -57,9 +57,19 @@
 | Gemini | Gemini CLI、Antigravity 桌面与 CLI、状态栏快照、Magpie |
 | DeepSeek、MiMo、NayutoAI | 余额、费用和 Token 用量，DeepSeek 官方 API Key 可单独查余额 |
 | OpenAI API | 指定组织的美元余额，与 Codex 订阅分开 |
-| WorkBuddy | 积分余额、每日消耗和模型排行 |
+| WorkBuddy | 积分余额、每日消耗、模型排行和手动签到 |
+| TRAE CN | 可用积分、总量、已用积分和手动签到 |
+| Qoder CN | 个人套餐、附加积分和手动领取每日通用积分 |
 
 本机统计支持 Codex、Claude Code、ZCode、Gemini CLI 和 Antigravity。按日期、项目、模型筛选，点击柱形查看分时明细，导出 Excel 汇总和明细。日志可能包含多个账户的请求，费用以平台账单为准。个人订阅和 API 计费不能混算。
+
+### 手动签到
+
+按 `Ctrl+K` 搜索「签到」，添加连接并开启「显示」。进入任一积分平台的面板，在「每日签到」中点击对应账户的「签到」。有多个可见积分账户时，「全部签到」会逐个处理，某个账户失败不影响后续账户。测试连接和刷新余额不会领取积分。
+
+- WorkBuddy 沿用已保存的网页登录。TRAE CN 选择「浏览器授权…」，完成登录后回到连接页点击「验证并保存」。手动签到时，TokenMeter 从本机 TRAE CN 或 TRAE SOLO CN 客户端读取注册设备号。缺少设备号时仍可查看余额。
+- Qoder CN 使用「设置 → 个人访问令牌」创建的 [PAT](https://docs.qoder.cn/cloud-agents/quickstart)。只领取符合[当期活动规则](https://docs.qoder.cn/events/100credits)的每日通用积分，不参与其他活动。
+- 签到依赖各平台的活动接口，资格、设备限制和实际到账以平台为准。确认领取后自动刷新余额。若结果待确认，可先刷新并核对官方账户。
 
 ### 存储和隐私
 

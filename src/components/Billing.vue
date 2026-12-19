@@ -7,6 +7,7 @@ import {
   active,
   current,
   accounts,
+  creditProviders,
   status,
   icon,
   error,
@@ -34,6 +35,7 @@ import {
 } from '../metrics'
 import type { ActivityRow, Report } from '../types'
 import ActivityChart from './ActivityChart.vue'
+import Checkins from './Checkins.vue'
 const emit = defineEmits<{ edit: []; api: []; height: [number] }>()
 type Point = {
   tokens: number
@@ -59,7 +61,14 @@ type History = {
 const provider = active.value!.provider
 const title = providers[provider]
 const subscription = ['codex', 'claude', 'cursor', 'antigravity'].includes(provider)
-const credit = provider === 'workbuddy'
+const credit = creditProviders.includes(provider)
+const creditHistory = provider === 'workbuddy'
+const creditGroups =
+  provider === 'trae'
+    ? ['credits']
+    : provider === 'qoder'
+      ? ['plan_base', 'extra']
+      : ['plan_base', 'benefit']
 const pay = !subscription && !credit
 const codex = provider === 'codex'
 const google = provider === 'antigravity'
@@ -97,6 +106,11 @@ const metricLabels: Record<string, string> = {
   benefit_total: '平台奖励积分总量',
   addon_total: '购买积分总量',
   plan_bonus_total: '赠送积分总量',
+  credits: '可用积分',
+  credits_total: '积分总量',
+  credits_used: '已用积分',
+  extra: '附加积分',
+  extra_total: '附加积分总量',
 }
 function metricText(key: string, n: number) {
   if (n == null) return '--'
@@ -165,7 +179,7 @@ let minuteSeq = 0
 const source = active.value!
 const managed = !!source.fields.CC_SWITCH_ACCOUNT_ID
 async function reload(force = false) {
-  if (managed || provider === 'openai') return
+  if (managed || provider === 'openai' || (credit && !creditHistory)) return
   if (force && codex && showActivity.value) void loadMinutes()
   const revision = ++seq
   loading.value = true
@@ -650,11 +664,13 @@ function calendarTitle(label: string) {
             </span>
           </div>
           <div class="credit-groups">
-            <template v-for="key in ['plan_base', 'benefit']" :key="key">
+            <template v-for="key in creditGroups" :key="key">
               <div v-if="metrics[key] != null && metrics[key + '_total'] !== 0" class="secondary row">
                 <span>{{ t(metricLabels[key]) }}</span>
                 <div class="progress" v-if="metrics[key + '_total'] > 0">
-                  <i :style="{ width: (100 * metrics[key]) / metrics[key + '_total'] + '%' }" />
+                  <i
+                    :style="{ width: Math.min(100, (100 * metrics[key]) / metrics[key + '_total']) + '%' }"
+                  />
                 </div>
                 <b
                   >{{ formatMoney(metrics[key])
@@ -764,9 +780,17 @@ function calendarTitle(label: string) {
         <div v-else-if="codex && (metrics.Credits != null || data?.unlimited)" class="between">
           Credits<b>{{ data?.unlimited ? t('不限量') : metrics.Credits }}</b>
         </div>
-        <small v-if="credit && !hasHistory" class="credit-status">{{ t('使用明细暂不可用') }}</small>
+        <small v-if="creditHistory && !hasHistory" class="credit-status">{{ t('使用明细暂不可用') }}</small>
+        <button
+          v-if="credit && !creditHistory && !current?.error"
+          class="link push"
+          @click="$emit('edit')"
+        >
+          {{ t('编辑连接') }}
+        </button>
       </div>
     </section>
+    <Checkins v-if="credit" />
     <section v-if="balanceOnly" class="card balance-note between">
       <small>{{ t('当前连接仅提供余额') }}</small>
       <button class="link" @click="$emit('edit')">{{ t('编辑连接') }}</button>
@@ -937,7 +961,7 @@ function calendarTitle(label: string) {
         />
       </section>
     </template>
-    <template v-else>
+    <template v-else-if="creditHistory">
       <section class="card trend credit-trend" :class="{ vacant: !hasHistory || !creditBars.length }">
         <div class="between">
           <div class="row">

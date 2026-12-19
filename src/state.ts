@@ -14,7 +14,10 @@ export const providers: Record<string, string> = {
   nayuto: 'NayutoAI',
   openai: 'OpenAI API',
   workbuddy: 'WorkBuddy',
+  trae: 'TRAE CN',
+  qoder: 'Qoder CN',
 }
+export const creditProviders = ['workbuddy', 'trae', 'qoder']
 export const local: Record<string, string> = {
   codex: 'Codex',
   claude: 'Claude Code',
@@ -36,6 +39,8 @@ const files: Record<string, string> = {
   antigravity: 'gemini-color',
   gemini: 'gemini-color',
   workbuddy: 'workbuddy',
+  trae: 'trae-color',
+  qoder: 'qoder',
   mimo: 'xiaomimimo',
 }
 export function icon(provider: string) {
@@ -244,6 +249,7 @@ export function error(code: string) {
         DESKTOP_ERROR: t('Antigravity 暂时无法读取额度'),
         INVALID_RESPONSE: t('平台返回的数据格式异常'),
         ACCOUNT_INACTIVE: t('账户暂不可用'),
+        INVALID_PAT: t('请填写 Qoder CN 的个人访问令牌（pt- 开头）'),
         SERVER_ERROR: t('平台服务暂不可用'),
       } as Record<string, string>
     )[code] || t('获取失败，请检查账户连接')
@@ -289,7 +295,7 @@ export const platformEntries = computed(() => {
     'nayuto',
     'claude',
     'openai',
-    'workbuddy',
+    ...creditProviders,
     'antigravity',
   ]
     .filter((id) => !connected.some((a) => a.provider === id))
