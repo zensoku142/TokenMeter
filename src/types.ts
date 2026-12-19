@@ -38,6 +38,9 @@ export interface Preferences {
   forecast: boolean
   updates: boolean
   reset_news: boolean
+  task_monitor?: {
+    codex: { enabled: boolean; approval: boolean; completion: boolean; auto_enable?: boolean }
+  }
   pricing: { enabled: boolean; periods: string[][]; weekdays: number[]; holidays: string }
   preview: boolean
   skipped: string
@@ -46,6 +49,13 @@ export interface Preferences {
   pet_show_ball: boolean
   roots: Record<string, string>
 }
+export interface Task {
+  id: string
+  project: string
+  state: 'running' | 'approval' | 'completed' | 'stale'
+  started: number
+  updated: number
+}
 export interface Account {
   id: string
   provider: string
@@ -53,7 +63,6 @@ export interface Account {
   revision: string
   fields: Record<string, string>
   pinned: boolean
-  background: boolean
   profile: boolean
   legacy: boolean
 }

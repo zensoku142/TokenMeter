@@ -193,6 +193,12 @@ impl History {
         if !seen.insert(id) {
             return Ok(day);
         }
+        // 保留原始耗时参与去重。未完成请求仍计费，分钟、日汇总和逐笔速度都排除其计时。
+        let duration = if v["status"].is_null() || v["status"] == "completed" {
+            duration
+        } else {
+            0
+        };
         let row = Point {
             tokens,
             read,
@@ -203,7 +209,6 @@ impl History {
             timed_output: if duration > 0 { output } else { 0 },
         };
         self.record(day, text(&v["model"]), &row);
-        // 未完成请求仍计入实际账单，但不参与速度估算。
         self.activity
             .entry(day.to_string())
             .or_default()
@@ -215,8 +220,7 @@ impl History {
                 miss: tokens - output - read,
                 output,
                 cost: Some(cost),
-                duration: (duration > 0 && (v["status"].is_null() || v["status"] == "completed"))
-                    .then_some(duration as i64),
+                duration: (duration > 0).then_some(duration as i64),
                 first: None,
             });
         self.minutes
@@ -282,7 +286,7 @@ fn pending_months(
         })
 }
 
-impl Source {
+impl Source<'_> {
     fn monthly(&self, client: &Client, month: NaiveDate) -> Result<History> {
         let next = month + Months::new(1);
         let f = |key| value(&self.fields, key);
@@ -290,7 +294,10 @@ impl Source {
         let mut history = History::default();
         if self.provider == "mimo" {
             let body = json!({"year":month.year(),"month":month.month()});
-            let rows = platform(self.mimo(client, "usage/detail/list", Some(body)))?;
+            let rows = platform(
+                self.current,
+                self.mimo(client, "usage/detail/list", Some(body)),
+            )?;
             for row in rows.as_array().ok_or(INVALID)? {
                 let n = |key: &str| number(&row[key]).unwrap_or_default() as u64;
                 let read = n("inputHitToken");
@@ -333,7 +340,7 @@ impl Source {
                 if !f("COOKIE").is_empty() {
                     q = q.header("Cookie", f("COOKIE"))
                 }
-                let payload = platform(q)?;
+                let payload = platform(self.current, q)?;
                 let data = &payload["biz_data"];
                 if endpoint == "amount" {
                     history.deepseek(&data["series"], offset, false)?
@@ -367,13 +374,14 @@ impl Source {
                 if !f("ACCOUNT").is_empty() {
                     q = q.header("ChatGPT-Account-Id", f("ACCOUNT"))
                 }
-                let data = request(q)?;
+                let data = request(self.current, q)?;
                 if !text(&data["metadata"]["stats_error"]).is_empty() {
                     return Err("NO_DATA");
                 }
                 // 套餐有效期与活动数据一同低频查询，辅助接口失败不影响主额度或日用量。
                 if !f("ACCOUNT").is_empty() {
                     let subscription = request(
+                        self.current,
                         client
                             .get("https://chatgpt.com/backend-api/subscriptions")
                             .timeout(Duration::from_secs(5))
@@ -424,7 +432,7 @@ impl Source {
                     .earliest()
                     .ok_or(INVALID)?;
                 let begin = end - chrono::Duration::days(365);
-                let data=request(client.post("https://api2.cursor.sh/aiserver.v1.DashboardService/GetDailySpendByCategory")
+                let data=request(self.current, client.post("https://api2.cursor.sh/aiserver.v1.DashboardService/GetDailySpendByCategory")
                     .bearer_auth(f("ACCESS_TOKEN")).header("Connect-Protocol-Version","1")
                     .json(&json!({"periodStartMs":begin.timestamp_millis().to_string(),"periodEndMs":end.timestamp_millis().to_string(),
                         "groupBy":"SPEND_GROUP_BY_CATEGORY_USAGE_TYPE","spendType":"SPEND_TYPE_ALL"})))?;
@@ -463,7 +471,9 @@ impl Source {
                                 history.completed_months.insert(month);
                             }
                         }
-                        Err(e) if month == today.with_day(1).unwrap() => return Err(e),
+                        Err(e) if e == MISSING || month == today.with_day(1).unwrap() => {
+                            return Err(e)
+                        }
                         Err(e) => {
                             history.stale = true;
                             if matches!(
@@ -492,7 +502,7 @@ impl Source {
                         break;
                     }
                     if credits {
-                        let data=platform(client.post("https://www.workbuddy.cn/billing/meter/get-user-request-usage")
+                        let data=platform(self.current, client.post("https://www.workbuddy.cn/billing/meter/get-user-request-usage")
                             .header("Cookie",f("COOKIE").trim_start_matches("Cookie:").trim()).header("User-Agent",f("USER_AGENT"))
                             .header("X-Client-Platform","web").json(&json!({"startTime":format!("{start} 00:00:00"),
                                 "endTime":format!("{today} 23:59:59"),"pageNum":page,"pageSize":100,"appTypes":["codebuddy"]})))?;
@@ -506,6 +516,7 @@ impl Source {
                         }
                     } else {
                         let data = request(
+                            self.current,
                             client
                                 .get("https://nayutoai.xyz/portal/user/usage")
                                 .header("Authorization", bearer(f("AUTH")))
@@ -692,10 +703,11 @@ pub async fn billing_history(
     slot: Option<usize>,
     force: bool,
 ) -> Result<History> {
-    let config = store.snapshot();
+    let store = store.inner().clone();
     let scanner = scanner.inner().clone();
     let dir = store.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let config = store.snapshot();
         let account = config
             .accounts
             .iter()
@@ -704,6 +716,13 @@ pub async fn billing_history(
         if account.fields.contains_key("CC_SWITCH_ACCOUNT_ID") {
             return Err("NO_DATA");
         }
+        let current = || {
+            store
+                .config
+                .lock()
+                .unwrap()
+                .enabled_revision(&account.id, &account.revision)
+        };
         if archive {
             if account.profile {
                 return Err("NO_DATA");
@@ -724,6 +743,9 @@ pub async fn billing_history(
             };
             let days = {
                 let mut state = scanner.lock().map_err(|_| CACHE_ERROR)?;
+                if !current() {
+                    return Err(MISSING);
+                }
                 panel_usage(&mut state, config.prefs.roots, provider, force)
             };
             for (day, (tokens, calls)) in days {
@@ -745,7 +767,7 @@ pub async fn billing_history(
         ) {
             return Err("NO_DATA");
         }
-        let source = Source::resolve(account)?;
+        let source = Source::resolve(account, &current)?;
         let mut db = open_billing(&dir)?;
         let cached = cached_history(&db, &source.scope)?;
         let ttl = if matches!(account.provider.as_str(), "cursor" | "codex") {
@@ -760,7 +782,11 @@ pub async fn billing_history(
                 }
             }
         }
-        match source.history(cached.as_ref()) {
+        let history = source.history(cached.as_ref());
+        if !current() {
+            return Err(MISSING);
+        }
+        match history {
             Ok(history) => save_history(
                 &mut db,
                 &source.scope,
@@ -921,6 +947,12 @@ mod tests {
         h.nayuto(&incomplete, &mut seen, NaiveDate::MIN).unwrap();
         assert_eq!(h.activity["2026-12-01"][1].duration, None);
         assert_eq!(h.minutes["2026-12-01"][&60].calls, 2);
+        for p in [&h.minutes["2026-12-01"][&60], &h.days["2026-12-01"]["m"]] {
+            assert_eq!(
+                (p.tokens, p.output, p.timed_output, p.duration),
+                (16, 2, 1, 500)
+            );
+        }
     }
     #[test]
     fn workbuddy_excludes_other_products_and_repeats() {

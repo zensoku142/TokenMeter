@@ -219,7 +219,7 @@ fn qoder_checkin(
     })
 }
 
-impl Source {
+impl Source<'_> {
     pub(super) fn workbuddy_request(
         &self,
         client: &Client,
@@ -246,6 +246,7 @@ impl Source {
             return Err(MISSING);
         }
         let v = request(
+            self.current,
             client
                 .post(format!("{TRAE}/cloudide/api/v3/common/GetUserToken"))
                 .header("Origin", "https://www.trae.cn")
@@ -265,6 +266,7 @@ impl Source {
             return Err("INVALID_PAT");
         }
         let v = request(
+            self.current,
             client
                 .post(format!("{QODER}/api/v1/jobToken/exchange"))
                 .header("Cosy-ClientType", "5")
@@ -282,6 +284,7 @@ impl Source {
         if self.provider == "trae" {
             let token = self.trae_token(client)?;
             let v = request(
+                self.current,
                 client
                     .post(format!("{TRAE}/trae/api/v2/pay/web_user_ent_usage"))
                     .header("Authorization", token)
@@ -295,6 +298,7 @@ impl Source {
         } else {
             let token = self.qoder_token(client)?;
             let v = request(
+                self.current,
                 client
                     .get(format!("{QODER}/api/v2/quota/usage"))
                     .header("Cosy-ClientType", "10")
@@ -304,22 +308,21 @@ impl Source {
         }
     }
 
-    fn checkin(&self, current: &dyn Fn() -> bool) -> Result<Checkin> {
-        // 签到前可能已切换或隐藏账户，每次领取都要重新核对连接。
-        let send = |req: RequestBuilder| {
-            if !current() {
-                return Err(MISSING);
-            }
-            request(req)
-        };
+    fn checkin(&self) -> Result<Checkin> {
         let client = self.client()?;
         match self.provider.as_str() {
             "workbuddy" => {
-                let status = platform(self.workbuddy_request(&client, "checkin-activity-status")?)?;
+                let status = platform(
+                    self.current,
+                    self.workbuddy_request(&client, "checkin-activity-status")?,
+                )?;
                 if let Some(result) = workbuddy_status(&status)? {
                     return Ok(result);
                 }
-                workbuddy_receipt(&send(self.workbuddy_request(&client, "daily-checkin")?)?)
+                workbuddy_receipt(&request(
+                    self.current,
+                    self.workbuddy_request(&client, "daily-checkin")?,
+                )?)
             }
             "trae" => {
                 let device = local_device();
@@ -333,17 +336,20 @@ impl Source {
                     if let Some(id) = &device {
                         req = req.header("x-device-id", id);
                     }
-                    send(req)
+                    request(self.current, req)
                 })
             }
             "qoder" => {
                 let token = self.qoder_token(&client)?;
-                let authorized = |req: RequestBuilder| {
-                    send(req.header("Cosy-ClientType", "10").bearer_auth(&token))
+                let send = |req: RequestBuilder| {
+                    request(
+                        self.current,
+                        req.header("Cosy-ClientType", "10").bearer_auth(&token),
+                    )
                 };
-                let list = authorized(client.get(format!("{QODER}{CAMPAIGNS}?clientType=10")))?;
+                let list = send(client.get(format!("{QODER}{CAMPAIGNS}?clientType=10")))?;
                 qoder_checkin(&list, Utc::now().timestamp(), |id| {
-                    authorized(client.post(format!("{QODER}{CAMPAIGNS}/{id}/claim")))
+                    send(client.post(format!("{QODER}{CAMPAIGNS}/{id}/claim")))
                 })
             }
             _ => Err(MISSING),
@@ -371,19 +377,18 @@ pub async fn daily_checkin(
             .find(|a| {
                 a.id == id
                     && a.revision == revision
-                    && a.pinned
                     && config.enabled(a)
                     && matches!(a.provider.as_str(), "workbuddy" | "trae" | "qoder")
             })
             .ok_or(MISSING)?;
         let current = || {
-            let config = store.config.lock().unwrap();
-            config
-                .accounts
-                .iter()
-                .any(|a| a.id == id && a.revision == revision && a.pinned && config.enabled(a))
+            store
+                .config
+                .lock()
+                .unwrap()
+                .enabled_revision(&id, &revision)
         };
-        let result = Source::resolve(account)?.checkin(&current);
+        let result = Source::resolve(account, &current)?.checkin();
         if current()
             && matches!(
                 result,

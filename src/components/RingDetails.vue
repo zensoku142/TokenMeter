@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, emitTo } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { languageTag, t } from '../i18n'
+import type { RingTarget } from '../railGeometry'
 import {
   amount,
   applySurface,
@@ -21,7 +22,7 @@ import { clock, money, quotaPercent, quotaName, tone, compactQuotas, resetCountd
 
 const win = getCurrentWindow()
 const card = ref<HTMLElement>()
-const target = ref<{ id: string; top: number }>()
+const target = ref<RingTarget>()
 const item = computed(() => railItems.value.find((a) => a.id === target.value?.id))
 const snapshot = computed(() => status(item.value))
 const data = computed(() => snapshot.value?.data)
@@ -109,6 +110,7 @@ async function place() {
   if (!target.value || !card.value || !item.value) return
   const ok = await invoke<boolean>('place_details', {
     top: target.value.top,
+    centerX: target.value.centerX,
     height: card.value.scrollHeight,
   })
   if (current !== revision || !ok) return
@@ -117,7 +119,7 @@ async function place() {
 }
 onMounted(async () => {
   // 首次创建和快速划过多个图标时，只显示最后仍指向的那一项。
-  await listen<{ id: string; top: number } | null>('ring-target', ({ payload }) => {
+  await listen<RingTarget | null>('ring-target', ({ payload }) => {
     if (!payload) return hide()
     if (!payload.id) return leave()
     clearTimeout(timer)

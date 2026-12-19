@@ -78,6 +78,49 @@ fn dwm(hwnd: HWND, key: i32, value: u32) -> bool {
     }
 }
 
+// railGeometry.ts 的顶部轮廓从左上角到右上角，只有这时首尾两点都在顶边。
+fn top_docked(outline: &[[f64; 2]]) -> bool {
+    matches!(outline, [[_, 0.], .., [_, 0.]])
+}
+
+fn rail_points(width: i32, height: i32, outline: &[[f64; 2]]) -> Vec<POINT> {
+    let top = top_docked(outline);
+    let docked = outline[0][1] == 0.;
+    let anchor = if outline[0][0] == 1. { width } else { 0 };
+    let mut points = Vec::with_capacity(outline.len() + 2);
+    if docked {
+        points.push(POINT { x: anchor, y: 0 });
+    }
+    // GDI 只能整像素裁剪，向外取整再留一像素，避免截断 WebView 的抗锯齿边缘。
+    let expand = |ratio: f64, size: i32, toward_start: bool| {
+        let p = ratio.clamp(0., 1.) * size as f64;
+        if toward_start {
+            (p.floor() as i32 - 1).max(0)
+        } else {
+            (p.ceil() as i32 + 1).min(size)
+        }
+    };
+    // 贴边时固定首尾点，内凹曲线和外侧圆角统一向远离屏幕边缘的方向扩展。
+    for &[x, y] in outline {
+        let toward_left = if docked && !top {
+            anchor == width
+        } else {
+            x < 0.5
+        };
+        points.push(POINT {
+            x: expand(x, width, toward_left),
+            y: expand(y, height, !top && y < 0.5),
+        });
+    }
+    if docked {
+        points.push(POINT {
+            x: if top { width - anchor } else { anchor },
+            y: if top { 0 } else { height },
+        });
+    }
+    points
+}
+
 // WebView 的 CSS 裁剪不影响系统命中测试，原生窗口也按同一路径设置可点击范围。
 fn clip(hwnd: HWND, scale: f64, main: bool, outline: &[[f64; 2]]) -> bool {
     let mut rect = RECT::default();
@@ -92,34 +135,7 @@ fn clip(hwnd: HWND, scale: f64, main: bool, outline: &[[f64; 2]]) -> bool {
         if !(3..=96).contains(&outline.len()) {
             return false;
         }
-        // 贴边细环的首尾点固定在屏幕边缘，内凹曲线和外侧圆角朝同一侧扩展。
-        let docked = outline[0][1] == 0.;
-        let anchor = if outline[0][0] == 1. { width } else { 0 };
-        let mut points = Vec::with_capacity(outline.len() + 2);
-        if docked {
-            points.push(POINT { x: anchor, y: 0 });
-        }
-        // GDI 只能整像素裁剪，向外取整再留一像素，避免截断 WebView 的抗锯齿边缘。
-        let expand = |ratio: f64, size: i32, toward_start: bool| {
-            let p = ratio.clamp(0., 1.) * size as f64;
-            if toward_start {
-                (p.floor() as i32 - 1).max(0)
-            } else {
-                (p.ceil() as i32 + 1).min(size)
-            }
-        };
-        for &[x, y] in outline {
-            points.push(POINT {
-                x: expand(x, width, if docked { anchor == width } else { x < 0.5 }),
-                y: expand(y, height, y < 0.5),
-            });
-        }
-        if docked {
-            points.push(POINT {
-                x: anchor,
-                y: height,
-            });
-        }
+        let points = rail_points(width, height, outline);
         unsafe { CreatePolygonRgn(points.as_ptr(), points.len() as i32, WINDING) }
     } else {
         // 原生区域是二值裁剪，球的抗锯齿边缘由内缩后的 SVG 绘制。
@@ -214,6 +230,7 @@ fn compact_glass(owner: HWND, scale: f64, outline: &[[f64; 2]]) -> bool {
     let px = |n: f64| (n * scale).round() as i32;
     let insets = match outline.first() {
         // 矩形磨砂层要避开两端圆弧，吸附时还要让出 14px 的凹弧（见 railGeometry.ts）。
+        Some(_) if top_docked(outline) => [px(30.), px(1.), px(30.), px(3.)],
         Some([x, y]) if *y == 0. && *x == 1. => [px(3.), px(30.), px(1.), px(30.)],
         Some([_, y]) if *y == 0. => [px(1.), px(30.), px(3.), px(30.)],
         Some(_) => [px(4.), px(16.), px(4.), px(16.)],
@@ -324,5 +341,32 @@ pub fn window_dragging(window: WebviewWindow) -> bool {
     unsafe {
         let thread = GetWindowThreadProcessId(hwnd.0, null_mut());
         GetGUIThreadInfo(thread, &mut info) != 0 && info.flags & GUI_INMOVESIZE != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_rail_transposes_left_clip_including_concave_ends() {
+        let left = [
+            [0., 0.],
+            [0.15, 0.04],
+            [0.96, 0.2],
+            [0.96, 0.8],
+            [0.15, 0.96],
+            [0., 1.],
+        ];
+        let top = left.map(|[x, y]| [y, x]);
+        let points = rail_points(275, 73, &top);
+        let coords: Vec<_> = points.iter().map(|p| (p.x, p.y)).collect();
+        let expected: Vec<_> = rail_points(73, 275, &left)
+            .iter()
+            .map(|p| (p.y, p.x))
+            .collect();
+        assert_eq!(coords, expected);
+        assert_eq!(coords.first(), Some(&(0, 0)));
+        assert_eq!(coords.last(), Some(&(275, 0)));
     }
 }

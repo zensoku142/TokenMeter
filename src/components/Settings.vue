@@ -8,7 +8,7 @@ import appLicense from '../../LICENSE?raw'
 import { onMounted, ref, computed } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
-import { ChevronRight, Palette, Monitor, Bell, Folder, FolderOpen, Trash2 } from '@lucide/vue'
+import { ChevronRight, Palette, Monitor, Bell, ListChecks, Folder, FolderOpen, Trash2 } from '@lucide/vue'
 import {
   accounts,
   active,
@@ -20,7 +20,6 @@ import {
   icon,
   name,
   notify,
-  option,
   page,
   material,
   surfaceLevel,
@@ -225,6 +224,13 @@ const routes = computed(() => {
             t(p.alerts || p.reset_news ? '提醒已开' : '提醒已关'),
         },
         {
+          id: 'tasks',
+          label: '任务监控',
+          icon: ListChecks,
+          color: '#98cc81',
+          summary: 'Codex · ' + t(p.task_monitor?.codex?.enabled ? '监控已开' : '监控已关'),
+        },
+        {
           id: 'system',
           label: '系统与数据',
           icon: Folder,
@@ -284,7 +290,7 @@ async function remove(a: Account) {
               }}
             </p>
           </div>
-          <button class="action" @click="emit('edit', active)">
+          <button class="action" @click="emit('edit', active || accounts[0])">
             {{ t(accounts.length ? '管理连接' : '添加连接') }}
           </button>
         </div>
@@ -294,7 +300,7 @@ async function remove(a: Account) {
               shortName(a)
             }}</span>
           </button>
-          <button v-if="accounts.length > 4" class="chip" @click="emit('edit', active)">
+          <button v-if="accounts.length > 4" class="chip" @click="emit('edit', active || accounts[0])">
             +{{ accounts.length - 4 }}
           </button>
         </div>
@@ -413,7 +419,7 @@ async function remove(a: Account) {
           [
             'cc_switch',
             '连接 CC Switch',
-            '自动发现并采集 CC Switch 账号，关闭后停止连接，保留账号配置。',
+            '自动发现 CC Switch 账户。只采集开启“显示”的账户，断开后保留配置。',
           ],
         ]"
         :key="key"
@@ -449,7 +455,7 @@ async function remove(a: Account) {
         </div>
         <p v-if="!prefs.multi">{{ t('多账户已关闭，已有配置已保留。') }}</p>
         <div v-for="a in config?.accounts.filter((a) => a.profile)" :key="a.id" class="row">
-          <button :disabled="!prefs.multi" @click="choose(a)">
+          <button :disabled="!prefs.multi || !a.pinned" @click="choose(a)">
             <img class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />{{ name(a) }}
           </button>
           <button class="link push" @click="emit('edit', a)">{{ t('编辑') }}</button>
@@ -557,19 +563,7 @@ async function remove(a: Account) {
                 /><small>{{ t('秒') }}</small></span
               ></label
             >
-          </section>
-          <section class="card">
-            <h2>{{ t('后台采集') }}</h2>
-            <p>{{ t('勾选的平台和账户会在后台定时刷新。显示开关不影响后台采集设置。') }}</p>
-            <div class="provider-grid">
-              <label v-for="a in accounts" :key="a.id"
-                ><input
-                  type="checkbox"
-                  :checked="a.background"
-                  @change="option(a, { background: !a.background })"
-                /><span class="clip">{{ name(a) }}</span></label
-              >
-            </div>
+            <p>{{ t('仅自动采集已连接且开启“显示”的账户。') }}</p>
           </section>
           <section class="card">
             <label
@@ -809,7 +803,7 @@ async function remove(a: Account) {
   justify-content: start;
   gap: 12px;
   padding: 0 16px;
-  height: 74px;
+  height: 62px;
   position: relative;
   text-align: left;
 }
@@ -919,11 +913,6 @@ async function remove(a: Account) {
 }
 input[type='range'] {
   width: 54%;
-}
-.provider-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 7px 12px;
 }
 .with-unit {
   position: relative;

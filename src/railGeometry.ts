@@ -1,6 +1,9 @@
 // 以 Qt 版的二次曲线同时裁剪 WebView 和 Windows 磨砂层。内部用相对坐标，避免 DPI 取整后错位。
-export type Edge = 'left' | 'right' | ''
-export function railOutline(w: number, h: number, edge: Edge) {
+export type Edge = 'left' | 'right' | 'top' | ''
+export type RingTarget = { id: string; top: number; centerX?: number }
+export function railOutline(w: number, h: number, edge: Edge): number[][] {
+  // 顶边与左边共用凹弧，交换轮廓坐标，图标和文字仍正向显示。
+  if (edge === 'top') return railOutline(h, w, 'left').map(([x, y]) => [y, x])
   const points: number[][] = []
   const radius = Math.min(20, (w - 4) / 2)
   function point(x: number, y: number) {
@@ -39,24 +42,48 @@ export function railOutline(w: number, h: number, edge: Edge) {
   return points
 }
 
+// 切换方向前就需要新尺寸，不能用上一次布局的 DOM 高度计算横排宽度。
+export function railSize(width: number, count: number, edge: Edge) {
+  const gaps = Math.max(0, count - 1) * 8
+  return edge === 'top'
+    ? { width: (width - 4) * count + gaps + 44, height: 62 + 16 }
+    : { width, height: 62 * count + gaps + (edge ? 44 : 16) }
+}
+
 export function railPlacement(
   area: { position: { x: number; y: number }; size: { width: number; height: number } },
   scale: number,
   pos: { x: number; y: number },
   oldWidth: number,
   width: number,
-  content: number,
+  count: number,
+  drag?: { x: number; fromTop: boolean },
 ) {
   const { x: left, y: top } = area.position
   const right = left + area.size.width
-  const pixels = Math.round(width * scale)
+  const threshold = 20 * scale
+  const atTop = pos.y - top <= threshold
+  const size = railSize(width, count, atTop ? 'top' : '')
+  const pixels = Math.min(Math.round(size.width * scale), area.size.width)
+  // 仅在拖动改变方向时把新窗口对准抓取点，恢复位置和调整宽度沿用已保存的左上角。
+  const start =
+    drag && drag.fromTop !== atTop ? pos.x + Math.round(drag.x * scale - pixels / 2) : pos.x
+  const clamped = Math.min(Math.max(start, left), right - pixels)
+  if (atTop)
+    return {
+      edge: 'top' as const,
+      x: clamped,
+      y: top,
+      width: pixels,
+      height: Math.min(Math.round(size.height * scale), area.size.height),
+    }
   // 缩窄或放大已吸附的细环时先看旧右边界，否则右侧会随宽度漂移。
-  const atRight = Math.abs(pos.x + oldWidth - right) <= 20 * scale
-  const x0 = atRight ? right - pixels : Math.min(Math.max(pos.x, left), right - pixels)
-  const edge: Edge = x0 - left <= 20 * scale ? 'left' : right - x0 - pixels <= 20 * scale ? 'right' : ''
+  const atRight = !drag?.fromTop && Math.abs(pos.x + oldWidth - right) <= threshold
+  const x0 = atRight ? right - pixels : clamped
+  const edge: Edge = x0 - left <= threshold ? 'left' : right - x0 - pixels <= threshold ? 'right' : ''
   const x = edge === 'left' ? left : edge === 'right' ? right - pixels : x0
   const height = Math.min(
-    Math.round((content + (edge ? 44 : 16)) * scale),
+    Math.round(railSize(width, count, edge).height * scale),
     Math.max(1, area.size.height - Math.round(32 * scale)),
   )
   const y = Math.max(top, Math.min(pos.y, top + area.size.height - height))

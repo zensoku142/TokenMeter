@@ -126,30 +126,23 @@ function hover(e: PointerEvent, i: number) {
     bottom: innerHeight - rect.top + 5 + 'px',
   }
 }
-function line(key: (typeof series)[number]) {
-  return slice.value
-    .map((p, i) => {
-      const x = ((i + 0.5) * 400) / size.value,
-        y = 100 - (p[key] * 100) / axisMax.value
-      if (i === 0) return 'M' + x + ' ' + y
-      const mid = (i * 400) / size.value
-      return (
-        'C' +
-        mid +
-        ' ' +
-        (100 - (slice.value[i - 1][key] * 100) / axisMax.value) +
-        ' ' +
-        mid +
-        ' ' +
-        y +
-        ' ' +
-        x +
-        ' ' +
-        y
-      )
-    })
-    .join(' ')
-}
+// 移动提示框不会改变折线，只有可见序列、区间或数据变化才重建路径。
+const lines = computed(() =>
+  visible.value.map((key) => {
+    let previousY = 0
+    const d = slice.value
+      .map((p, i) => {
+        const x = ((i + 0.5) * 400) / size.value
+        const y = 100 - (p[key] * 100) / axisMax.value
+        const mid = (i * 400) / size.value
+        const command = i ? `C${mid} ${previousY} ${mid} ${y} ` : 'M'
+        previousY = y
+        return command + x + ' ' + y
+      })
+      .join(' ')
+    return { key, d }
+  }),
+)
 </script>
 <template>
   <div class="activity-plot" :class="{ speed }">
@@ -217,10 +210,10 @@ function line(key: (typeof series)[number]) {
               ></i>
               <svg v-if="chartType === 'line'" viewBox="0 0 400 100" preserveAspectRatio="none">
                 <path
-                  v-for="k in visible"
-                  :key="k"
-                  :class="k"
-                  :d="line(k)"
+                  v-for="{ key, d } in lines"
+                  :key="key"
+                  :class="key"
+                  :d="d"
                   vector-effect="non-scaling-stroke"
                 />
               </svg>

@@ -116,7 +116,7 @@ impl Timing {
                 row.duration = Some(duration);
                 row.first = self
                     .first
-                    .map(|v| v - start)
+                    .and_then(|v| v.checked_sub(start))
                     .filter(|ms| (0..=duration).contains(ms));
             }
         }
@@ -145,6 +145,7 @@ struct Source {
     model: String,
     previous: [u64; 4],
     events: HashMap<String, Arc<Row>>,
+    events_changed: bool,
     timing: Timing,
     errors: usize,
 }
@@ -192,6 +193,7 @@ impl Source {
                 row.session_tag = session_tag(&self.session);
             }
             self.events.insert(event, Arc::new(row));
+            self.events_changed = true;
         }
     }
 
@@ -203,13 +205,11 @@ impl Source {
                 .ok()
                 .map(|v| v.timestamp_millis())
         };
-        let mut row = Row {
-            provider: provider.into(),
-            ..Default::default()
-        };
+        let mut row = Row::default();
         let id = match provider {
             "codex" => {
-                if let Some(at) = parse_time() {
+                let stamp = parse_time();
+                if let Some(at) = stamp {
                     self.timing.observe(record, at)
                 }
                 match kind {
@@ -243,7 +243,7 @@ impl Source {
                 if current == self.previous {
                     return Some(());
                 }
-                row.at = parse_time()?;
+                row.at = stamp?;
                 let last = &info["last_token_usage"];
                 // 续聊首条可能带入整段历史。优先采用完整的单次用量，再按累计值差分。
                 let delta = if current[3] < self.previous[3] {
@@ -344,6 +344,7 @@ impl Source {
             }
             _ => return None,
         };
+        row.provider = provider.into();
         self.put(id, row);
         Some(())
     }
@@ -426,6 +427,7 @@ pub struct Scanner {
     // 文件缓存与排序索引共享不可变读数，单次追加无需复制全部记录的模型和项目字符串。
     rows: Vec<Arc<Row>>,
     choices: std::sync::OnceLock<BTreeMap<String, report::Choices>>,
+    pages: Option<report::RecordPages>,
     errors: usize,
     last_scan: i64,
     scanned_roots: BTreeMap<String, PathBuf>,
@@ -449,6 +451,8 @@ impl Scanner {
         (total > 0).then_some(total)
     }
     pub fn scan(&mut self, roots: &BTreeMap<String, PathBuf>) {
+        // 翻页只复用同一次扫描的结果，重扫时也要重新读取本地时区和异常数。
+        self.pages = None;
         let mut next = HashMap::new();
         let mut changed = false;
         self.errors = 0;
@@ -538,21 +542,24 @@ impl Scanner {
                     let key = (provider.clone(), path.to_owned());
                     let mut source = self.files.remove(&key).unwrap_or_default();
                     if source.signature.as_ref() != Some(&signature) {
-                        changed = true;
                         let append = extension == "jsonl"
                             && source.signature.as_ref().is_some_and(|old| {
                                 old.created == signature.created && signature.size > old.size
                             });
                         if !append {
+                            changed |= !source.events.is_empty();
                             source = Source {
                                 session: path.to_string_lossy().into_owned(),
                                 ..Default::default()
                             }
                         }
                         if source.read_file(provider, path).is_err() {
+                            changed |= !source.events.is_empty();
                             self.errors += 1;
                             continue;
                         }
+                        // 工具输出、半行和重复结算只推进文件游标，无需对所有历史重新去重和排序。
+                        changed |= std::mem::take(&mut source.events_changed);
                         source.signature = Some(signature);
                     }
                     self.errors += source.errors;

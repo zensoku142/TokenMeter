@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { ChevronLeft, ChevronRight, X } from '@lucide/vue'
 import { languageTag, t } from '../i18n'
@@ -127,7 +127,8 @@ const statLabels: Record<string, string> = {
   longest_streak_days: '历史最高连续天数',
   longest_running_turn_sec: '最长任务',
 }
-const report = ref<History>()
+// 账单和分时记录由 IPC 整批替换，逐条代理会让分时聚合跟踪每个请求字段。
+const report = shallowRef<History>()
 const detailTitle = computed(() =>
   t(google ? '全部额度' : subscription ? '额度明细' : credit ? '积分明细' : '账单明细'),
 )
@@ -138,7 +139,7 @@ const detailStats = computed(() =>
     return n == null ? [] : [[key, n] as const]
   }),
 )
-const requests = ref<ActivityRow[]>([])
+const requests = shallowRef<ActivityRow[]>([])
 const readingMinutes = ref(false)
 const minutesFailed = ref(false)
 const loading = ref(false)
@@ -519,7 +520,7 @@ async function loadMinutes() {
   readingMinutes.value = true
   minutesFailed.value = false
   try {
-    await invoke('scan_usage', { roots: prefs.value.roots })
+    await invoke('scan_usage', { roots: { codex: prefs.value.roots.codex } })
     if (key !== minuteSeq) return
     const result = await invoke<Report>('local_report', {
       filter: { provider, start: date, end: date, interval: interval.value, activity: true },
@@ -754,7 +755,7 @@ function calendarTitle(label: string) {
         <div v-if="expiry" class="between">
           {{ t('套餐到期') }} <b>{{ expiry }}</b>
         </div>
-        <div v-if="showApi && (apiAccount || metrics.Credits == null)" class="between api-row">
+        <div v-if="showApi && (apiAccount ? apiAccount.pinned : metrics.Credits == null)" class="between api-row">
           {{ t(apiStatus?.error && apiStatus.data ? 'API · 未更新' : 'API 余额') }}
           <button
             v-if="!apiAccount || apiStatus?.error === 'AUTH_EXPIRED'"

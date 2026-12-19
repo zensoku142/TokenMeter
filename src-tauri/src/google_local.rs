@@ -190,9 +190,16 @@ fn run(exe: &Path, args: &[&str]) -> Option<Vec<u8>> {
         thread::sleep(Duration::from_millis(40))
     }
 }
-fn cli_quota(exe: &Path) -> Option<Value> {
+fn cli_quota(
+    current: &dyn Fn() -> bool,
+    run_cli: impl Fn(&[&str]) -> Option<Vec<u8>>,
+) -> Option<Value> {
+    // 桌面端超时和版本检查期间都可能关闭显示，每次启动子进程前重新确认。
+    if !current() {
+        return None;
+    }
     // 旧 CLI 会把未知命令视为提示词。先确认版本支持只读 usage 命令。
-    let version = String::from_utf8(run(exe, &["--version"])?).ok()?;
+    let version = String::from_utf8(run_cli(&["--version"])?).ok()?;
     let v = version
         .split(|c: char| !c.is_ascii_digit() && c != '.')
         .find_map(|s| {
@@ -203,10 +210,10 @@ fn cli_quota(exe: &Path) -> Option<Value> {
                 p.next()?.parse::<u32>().ok()?,
             ))
         })?;
-    if v < (1, 5, 22) {
+    if v < (1, 5, 22) || !current() {
         return None;
     }
-    let mut reply: Value = serde_json::from_slice(&run(exe, &["usage", "--json"])?).ok()?;
+    let mut reply: Value = serde_json::from_slice(&run_cli(&["usage", "--json"])?).ok()?;
     if reply["status"] != "SUCCESS" || reply["command"]["name"] != "usage" {
         return None;
     }
@@ -234,7 +241,11 @@ fn buckets(data: &Value) -> Value {
     }
     quota
 }
-pub fn usage(root: &Path, source: &str) -> Option<Result<Value, &'static str>> {
+pub fn usage(
+    root: &Path,
+    source: &str,
+    current: &dyn Fn() -> bool,
+) -> Option<Result<Value, &'static str>> {
     // 显式选择时只查询该来源，避免桌面程序和命令行登录不同账号时意外切换。
     let desktop = if source == "cli" { None } else { hub(root) };
     if let Some(path) = &desktop {
@@ -250,7 +261,9 @@ pub fn usage(root: &Path, source: &str) -> Option<Result<Value, &'static str>> {
     }
     // agy 独立查询自己的登录会话。不能把桌面端的套餐或上次余额拼入 CLI 的返回值。
     if let Some(path) = cli() {
-        let quota = cli_quota(&path).map(|v| buckets(&v)).filter(usable);
+        let quota = cli_quota(current, |args| run(&path, args))
+            .map(|v| buckets(&v))
+            .filter(usable);
         return Some(
             quota
                 .map(|v| json!({"quota":v,"source":"Antigravity CLI"}))
@@ -402,9 +415,24 @@ pub fn magpie(source: &str, user: &str, r: &mut Reading) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn hiding_during_version_check_skips_the_usage_command() {
+        let visible = std::cell::Cell::new(true);
+        let result = cli_quota(&|| visible.get(), |args| {
+            assert_eq!(args, ["--version"]);
+            visible.set(false);
+            Some(b"1.5.22".to_vec())
+        });
+        assert!(!visible.get());
+        assert!(result.is_none());
+    }
+
+    #[test]
     fn desktop_only_never_tries_cli() {
         let empty = tempfile::tempdir().unwrap();
-        assert_eq!(usage(empty.path(), "desktop"), Some(Err("DESKTOP_ERROR")));
+        assert_eq!(
+            usage(empty.path(), "desktop", &|| true),
+            Some(Err("DESKTOP_ERROR"))
+        );
         let data = buckets(
             &json!({"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":1,"reset_time":"2026-12-21T00:00:00Z"}]}]}),
         );

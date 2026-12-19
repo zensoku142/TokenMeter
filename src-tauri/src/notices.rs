@@ -1,13 +1,12 @@
 //! 公开重置消息与个人账户分开，峰谷时段固定使用北京时间。
 use crate::{
-    providers::{text, timestamp},
-    settings::Shared,
+    providers::{limited_json, text, timestamp},
+    settings::{Config, Shared},
 };
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    io::Read,
     sync::Mutex,
     thread,
     time::{Duration, Instant},
@@ -281,7 +280,7 @@ fn fetch() -> Option<Notices> {
         .ok()?
         .error_for_status()
         .ok()?;
-    let v = serde_json::from_reader(res.take(1024 * 1024)).ok()?;
+    let v = limited_json(res, 1024 * 1024).ok()?;
     news(&v, Utc::now().timestamp())
 }
 #[tauri::command]
@@ -301,6 +300,13 @@ pub fn reset_post(state: State<Mutex<Notices>>) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|_| "无法打开原帖".into())
+}
+fn news_enabled(config: &Config) -> bool {
+    config.prefs.reset_news
+        && config
+            .accounts
+            .iter()
+            .any(|a| a.provider == "codex" && config.enabled(a))
 }
 fn news_delay(expires: Option<i64>, now: i64) -> Duration {
     // TIBO 返回的缓存可能只剩几十秒有效。提前留足请求时间，若仍拿到临期缓存则等到期再取。
@@ -323,11 +329,7 @@ pub fn start(app: AppHandle) {
         loop {
             let config = store.snapshot();
             let mut state = shared.lock().unwrap().clone();
-            let enabled = config.prefs.reset_news
-                && config
-                    .accounts
-                    .iter()
-                    .any(|a| a.provider == "codex" && config.enabled(a));
+            let enabled = news_enabled(&config);
             if !enabled {
                 state = Notices::default();
                 next = Instant::now();
@@ -337,8 +339,8 @@ pub fn start(app: AppHandle) {
                 let expires = fresh.as_ref().and_then(|n| n.expires);
                 next = Instant::now() + news_delay(expires, Utc::now().timestamp());
                 if let Some(fresh) = fresh {
-                    let p = store.snapshot().prefs;
-                    if !p.reset_news {
+                    let latest = store.snapshot();
+                    if !news_enabled(&latest) {
                         continue;
                     }
                     let reference = fresh.reference.or(fresh.estimate.map(|(a, _)| a));
@@ -356,7 +358,10 @@ pub fn start(app: AppHandle) {
                         None
                     };
                     if let Some(body) = notice.filter(|_| {
-                        !crate::monitor::silent(&p, &Local::now().format("%H:%M").to_string())
+                        !crate::monitor::silent(
+                            &latest.prefs,
+                            &Local::now().format("%H:%M").to_string(),
+                        )
                     }) {
                         let _ = app
                             .notification()

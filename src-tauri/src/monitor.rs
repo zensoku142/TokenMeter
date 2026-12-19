@@ -1,6 +1,6 @@
 use crate::{
     providers::{Reading, Source},
-    settings::{Account, Prefs, Shared},
+    settings::{Account, Config, Prefs, Shared},
 };
 use chrono::Local;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -29,6 +29,7 @@ pub struct Status {
 }
 #[derive(Default)]
 struct Job {
+    request: u64,
     status: Status,
     next: Option<Instant>,
     failures: u32,
@@ -48,6 +49,21 @@ impl Monitor {
 
     pub fn status(&self, id: &str) -> Option<Status> {
         self.jobs.lock().ok()?.get(id).map(|job| job.status.clone())
+    }
+    fn current(&self, config: &Config, account: &Account, request: u64) -> bool {
+        let mut jobs = self.jobs.lock().unwrap();
+        // 关掉再打开不会改变凭据版本，旧请求不能写入或清除重新创建的任务。
+        if jobs
+            .get(&account.id)
+            .is_none_or(|job| job.request != request)
+        {
+            return false;
+        }
+        if !config.enabled_revision(&account.id, &account.revision) {
+            jobs.remove(&account.id);
+            return false;
+        }
+        true
     }
 }
 pub type SharedMonitor = Arc<Monitor>;
@@ -301,20 +317,29 @@ fn notify_account(app: &AppHandle, account: &Account, message: String, edit: boo
         .extra("edit", edit)
         .show();
 }
-fn collect(app: AppHandle, account: Account) {
+fn collect(app: AppHandle, account: Account, request: u64) {
     let store = app.state::<Shared>();
     let monitor = app.state::<SharedMonitor>();
+    let current = || monitor.current(&store.config.lock().unwrap(), &account, request);
     let mut status = Status {
         revision: account.revision.clone(),
         ..Default::default()
     };
     let mut db = cache(&store.dir).ok();
-    let source = Source::resolve(&account);
+    // 数据库可能等待写锁。执行本机命令前检查最新设置，避免隐藏后继续启动 agy。
+    if !current() {
+        return;
+    }
+    let source = Source::resolve(&account, &current);
     let scope = source
         .as_ref()
         .map(|s| s.scope.as_str())
         .unwrap_or_default();
-    if let Some(previous) = db.as_ref().and_then(|db| cached(db, scope)) {
+    let previous = db.as_ref().and_then(|db| cached(db, scope));
+    if !current() {
+        return;
+    }
+    if let Some(previous) = previous {
         status.data = Some(previous);
         status.loading = true;
         emit(&app, &account.id, &status);
@@ -322,25 +347,12 @@ fn collect(app: AppHandle, account: Account) {
     let result = if account.provider == "openai" && account.fields.contains_key("OPENAI_PROFILE") {
         crate::login::openai::refresh(&app, &account.fields["OPENAI_PROFILE"])
     } else if let Some(id) = account.fields.get("CC_SWITCH_ACCOUNT_ID") {
-        crate::cc_switch::quota(id, &store.dir)
+        crate::cc_switch::quota(id, &store.dir, current)
     } else {
         source.as_ref().map_err(|e| *e).and_then(Source::fetch)
     };
     let config = store.snapshot();
-    // 请求期间删除或编辑了连接时，晚到响应不能覆盖新配置和提醒状态。
-    if !config
-        .accounts
-        .iter()
-        .any(|a| a.id == account.id && a.revision == account.revision && config.enabled(a))
-    {
-        // 在两次调度之间快速关闭再开启多账户时，也不能遗留一直处于加载中的任务。
-        let mut jobs = monitor.jobs.lock().unwrap();
-        if jobs
-            .get(&account.id)
-            .is_some_and(|job| job.status.revision == account.revision)
-        {
-            jobs.remove(&account.id);
-        }
+    if !monitor.current(&config, &account, request) {
         return;
     }
     status.loading = false;
@@ -394,10 +406,7 @@ fn collect(app: AppHandle, account: Account) {
         Err(code) => status.error = code.into(),
     }
     let mut jobs = monitor.jobs.lock().unwrap();
-    let Some(job) = jobs
-        .get_mut(&account.id)
-        .filter(|j| j.status.revision == account.revision)
-    else {
+    let Some(job) = jobs.get_mut(&account.id).filter(|j| j.request == request) else {
         return;
     };
     job.failures = if status.error.is_empty() {
@@ -445,6 +454,10 @@ pub fn start(app: AppHandle) {
             return;
         };
         let extra = notification.extra();
+        if extra.get("task_monitor").and_then(|v| v.as_bool()) == Some(true) {
+            crate::show_panel(handle.clone(), Some("tasks".into()));
+            return;
+        }
         let Some(id) = extra.get("account").and_then(|v| v.as_str()) else {
             return;
         };
@@ -453,11 +466,7 @@ pub fn start(app: AppHandle) {
         };
         // 点击旧通知不能进入刚换过的账户，更不能把当前用户的表单填到另一个连接。
         let config = handle.state::<Shared>().snapshot();
-        if !config
-            .accounts
-            .iter()
-            .any(|a| a.id == id && a.revision == revision && config.enabled(a))
-        {
+        if !config.enabled_revision(id, revision) {
             return;
         }
         let edit = extra
@@ -471,6 +480,7 @@ pub fn start(app: AppHandle) {
         let store = app.state::<Shared>();
         let monitor = app.state::<SharedMonitor>();
         let mut active = String::new();
+        let mut sequence = 0u64;
         loop {
             let config = store.snapshot();
             {
@@ -480,24 +490,6 @@ pub fn start(app: AppHandle) {
                         .accounts
                         .iter()
                         .any(|a| a.id == *id && config.enabled(a))
-                });
-                // 只有需要显示组织余额的订阅才关联刷新，单独开启细环或后台采集仍按各自设置。
-                let pro = config.accounts.iter().any(|a| {
-                    a.id == config.prefs.active
-                        && a.provider == "codex"
-                        && jobs
-                            .get(&a.id)
-                            .filter(|j| j.status.revision == a.revision)
-                            .and_then(|j| j.status.data.as_ref())
-                            .is_some_and(|r| {
-                                matches!(
-                                    r.plan
-                                        .to_ascii_lowercase()
-                                        .replace([' ', '-', '_'], "")
-                                        .as_str(),
-                                    "pro" | "prolite"
-                                )
-                            })
                 });
                 let mut running = jobs.values().filter(|j| j.status.loading).count();
                 for a in config.accounts.iter().filter(|a| config.enabled(a)) {
@@ -515,26 +507,19 @@ pub fn start(app: AppHandle) {
                     if active != config.prefs.active && a.id == config.prefs.active {
                         job.next = None
                     }
-                    if running >= 4 || job.status.loading {
-                        continue;
-                    }
-                    // 原版轻底细环的可见平台也参与刷新，否则非当前平台会一直显示 --。
-                    let on_rail = config.prefs.floating == "light_ring" && a.pinned && !a.profile;
-                    let api_for_codex = pro && a.provider == "openai" && !a.profile;
-                    if !job.forced
-                        && ((a.id != config.prefs.active
-                            && !a.background
-                            && !on_rail
-                            && !api_for_codex)
-                            || job.next.is_some_and(|at| at > Instant::now()))
+                    if running >= 4
+                        || job.status.loading
+                        || (!job.forced && job.next.is_some_and(|at| at > Instant::now()))
                     {
                         continue;
                     }
                     job.forced = false;
                     job.status.loading = true;
+                    sequence += 1;
+                    job.request = sequence;
                     emit(&app, &a.id, &job.status);
                     let (app, account) = (app.clone(), a.clone());
-                    thread::spawn(move || collect(app, account));
+                    thread::spawn(move || collect(app, account, sequence));
                     running += 1;
                 }
             }
@@ -552,7 +537,7 @@ mod tests {
         for loading in [false, true] {
             let monitor = Monitor::default();
             let mut job = Job {
-                failures: 2,
+                request: 7,
                 ..Default::default()
             };
             job.status.loading = loading;
@@ -563,11 +548,44 @@ mod tests {
                 assert_eq!(jobs.len(), 1);
                 let job = &jobs["one"];
                 assert_eq!(
-                    (job.failures, job.status.loading, job.forced),
-                    (2, loading, true)
+                    (job.request, job.status.loading, job.forced),
+                    (7, loading, true)
                 );
             }
         }
+    }
+
+    #[test]
+    fn hiding_and_reopening_does_not_let_old_requests_replace_the_new_job() {
+        let monitor = Monitor::default();
+        let account = Account {
+            id: "demo".into(),
+            revision: "same-login".into(),
+            pinned: true,
+            ..Default::default()
+        };
+        let mut config = Config::default();
+        config.accounts.push(account.clone());
+        let start = |request| {
+            monitor.jobs.lock().unwrap().insert(
+                account.id.clone(),
+                Job {
+                    request,
+                    ..Default::default()
+                },
+            );
+        };
+        start(1);
+        assert!(monitor.current(&config, &account, 1));
+        config.accounts[0].pinned = false;
+        assert!(!monitor.current(&config, &account, 1));
+        assert!(monitor.status(&account.id).is_none());
+        config.accounts[0].pinned = true;
+        start(2);
+        assert!(!monitor.current(&config, &account, 1));
+        assert!(monitor.current(&config, &account, 2));
+        config.accounts[0].revision = "changed-login".into();
+        assert!(!monitor.current(&config, &account, 2));
     }
 
     #[test]

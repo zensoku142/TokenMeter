@@ -9,7 +9,7 @@ use tauri_plugin_dialog::DialogExt;
 
 pub type SharedScanner = Arc<Mutex<Scanner>>;
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Filter {
     provider: String,
@@ -23,7 +23,7 @@ pub struct Filter {
     group: String,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 struct Totals {
     calls: usize,
     input: u64,
@@ -91,6 +91,15 @@ fn estimated_usd(row: &Row, day: &str) -> Option<f64> {
 }
 
 impl Totals {
+    // 同一分组通常有很多请求，只在首次出现时复制模型名或项目名。
+    fn add_group(map: &mut BTreeMap<String, Self>, key: &str, row: &Row, cost: Option<f64>) {
+        if let Some(total) = map.get_mut(key) {
+            total.add(row, cost);
+        } else {
+            map.entry(key.to_owned()).or_default().add(row, cost);
+        }
+    }
+
     fn add(&mut self, r: &Row, cost: Option<f64>) {
         self.usd = if self.calls == 0 {
             cost
@@ -115,7 +124,7 @@ impl Totals {
 }
 
 // 分时和速度需要请求级的时间与模型。只传绘图所需的数字，不带项目路径、会话或正文。
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ActivityRow {
     pub at: i64,
     pub minute: u32,
@@ -127,7 +136,7 @@ pub(crate) struct ActivityRow {
     pub first: Option<i64>,
     pub cost: Option<f64>,
 }
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Report {
     last_scan: i64,
     files: usize,
@@ -153,10 +162,17 @@ pub(super) struct Choices {
     projects: BTreeSet<String>,
 }
 
+pub(super) struct RecordPages {
+    filter: Filter,
+    offset: chrono::FixedOffset,
+    summary: Report,
+    indices: Vec<usize>,
+}
+
 impl Filter {
     // 日志按 UTC 毫秒有序。任意本地偏移都小于一天，两侧各留一天再按本地日期精筛，
     // 避免夏令时的重复/缺失午夜。非标准日期沿用原有的字符串比较。
-    fn candidates<'a>(&self, rows: &'a [Arc<Row>]) -> &'a [Arc<Row>] {
+    fn candidates(&self, rows: &[Arc<Row>]) -> std::ops::Range<usize> {
         const DAY: i64 = 86_400_000;
         // 超出四位年份的日期带符号，字典序不再等于时间序，保留原有完整筛选。
         if rows
@@ -166,7 +182,7 @@ impl Filter {
                 .last()
                 .is_some_and(|r| r.at >= 253_402_300_800_000 - DAY)
         {
-            return rows;
+            return 0..rows.len();
         }
         let midnight = |s: &str| {
             let day = s.parse::<chrono::NaiveDate>().ok()?;
@@ -179,35 +195,72 @@ impl Filter {
         let start = midnight(&self.start).map_or(0, |t| rows.partition_point(|r| r.at < t - DAY));
         let end = midnight(&self.end)
             .map_or(rows.len(), |t| rows.partition_point(|r| r.at < t + 2 * DAY));
-        &rows[start.min(end)..end]
+        start.min(end)..end
     }
 
     fn matching<'a>(
         &'a self,
         scanner: &'a Scanner,
-    ) -> impl DoubleEndedIterator<Item = (&'a Row, DateTime<Local>, String)> + 'a {
+    ) -> impl Iterator<Item = (usize, &'a Row, DateTime<Local>, String)> + 'a {
         let project = self.project.trim().to_lowercase();
-        self.candidates(&scanner.rows)
-            .iter()
-            .filter_map(move |row| {
-                if (!self.provider.is_empty() && row.provider != self.provider)
-                    || (!self.model.is_empty() && row.model != self.model)
-                    || (!project.is_empty() && !row.project.to_lowercase().contains(&project))
-                {
-                    return None;
-                }
-                let stamp = DateTime::from_timestamp_millis(row.at)?.with_timezone(&Local);
-                let day = stamp.date_naive().to_string();
-                (day >= self.start && (self.end.is_empty() || day <= self.end)).then_some((
-                    row.as_ref(),
-                    stamp,
-                    day,
-                ))
-            })
+        self.candidates(&scanner.rows).filter_map(move |index| {
+            let row = &scanner.rows[index];
+            if (!self.provider.is_empty() && row.provider != self.provider)
+                || (!self.model.is_empty() && row.model != self.model)
+                || (!project.is_empty() && !row.project.to_lowercase().contains(&project))
+            {
+                return None;
+            }
+            let stamp = DateTime::from_timestamp_millis(row.at)?.with_timezone(&Local);
+            let day = stamp.date_naive().to_string();
+            (day >= self.start && (self.end.is_empty() || day <= self.end)).then_some((
+                index,
+                row.as_ref(),
+                stamp,
+                day,
+            ))
+        })
     }
 }
 
-fn summarize(scanner: &Scanner, filter: &Filter) -> Report {
+fn summarize(scanner: &mut Scanner, filter: &Filter) -> Report {
+    let Some(page) = filter.record_page else {
+        return aggregate(scanner, filter, None);
+    };
+    // 用量记录按时间倒序。只留最近一次筛选的正序下标，翻页不再重算全部历史。
+    let key = Filter {
+        record_page: None,
+        ..filter.clone()
+    };
+    let offset = *Local::now().offset();
+    if scanner
+        .pages
+        .as_ref()
+        .is_none_or(|pages| pages.filter != key || pages.offset != offset)
+    {
+        let mut indices = Vec::new();
+        let summary = aggregate(scanner, &key, Some(&mut indices));
+        scanner.pages = Some(RecordPages {
+            filter: key,
+            offset,
+            summary,
+            indices,
+        });
+    }
+    let pages = scanner.pages.as_ref().unwrap();
+    let mut report = pages.summary.clone();
+    report.records = pages
+        .indices
+        .iter()
+        .rev()
+        .skip(page.saturating_mul(50))
+        .take(50)
+        .map(|&i| scanner.rows[i].as_ref().clone())
+        .collect();
+    report
+}
+
+fn aggregate(scanner: &Scanner, filter: &Filter, mut indices: Option<&mut Vec<usize>>) -> Report {
     use chrono::Timelike;
     let mut report = Report {
         last_scan: scanner.last_scan,
@@ -238,7 +291,10 @@ fn summarize(scanner: &Scanner, filter: &Filter) -> Report {
             report.projects.extend(options.projects.iter().cloned());
         }
     }
-    for (row, stamp, day) in filter.matching(scanner) {
+    for (index, row, stamp, day) in filter.matching(scanner) {
+        if let Some(ref mut matches) = indices {
+            matches.push(index);
+        }
         let cost = estimated_usd(row, &day);
         report.totals.add(row, cost);
         // ZCode 的输入是否已含缓存没有统一口径，沿用旧统计页的命中率计算范围。
@@ -258,28 +314,18 @@ fn summarize(scanner: &Scanner, filter: &Filter) -> Report {
                 _ => &row.model,
             };
             // 按日模型图按日分桶，其他分组保留平台边界，避免同名模型串行。
-            report
+            let groups = report
                 .grouped
                 .entry(if filter.group == "daily_model" {
                     day.clone()
                 } else {
                     row.provider.clone()
                 })
-                .or_default()
-                .entry(key.clone())
-                .or_default()
-                .add(row, cost);
+                .or_default();
+            Totals::add_group(groups, key, row, cost);
         }
-        report
-            .by_model
-            .entry(row.model.clone())
-            .or_default()
-            .add(row, cost);
-        report
-            .by_project
-            .entry(row.project.clone())
-            .or_default()
-            .add(row, cost);
+        Totals::add_group(&mut report.by_model, &row.model, row, cost);
+        Totals::add_group(&mut report.by_project, &row.project, row, cost);
         report.daily.entry(day).or_default().add(row, cost);
         if !filter.start.is_empty() && filter.start == filter.end {
             let interval = filter.interval.clamp(1, 60);
@@ -303,16 +349,6 @@ fn summarize(scanner: &Scanner, filter: &Filter) -> Report {
             report.minutes.entry(minute).or_default().add(row, cost);
         }
     }
-    // 只有打开用量记录页才向界面发当前页，避免每次筛选都复制全部历史。
-    if let Some(page) = filter.record_page {
-        report.records = filter
-            .matching(scanner)
-            .rev()
-            .skip(page.saturating_mul(50))
-            .take(50)
-            .map(|(row, _, _)| row.clone())
-            .collect();
-    }
     report
 }
 
@@ -327,21 +363,23 @@ fn scan_roots(scanner: &mut Scanner, mut roots: BTreeMap<String, PathBuf>) {
 // 平台面板只持久化按日合计，本机统计和导出仍以原始日志为准。
 pub(crate) fn panel_usage(
     scanner: &mut Scanner,
-    roots: BTreeMap<String, PathBuf>,
+    mut roots: BTreeMap<String, PathBuf>,
     provider: &str,
     force: bool,
 ) -> BTreeMap<String, (u64, u64)> {
     // 切换日志目录后必须先重扫，不能将上一目录的内存快照写入新目录的历史。
     if force || scanner.last_scan == 0 || scanner.scanned_roots.get(provider) != roots.get(provider)
     {
-        scan_roots(scanner, roots);
+        // 平台面板自动刷新时只扫描当前来源，完整扫描由本机统计页触发。
+        roots.retain(|key, path| key == provider && path.is_absolute());
+        scanner.scan(&roots);
     }
     let filter = Filter {
         provider: provider.into(),
         ..Default::default()
     };
     let mut days = BTreeMap::new();
-    for (row, _, day) in filter.matching(scanner) {
+    for (_, row, _, day) in filter.matching(scanner) {
         let (tokens, calls) = days.entry(day).or_insert((0, 0));
         *tokens += row.total;
         *calls += 1;
@@ -371,54 +409,18 @@ pub async fn local_report(
 ) -> Result<Report, String> {
     let scanner = scanner.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let state = scanner.lock().map_err(|_| "扫描器不可用")?;
-        Ok(summarize(&state, &filter))
+        let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
+        Ok(summarize(&mut state, &filter))
     })
     .await
     .map_err(|_| "汇总失败")?
 }
 
 pub(super) fn workbook(scanner: &Scanner, filter: &Filter, path: &Path) -> Result<(), XlsxError> {
-    let report = summarize(scanner, filter);
     let mut book = Workbook::new();
-    let sheet = book.add_worksheet().set_name("Summary")?;
-    sheet.write_row(
-        0,
-        0,
-        [
-            "Model",
-            "Requests",
-            "Input",
-            "Output",
-            "Cache read",
-            "Cache write",
-            "Total",
-            "Estimated USD",
-        ],
-    )?;
-    for (i, (name, row)) in report.by_model.iter().enumerate() {
-        let index = i as u32 + 1;
-        sheet.write_string(index, 0, name)?;
-        sheet.write_row(
-            index,
-            1,
-            [
-                row.calls as f64,
-                row.input as f64,
-                row.output as f64,
-                row.read as f64,
-                row.write as f64,
-                row.total as f64,
-            ],
-        )?;
-        if let Some(usd) = row.usd {
-            sheet.write_number(index, 7, usd)?;
-        }
-    }
-    sheet
-        .write_string(report.by_model.len() as u32 + 2, 0, "Incomplete records")?
-        .write_number(report.by_model.len() as u32 + 2, 1, report.issues as f64)?;
-    sheet.set_freeze_panes(1, 0)?.autofit();
+    // 写明细时同时汇总模型，不为导出重复筛选或构造其他图表。
+    book.add_worksheet().set_name("Summary")?;
+    let mut by_model = BTreeMap::<&str, Totals>::new();
     let sheet = book.add_worksheet().set_name("Usage")?;
     sheet.write_row(
         0,
@@ -438,7 +440,11 @@ pub(super) fn workbook(scanner: &Scanner, filter: &Filter, path: &Path) -> Resul
         ],
     )?;
     let mut index = 0;
-    for (row, at, _) in filter.matching(scanner) {
+    for (_, row, at, day) in filter.matching(scanner) {
+        by_model
+            .entry(&row.model)
+            .or_default()
+            .add(row, estimated_usd(row, &day));
         index += 1;
         // 字符串按文本单元格写入，项目名不能变成 Excel 公式。
         sheet
@@ -464,6 +470,44 @@ pub(super) fn workbook(scanner: &Scanner, filter: &Filter, path: &Path) -> Resul
             sheet.write_number(index, 10, v as f64)?;
         }
     }
+    sheet.set_freeze_panes(1, 0)?.autofit();
+    let sheet = book.worksheet_from_index(0)?;
+    sheet.write_row(
+        0,
+        0,
+        [
+            "Model",
+            "Requests",
+            "Input",
+            "Output",
+            "Cache read",
+            "Cache write",
+            "Total",
+            "Estimated USD",
+        ],
+    )?;
+    for (i, (&name, row)) in by_model.iter().enumerate() {
+        let index = i as u32 + 1;
+        sheet.write_string(index, 0, name)?;
+        sheet.write_row(
+            index,
+            1,
+            [
+                row.calls as f64,
+                row.input as f64,
+                row.output as f64,
+                row.read as f64,
+                row.write as f64,
+                row.total as f64,
+            ],
+        )?;
+        if let Some(usd) = row.usd {
+            sheet.write_number(index, 7, usd)?;
+        }
+    }
+    sheet
+        .write_string(by_model.len() as u32 + 2, 0, "Incomplete records")?
+        .write_number(by_model.len() as u32 + 2, 1, scanner.errors as f64)?;
     sheet.set_freeze_panes(1, 0)?.autofit();
     book.save(path)
 }
@@ -528,8 +572,9 @@ mod tests {
             ("day", "2025-07-15", "2025-07-15"),
             ("week", "2025-07-09", "2025-07-15"),
             ("all", "", ""),
+            ("pages", "", ""),
         ] {
-            let f = Filter {
+            let mut f = Filter {
                 provider: "codex".into(),
                 start: start.into(),
                 end: end.into(),
@@ -538,15 +583,25 @@ mod tests {
                 ..Default::default()
             };
             let mut times = Vec::new();
-            for _ in 0..10 {
+            for i in 0..10 {
+                if name == "pages" {
+                    f.record_page = Some(i * 300);
+                }
                 let begin = Instant::now();
-                let r = black_box(summarize(&scan, black_box(&f)));
+                let r = black_box(summarize(&mut scan, black_box(&f)));
                 times.push(begin.elapsed().as_micros());
                 assert_eq!(r.totals.total, r.totals.calls as u64 * 100);
                 assert_eq!((r.models.len(), r.projects.len()), (4, 17));
                 assert!(r.totals.calls > 0);
                 if name == "day" {
                     assert_eq!(r.activity.len(), r.totals.calls);
+                }
+                if let Some(page) = f.record_page {
+                    assert_eq!(r.records.len(), 50);
+                    assert_eq!(
+                        r.records[0].at,
+                        scan.rows[scan.rows.len() - 1 - page * 50].at
+                    );
                 }
             }
             let first = times.remove(0);
@@ -616,10 +671,11 @@ mod tests {
                             && local.as_str() >= lo
                             && (hi.is_empty() || local.as_str() <= hi)
                     })
+                    .cloned()
                     .collect();
-                for page in [0, 1, usize::MAX] {
+                for page in [0, 1, 2, 14, usize::MAX, 0] {
                     f.record_page = Some(page);
-                    let r = summarize(&scan, &f);
+                    let r = summarize(&mut scan, &f);
                     assert_eq!(
                         r.models.contains("early"),
                         provider.is_empty() || provider == "codex"
@@ -642,7 +698,10 @@ mod tests {
     #[test]
     fn panel_totals_follow_the_selected_log_root() {
         let dir = tempfile::tempdir().unwrap();
-        let roots = BTreeMap::from([("codex".into(), dir.path().into())]);
+        let roots = BTreeMap::from([
+            ("codex".into(), dir.path().into()),
+            ("antigravity".into(), dir.path().join("hidden")),
+        ]);
         let folder = dir.path().join("sessions");
         fs::create_dir(&folder).unwrap();
         fs::write(
@@ -653,18 +712,24 @@ mod tests {
         let mut scanner = Scanner::default();
         let days = panel_usage(&mut scanner, roots, "codex", false);
         assert_eq!(days.values().next().unwrap().1, 1);
+        assert_eq!(scanner.scanned_roots.len(), 1);
+        assert!(scanner.scanned_roots.contains_key("codex"));
         let other = tempfile::tempdir().unwrap();
         let roots = BTreeMap::from([("codex".into(), other.path().into())]);
         assert!(panel_usage(&mut scanner, roots, "codex", false).is_empty());
     }
 
     #[test]
-    fn scan_changes_invalidate_options() {
+    fn scan_changes_invalidate_options_and_pages() {
         let dir = tempfile::tempdir().unwrap();
         let roots = BTreeMap::from([("codex".into(), dir.path().into())]);
         let folder = dir.path().join("sessions");
         fs::create_dir(&folder).unwrap();
         let mut scan = Scanner::default();
+        let filter = Filter {
+            record_page: Some(0),
+            ..Default::default()
+        };
         for i in 0..4 {
             let path = folder.join(format!("{i}.jsonl"));
             let model =
@@ -672,11 +737,68 @@ mod tests {
             let usage = super::super::tests::codex(i, 100);
             fs::write(&path, format!("{model}\n{usage}\n")).unwrap();
             scan.scan(&roots);
-            assert_eq!(summarize(&scan, &Filter::default()).models.len(), 1);
+            let report = summarize(&mut scan, &filter);
+            assert_eq!(report.models.len(), 1);
+            assert_eq!(report.records[0].model, i.to_string());
+            // 模拟翻页间本机偏移变化，避免修改系统时区或依赖特定时区。
+            let cached = scan.pages.as_mut().unwrap();
+            cached.offset = chrono::FixedOffset::east_opt(1).unwrap();
+            cached.indices.clear();
+            assert_eq!(summarize(&mut scan, &filter).records.len(), 1);
             fs::remove_file(path).unwrap();
             scan.scan(&roots);
-            assert!(summarize(&scan, &Filter::default()).models.is_empty());
+            let empty = summarize(&mut scan, &filter);
+            assert!(empty.models.is_empty() && empty.records.is_empty());
         }
+    }
+    #[test]
+    fn export_includes_all_matching_pages_and_only_known_costs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut scan = Scanner::default();
+        for i in 0..53 {
+            scan.rows.push(Arc::new(Row {
+                at: 1700000000000 + i,
+                provider: "gemini".into(),
+                project: if i == 0 { "skip" } else { "=project" }.into(),
+                model: if i == 1 {
+                    "gemini-2.5-flash"
+                } else {
+                    "unknown"
+                }
+                .into(),
+                input: 1_000_000,
+                total: 1_000_000,
+                ..Default::default()
+            }));
+        }
+        let filter = Filter {
+            project: "PROJECT".into(),
+            record_page: Some(1),
+            ..Default::default()
+        };
+        let report = summarize(&mut scan, &filter);
+        assert_eq!(report.records.len(), 2);
+        assert_eq!(report.totals.calls, 52);
+        assert!(report.totals.usd.is_none());
+        let target = dir.path().join("report.xlsx");
+        workbook(&scan, &filter, &target).unwrap();
+        let mut book = zip::ZipArchive::new(File::open(target).unwrap()).unwrap();
+        let mut sheet = |name| {
+            let mut xml = String::new();
+            book.by_name(name)
+                .unwrap()
+                .read_to_string(&mut xml)
+                .unwrap();
+            xml
+        };
+        let summary = sheet("xl/worksheets/sheet1.xml");
+        let usage = sheet("xl/worksheets/sheet2.xml");
+        assert!(summary.contains(r#"r="H2"><v>0.3</v>"#));
+        assert!(summary.contains(r#"r="B3"><v>51</v>"#));
+        assert!(!summary.contains(r#"r="H3""#));
+        assert_eq!(usage.matches("<row ").count(), report.totals.calls + 1);
+        assert!(!usage.contains("<f>"));
+        assert!(!sheet("xl/sharedStrings.xml").contains("skip"));
     }
     #[test]
     fn grouping_by_session_or_calendar_day_keeps_totals() {
@@ -695,12 +817,12 @@ mod tests {
             group: "session".into(),
             ..Default::default()
         };
-        let s = summarize(&scan, &f);
+        let s = summarize(&mut scan, &f);
         assert_eq!(s.grouped["codex"].len(), 2);
         assert!(s.grouped["codex"].values().any(|v| v.total == 40));
         f.group = "day".into();
         assert_eq!(
-            summarize(&scan, &f).grouped["codex"]
+            summarize(&mut scan, &f).grouped["codex"]
                 .values()
                 .next()
                 .unwrap()
@@ -709,7 +831,7 @@ mod tests {
         );
         f.group = "daily_model".into();
         assert_eq!(
-            summarize(&scan, &f).grouped.values().next().unwrap()["a"].total,
+            summarize(&mut scan, &f).grouped.values().next().unwrap()["a"].total,
             60
         );
     }
@@ -738,9 +860,9 @@ mod tests {
             end: day,
             ..Default::default()
         };
-        assert!(summarize(&scan, &filter).activity.is_empty());
+        assert!(summarize(&mut scan, &filter).activity.is_empty());
         filter.activity = true;
-        let rows = summarize(&scan, &filter).activity;
+        let rows = summarize(&mut scan, &filter).activity;
         assert_eq!((rows[0].read, rows[0].miss, rows[1].miss), (80, 0, 60));
         assert_eq!(
             (rows[1].model.as_str(), rows[1].duration, rows[1].first),
@@ -768,7 +890,7 @@ mod tests {
             group: "model".into(),
             ..Default::default()
         };
-        let report = summarize(&scanner, &filter);
+        let report = summarize(&mut scanner, &filter);
         assert!(report.records.is_empty());
         assert_eq!(report.totals.calls, 54);
         assert_eq!(report.grouped["codex"]["sample"].calls, 53);
@@ -777,10 +899,10 @@ mod tests {
             (53 * 80, 53 * 20)
         );
         filter.record_page = Some(0);
-        let first = summarize(&scanner, &filter);
+        let first = summarize(&mut scanner, &filter);
         assert_eq!(first.records.len(), 50);
         assert_eq!(first.records[0].at, 1700000054000);
         filter.record_page = Some(1);
-        assert_eq!(summarize(&scanner, &filter).records.len(), 4);
+        assert_eq!(summarize(&mut scanner, &filter).records.len(), 4);
     }
 }

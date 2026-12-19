@@ -87,8 +87,8 @@ fn latest(client: &Client, pet: bool, preview: bool) -> Result<Release> {
         .send()
         .and_then(|r| r.error_for_status())
         .map_err(|_| "无法获取 GitHub 版本信息")?;
-    let releases: Vec<Release> =
-        serde_json::from_reader(response.take(8 * 1024 * 1024)).map_err(|_| "版本信息格式错误")?;
+    let releases: Vec<Release> = crate::providers::limited_json(response, 8 * 1024 * 1024)
+        .map_err(|_| "版本信息格式错误")?;
     select(releases, pet, preview).ok_or("没有可用版本".into())
 }
 fn select(releases: Vec<Release>, pet: bool, preview: bool) -> Option<Release> {

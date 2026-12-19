@@ -33,7 +33,7 @@ import {
 } from '../state'
 import type { Account } from '../types'
 import Rings from './Rings.vue'
-import { railOutline, railPlacement } from '../railGeometry'
+import { type Edge, type RingTarget, railOutline, railPlacement, railSize } from '../railGeometry'
 import { clock, money, quotaPercent, compactQuotas, tone } from '../metrics'
 
 const expanded = ref(false)
@@ -62,11 +62,9 @@ const resetClock = computed(() =>
     : '',
 )
 const peak = computed(() => active.value?.provider === 'deepseek' && notices.value.peak)
-const edge = ref<'left' | 'right' | ''>('right')
-const rows = ref<HTMLElement>()
-const contentHeight = ref(0)
-const shapeHeight = ref(88)
-const shape = computed(() => (rail.value ? railOutline(width.value, shapeHeight.value, edge.value) : []))
+const edge = ref<Edge>('right')
+const scroll = ref<HTMLElement>()
+const shape = ref<number[][]>([])
 const outline = computed(() => shape.value.map(([x, y]) => x * 100 + '% ' + y * 100 + '%').join(','))
 // 细环和悬浮球的宽高差异很大，不能让切换样式覆盖另一种样式的停靠坐标。
 const positionKey = computed(() =>
@@ -77,6 +75,7 @@ let hideTimer: number
 let settleTimer: number
 let dock: PhysicalPosition | undefined
 let origin: number[] | undefined
+let drag: { x: number; fromTop: boolean } | undefined
 let held: number
 let moving = false
 let restorePending = false
@@ -119,8 +118,7 @@ async function resize() {
         continue
       }
       const screen = await currentMonitor()
-      const measured = rows.value?.getBoundingClientRect().height || contentHeight.value
-      if (rail.value && screen && measured) {
+      if (rail.value && screen) {
         const [pos, box] = await Promise.all([win.outerPosition(), win.outerSize()])
         const target = railPlacement(
           screen.workArea,
@@ -128,10 +126,16 @@ async function resize() {
           pos,
           box.width,
           width.value,
-          measured,
+          items.value.length,
+          drag,
         )
+        drag = undefined
         edge.value = target.edge
-        shapeHeight.value = target.height / screen.scaleFactor
+        shape.value = railOutline(
+          target.width / screen.scaleFactor,
+          target.height / screen.scaleFactor,
+          target.edge,
+        )
         if (box.width !== target.width || box.height !== target.height)
           await win.setSize(new PhysicalSize(target.width, target.height))
         lastPosition = target
@@ -139,8 +143,11 @@ async function resize() {
           await win.setPosition(new PhysicalPosition(target.x, target.y))
         localStorage.setItem(positionKey.value, JSON.stringify([target.x, target.y]))
       } else {
-        shapeHeight.value = rail.value ? Math.max(1, measured) + (edge.value ? 44 : 16) : width.value
-        await win.setSize(new LogicalSize(width.value, shapeHeight.value))
+        const size = rail.value
+          ? railSize(width.value, items.value.length, edge.value)
+          : { width: width.value, height: width.value }
+        shape.value = rail.value ? railOutline(size.width, size.height, edge.value) : []
+        await win.setSize(new LogicalSize(size.width, size.height))
       }
       if (hidden.value || pending) continue
       await applySurface(shape.value)
@@ -151,6 +158,7 @@ async function resize() {
   }
 }
 async function restore() {
+  drag = undefined
   let saved: number[] = []
   try {
     const raw = JSON.parse(
@@ -171,17 +179,18 @@ async function restore() {
   if (!monitor) return
   const { position, size: area } = monitor.workArea
   const w = width.value * monitor.scaleFactor
-  const h =
-    (rail.value ? (rows.value?.getBoundingClientRect().height || 0) + 44 : width.value) *
-    monitor.scaleFactor
+  const h = rail.value
+    ? railSize(width.value, items.value.length, 'right').height * monitor.scaleFactor
+    : w
+  const defaultY = rail.value
+    ? Math.max(32 * monitor.scaleFactor, (area.height - h) / 2)
+    : (area.height - h) * 0.35
   const [x, y] = target
     ? saved
-    : [
-        position.x + area.width - w - (rail.value ? 0 : 36),
-        position.y + (area.height - h) * (rail.value ? 0.5 : 0.35),
-      ]
+    : [position.x + area.width - w - (rail.value ? 0 : 36), position.y + defaultY]
   const left = Math.max(position.x, Math.min(x, position.x + area.width - w))
-  const top = Math.max(position.y, Math.min(y, position.y + area.height - h))
+  // 细环在 resize 中按最终方向限位，长列表不能先按竖排高度挤到顶边。
+  const top = rail.value ? y : Math.max(position.y, Math.min(y, position.y + area.height - h))
   await win.setPosition(new PhysicalPosition(Math.round(left), Math.round(top)))
 }
 function ringState(a: Account) {
@@ -250,7 +259,7 @@ function hint(a?: Account) {
 let previewTimer = 0
 let preparing = false
 let ready = false
-let target: { id: string; top: number } | undefined
+let target: RingTarget | undefined
 function dismiss(immediate = true) {
   clearTimeout(previewTimer)
   target = undefined
@@ -259,8 +268,12 @@ function dismiss(immediate = true) {
 function hover(event: PointerEvent, a?: Account) {
   if (!a || !rail.value || origin || order.value || event.buttons || hidden.value) return
   clearTimeout(previewTimer)
-  const row = event.currentTarget as HTMLElement
-  target = { id: a.id, top: row.getBoundingClientRect().top }
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  target = {
+    id: a.id,
+    top: rect.top,
+    centerX: edge.value === 'top' ? rect.left + rect.width / 2 : undefined,
+  }
   previewTimer = window.setTimeout(async () => {
     if (!target || hidden.value) return
     if (ready) await emitTo('ring-details', 'ring-target', target)
@@ -332,6 +345,7 @@ async function move(e: PointerEvent) {
     return
   clearTimeout(held)
   origin = undefined
+  if (rail.value) drag = { x: e.clientX, fromTop: edge.value === 'top' }
   moving = true
   try {
     await win.startDragging()
@@ -365,6 +379,10 @@ let wheelDelta = 0
 function wheel(e: WheelEvent) {
   const sign = e.deltaY < 0 ? 1 : -1
   if (ball.value) save({ size: Math.min(124, Math.max(72, width.value + sign * 4)) })
+  if (rail.value && edge.value === 'top' && !e.ctrlKey && e.deltaY && scroll.value) {
+    e.preventDefault()
+    scroll.value.scrollLeft += e.deltaMode === 0 ? e.deltaY : e.deltaY * 16
+  }
   if (rail.value && e.ctrlKey) {
     e.preventDefault()
     // WebView 的高精度滚轮一次刻度会分为多个事件，累计到完整刻度才改变宽度。
@@ -423,10 +441,6 @@ onMounted(async () => {
   })
   pet.value = (await invoke<{ active: boolean }>('pet_state')).active
   await restore()
-  const observer = new ResizeObserver(([entry]) => {
-    if (rail.value) contentHeight.value = entry.contentRect.height
-  })
-  if (rows.value) observer.observe(rows.value)
   await win.onMoved(({ payload: p }) => {
     if (dock || expanded.value) return
     if (ball.value) {
@@ -447,7 +461,7 @@ onMounted(async () => {
   watch(
     [
       width,
-      contentHeight,
+      () => items.value.length,
       hidden,
       () => prefs.value.floating,
       () => prefs.value.glass,
@@ -466,7 +480,7 @@ onMounted(async () => {
   <div
     class="float"
     :class="{ ball, rail, peak, [edge]: rail }"
-    :style="rail ? { clipPath: 'polygon(' + outline + ')' } : undefined"
+    :style="rail ? { clipPath: 'polygon(' + outline + ')', '--ring-width': width + 'px' } : undefined"
     @pointerdown.left.self="down($event)"
     @pointerup.left.self="cancel"
     @wheel="wheel"
@@ -484,13 +498,13 @@ onMounted(async () => {
         vector-effect="non-scaling-stroke"
       />
     </svg>
-    <div class="float-scroll" @pointerdown.left.self="down($event)" @pointerup.left.self="cancel">
-      <div
-        class="float-items"
-        ref="rows"
-        @pointerdown.left.self="down($event)"
-        @pointerup.left.self="cancel"
-      >
+    <div
+      class="float-scroll"
+      ref="scroll"
+      @pointerdown.left.self="down($event)"
+      @pointerup.left.self="cancel"
+    >
+      <div class="float-items" @pointerdown.left.self="down($event)" @pointerup.left.self="cancel">
         <button
           v-for="a in items"
           :key="a?.id || 'empty'"
@@ -656,6 +670,9 @@ onMounted(async () => {
 .rail.right {
   padding-inline: 3px 1px;
 }
+.rail.top {
+  padding: 6px 22px 10px;
+}
 .rail .float-scroll {
   overflow: auto;
   scrollbar-width: none;
@@ -666,6 +683,13 @@ onMounted(async () => {
   gap: 8px;
   height: max-content;
   align-items: center;
+}
+.rail.top .float-items {
+  flex-direction: row;
+  width: max-content;
+}
+.rail.top button {
+  width: calc(var(--ring-width) - 4px);
 }
 .rail button {
   /* 与原版单行高度一致，避免 SVG 的行内基线给每个平台额外撑出空隙。 */

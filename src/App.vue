@@ -41,12 +41,14 @@ import type { Account } from './types'
 import { checkUpdates, update as release } from './updates'
 import Connections from './components/Connections.vue'
 import Settings from './components/Settings.vue'
+import TaskMonitor from './components/TaskMonitor.vue'
 import Analytics from './components/Analytics.vue'
 import Billing from './components/Billing.vue'
 
 const win = getCurrentWindow()
 const picker = ref<InstanceType<typeof Connections>>()
 const billing = ref<InstanceType<typeof Billing>>()
+const taskMonitor = ref<InstanceType<typeof TaskMonitor>>()
 const pages: Record<string, string> = {
   settings: '设置',
   appearance: '外观',
@@ -55,6 +57,7 @@ const pages: Record<string, string> = {
   desktop: '悬浮与桌宠',
   system: '系统与数据',
   collection: '采集与提醒',
+  tasks: '任务监控',
 }
 const inSettings = computed(() => !!pages[page.value])
 const analytics = computed(() => page.value === 'analytics')
@@ -86,6 +89,7 @@ async function fitPanel() {
 }
 const data = computed(() => current.value?.data)
 const selected = computed(() => active.value?.provider || 'deepseek')
+const allHidden = computed(() => !active.value && accounts.value.length > 0)
 const disconnected = computed(
   () =>
     !active.value ||
@@ -99,6 +103,7 @@ const left = ref(false),
 const overflow = ref(false)
 const origin = ref('overview')
 const settingsReturn = ref('settings')
+const tasksReturn = ref('settings')
 const saved = ref(false)
 let saveTimer: number
 
@@ -191,7 +196,8 @@ function back() {
     settingsReturn.value = 'settings'
     return
   }
-  if (page.value === 'settings') page.value = origin.value
+  if (page.value === 'tasks') page.value = tasksReturn.value
+  else if (page.value === 'settings') page.value = origin.value
   else if (inSettings.value) page.value = 'settings'
   else if (analytics.value) page.value = 'overview'
   else collapse()
@@ -202,7 +208,8 @@ function collapse() {
   void invoke('collapse_panel')
 }
 function update() {
-  if (analytics.value) window.dispatchEvent(new Event('scan'))
+  if (page.value === 'tasks') void taskMonitor.value?.reload()
+  else if (analytics.value) window.dispatchEvent(new Event('scan'))
   else if (active.value) {
     void refresh()
     billing.value?.reload(true)
@@ -225,6 +232,7 @@ function handleKey(e: KeyboardEvent) {
   }
 }
 const statusLine = computed(() => {
+  if (allHidden.value) return t('已停止采集')
   if (!active.value || disconnected.value) return t('尚未配置凭据，请前往设置')
   if (current.value?.error) return (data.value ? t('离线缓存') + ' · ' : '') + error(current.value.error)
   if (data.value?.warning) return error(data.value.warning)
@@ -243,6 +251,16 @@ const stamp = computed(() => {
     ' ' +
     time.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
   )
+})
+watch(page, (target, from) => {
+  // 任务监控既可以从设置进入，也可以从视图菜单直接打开。
+  if (target === 'tasks') {
+    // 系统通知也能直达此页，关闭可能仍在前台的选择弹窗。
+    picker.value?.close()
+    menu.value = false
+    tasksReturn.value = from
+    if (!pages[from]) origin.value = from
+  }
 })
 watch([page, () => active.value?.id], () => {
   const old = strip.value?.querySelector<HTMLElement>('.selected')
@@ -276,7 +294,7 @@ onMounted(async () => {
     } else page.value = e.payload
   })
   await listen<[string, string, boolean]>('notice-account', ({ payload: [id, revision, editing] }) => {
-    const target = accounts.value.find((a) => a.id === id && a.revision === revision)
+    const target = accounts.value.find((a) => a.pinned && a.id === id && a.revision === revision)
     if (!target) return
     picker.value?.close()
     if (editing) edit(target)
@@ -403,7 +421,12 @@ onMounted(async () => {
     </header>
     <main>
       <template v-if="page === 'overview'">
-        <section v-if="disconnected" class="card empty">
+        <section v-if="allHidden" class="card empty">
+          <h1>{{ t('所有账户均已隐藏') }}</h1>
+          <p>{{ t('仅自动采集已连接且开启“显示”的账户。') }}</p>
+          <button class="primary" @click="picker?.open()">{{ t('管理平台') }}</button>
+        </section>
+        <section v-else-if="disconnected" class="card empty">
           <img :src="icon(selected)" :class="selected" alt="" class="logo" />
           <h1>{{ t('连接') }} {{ providers[selected] }}</h1>
           <p>{{ t('在账户连接中完成配置并测试连接，即可查看用量。') }}</p>
@@ -425,6 +448,7 @@ onMounted(async () => {
         />
       </template>
       <Analytics v-else-if="analytics" @busy="collectionBusy = $event" />
+      <TaskMonitor v-else-if="page === 'tasks'" ref="taskMonitor" />
       <Settings v-else-if="page !== 'connections'" :key="page" @edit="edit" />
       <Connections ref="picker" @edit="edit" />
     </main>
@@ -453,7 +477,7 @@ onMounted(async () => {
       <button
         class="round"
         :title="t('刷新')"
-        :disabled="analytics ? collectionBusy : current?.loading"
+        :disabled="analytics ? collectionBusy : !active || current?.loading"
         @click="update"
       >
         <RotateCw :class="{ spin: analytics ? collectionBusy : current?.loading }" />
@@ -464,7 +488,7 @@ onMounted(async () => {
     </footer>
     <div class="menu" role="menu" v-if="menu" @pointerdown.stop>
       <button
-        v-for="(label, k) in { overview: '平台详情', analytics: '本机统计' }"
+        v-for="(label, k) in { overview: '平台详情', analytics: '本机统计', tasks: '任务监控' }"
         :key="k"
         role="menuitem"
         :class="{ active: page === k }"

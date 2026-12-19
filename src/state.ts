@@ -54,7 +54,7 @@ export const accounts = computed(() =>
       (!a.profile || prefs.value.multi) && (!a.fields.CC_SWITCH_ACCOUNT_ID || prefs.value.cc_switch),
   ),
 )
-export const active = computed(() => accounts.value.find((a) => a.id === prefs.value.active))
+export const active = computed(() => accounts.value.find((a) => a.pinned && a.id === prefs.value.active))
 export const readings = ref<Record<string, Status>>({})
 export function status(a?: Account) {
   const item = a && readings.value[a.id]
@@ -184,10 +184,7 @@ export function choose(a: Account) {
 export function refresh(id?: string) {
   return invoke('refresh', { id }).catch(notify)
 }
-export function option(
-  a: Account,
-  options: { pinned?: boolean; background?: boolean; position?: number },
-) {
+export function option(a: Account, options: { pinned?: boolean; position?: number }) {
   return invoke('account_options', { id: a.id, ...options }).then(
     () => true,
     (e) => {
@@ -306,7 +303,6 @@ export const platformEntries = computed(() => {
       pinned: extraPins.value.includes(provider),
       name: '',
       fields: {},
-      background: false,
       profile: false,
       legacy: false,
     }))
@@ -315,14 +311,8 @@ export const platformEntries = computed(() => {
 export const shortcuts = computed(() =>
   platformEntries.value.filter((a) => a.pinned && (!a.revision || accounts.value.includes(a))),
 )
-export const railItems = computed(() => {
-  const visible = shortcuts.value.filter((a) => !a.profile)
-  // 额外账户随所属平台开关显示，长按排序只修改细环，不重排顶部。
-  const profiles = accounts.value.filter(
-    (a) => a.profile && a.background && visible.some((p) => p.provider === a.provider),
-  )
-  return sorted([...visible, ...profiles], prefs.value.ring_order)
-})
+// 顶部和细环共用每个账户的显示开关，细环排序仍独立保存。
+export const railItems = computed(() => sorted([...shortcuts.value], prefs.value.ring_order))
 export function reorderEntries(items: Account[], from: Account, to: Account, ring = false) {
   const key = ring ? 'ring_order' : 'provider_order'
   const ids = items.map(entryKey)

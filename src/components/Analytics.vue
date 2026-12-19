@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { t } from '../i18n'
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { languageTag, t } from '../i18n'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { tokens } from '../metrics'
 import { timeLabel } from '../activity'
@@ -30,7 +30,7 @@ const recordPage = ref(0)
 const view = ref('trend')
 const mode = ref('trend')
 const showExport = ref(false)
-const report = ref<Report>()
+const report = shallowRef<Report>()
 const busy = ref(false)
 const exporting = ref(false)
 const by = ref<'by_project' | 'by_model' | 'day' | 'session'>('by_model')
@@ -77,19 +77,20 @@ function choosePeriod(days: number) {
 function parameters() {
   return detail.value ? { ...filter, start: detail.value, end: detail.value } : { ...filter }
 }
-async function load() {
+async function load(page = 0) {
+  recordPage.value = page
   const revision = ++sequence
   try {
     const result = await invoke<Report>('local_report', {
       filter: {
         ...parameters(),
-        record_page: view.value === 'records' ? recordPage.value : undefined,
+        record_page: view.value === 'records' ? page : undefined,
         group: dimension.value,
       },
     })
     if (revision === sequence) report.value = result
   } catch (e) {
-    notify(e)
+    if (revision === sequence) notify(e)
   }
 }
 async function scan() {
@@ -97,7 +98,7 @@ async function scan() {
   busy.value = true
   try {
     await invoke('scan_usage', { roots: prefs.value.roots })
-    await load()
+    await load(recordPage.value)
   } catch (e) {
     notify(e)
   } finally {
@@ -114,11 +115,8 @@ async function download() {
     exporting.value = false
   }
 }
-watch([filter, detail, dimension, view], () => {
-  recordPage.value = 0
-  void load()
-})
-watch(recordPage, load)
+// 筛选变化和页码归零只请求一次，翻页和重新扫描才显式传入页码。
+watch([filter, detail, dimension, view], () => load())
 watch(busy, (value) => emit('busy', value))
 onMounted(async () => {
   window.addEventListener('scan', scan)
@@ -201,15 +199,16 @@ const modelNames = computed(() =>
     : [],
 )
 const palette = ['var(--accent)', '#28b080', '#ec8441', '#9156cc', '#d96482', '#4097b4']
-function recordTime(stamp: number) {
-  return new Date(stamp).toLocaleString(document.documentElement.lang, {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
-}
+const recordTime = computed(
+  () =>
+    new Intl.DateTimeFormat(languageTag.value, {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format,
+)
 async function selectRoot(key: string) {
   const dir = await open({ directory: true, multiple: false })
   if (dir) await save({ roots: { ...prefs.value.roots, [key]: dir } })
@@ -449,9 +448,9 @@ function restore() {
         </table>
       </div>
       <div class="row end">
-        <button class="outline" :disabled="!recordPage" @click="recordPage--"><ChevronLeft /></button
+        <button class="outline" :disabled="!recordPage" @click="load(recordPage - 1)"><ChevronLeft /></button
         >{{ recordPage + 1 }} / {{ pages
-        }}<button class="outline" :disabled="recordPage >= pages - 1" @click="recordPage++">
+        }}<button class="outline" :disabled="recordPage >= pages - 1" @click="load(recordPage + 1)">
           <ChevronRight />
         </button>
       </div>

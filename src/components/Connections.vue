@@ -297,9 +297,8 @@ function edit(account?: Account, id = '', add = false) {
   page.value = 'connections'
 }
 function setSource(event: Event) {
-  const source = (event.target as HTMLSelectElement).value
-  if (source) fields.value.ANTIGRAVITY_SOURCE = source
-  else delete fields.value.ANTIGRAVITY_SOURCE
+  // 测试连接会合并旧配置。切回自动时用空值显式覆盖已保存的来源。
+  fields.value.ANTIGRAVITY_SOURCE = (event.target as HTMLSelectElement).value
   verified.value = false
 }
 function selectSource(id: string) {
@@ -309,6 +308,10 @@ function selectSource(id: string) {
   edit(existing, id, adding.value)
 }
 function selectAccount(a: Account) {
+  if (page.value !== 'connections' && !a.pinned) {
+    notify('请先打开该账户的“显示”开关')
+    return
+  }
   close()
   if (page.value === 'connections') edit(a)
   else void choose(a)
@@ -502,7 +505,7 @@ defineExpose({ open, edit, visible, cancel, close })
         {{ t(verifyOnSave ? '验证并保存' : '保存并连接') }}
       </button>
       <label class="push"
-        >{{ t('在顶部和细环显示')
+        >{{ t('显示并自动采集')
         }}<input
           type="checkbox"
           class="switch"
@@ -541,7 +544,7 @@ defineExpose({ open, edit, visible, cancel, close })
         <template v-for="(group, i) in [existing, available]" :key="i">
           <div v-if="group.length" class="group heading">
             <b>{{ t(i ? '可添加' : '已配置') }} · {{ group.length }}</b>
-            <b :title="t('在顶部和细环显示')">{{ t('显示') }}</b>
+            <b :title="t('显示并自动采集')">{{ t('显示') }}</b>
           </div>
           <div
             v-for="a in group"

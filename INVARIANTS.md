@@ -2,7 +2,9 @@
 
 ## 适用范围
 
-本文给出局部推导、反例和可重复运行的检查。推导以已排序的日志、合法窗口尺寸、整数运算未溢出为前提。界面、操作系统及外部服务的行为仍需分别验证。历史提交按已迁移的行为归类，未对每条旧版修复建立一一对应的性质测试。
+本文给出局部推导、反例和可重复运行的检查。推导以已排序的日志、固定的时区规则、合法窗口尺寸、整数运算未溢出为前提。界面、操作系统及外部服务的行为仍需分别验证。
+
+在 `7d4136b` 执行 `git log --no-merges --regexp-ignore-case --grep='^fix' --format='%h %s'` 得到 80 条提交。其中 73 条早于 Rust/Tauri 迁移起点 `41fe834`。旧 Qt 对话框和 PyInstaller 等路径已移除，部分提交只更改版本或测试等待条件。以下按仍存在的行为归类，未对全部提交逐一建立性质测试。
 
 ## 主面板与悬浮位置
 
@@ -27,6 +29,16 @@
 
 令 S 为精筛后的有序序列。统计、导出使用 S，第 p 页记录使用 reverse(S) 从 50p 开始的至多 50 条。同一快照内各页在反序序列中的区间不相交，并集为全部记录。模型和项目候选项按平台从完整快照生成，行索引变化时清空缓存。检查覆盖闰日、边界前后 1 毫秒、反向区间、空条件、项目子串、无结果和极大页号。
 
+令 R 为排序后的行数组，I 为筛选命中的下标序列。遍历前两者的已处理前缀均为空。每扫描一行，只有匹配时才把下标追加到 I，并用同一行更新汇总。由归纳法，遍历结束时 `R[I[j]] = S[j]`，同时汇总恰好处理了 S 中的每一行一次。翻页只改变 j 的范围。页码乘 50 饱和时已超出任何可分配数组的长度，结果为空。
+
+只缓存最近一组分页查询。重扫清空缓存，除页码外的筛选参数或当前 UTC 偏移变化都会重新计算。切换到当前偏移相同、历史夏令时规则不同的时区时，需重新扫描。64 位下每个命中下标占 8 字节，另需向量预留容量及一份汇总。导出遍历完整 S，在写明细时同步按模型累加，不受页码影响。
+
+## 增量日志与响应读取
+
+- 对只追加的 JSONL，游标始终停在最后一个已处理的换行符之后。尾部残行留给下一次读取。新上下文可影响后续计时和归属，但只有新增或替换有效事件才会改变已有读数。文件重读、删除或读取失败时也必须移除旧事件。文件原地改写且变长、创建时间不变的情形不满足只追加前提。
+- 响应限额为 L 字节，实际长度为 n。正常读到 EOF 或限额时，最多取得 `min(n, L + 1)` 字节。若长度大于 L 则拒绝，否则已有全部字节，可以完整解析。把 `{}!` 在第 2 字节截断后解析会误收 `{}`，多读一个字节即可排除这个反例。读取中断与语法错误分开处理，只有明确允许重试的只读查询才会补试。
+- 代理按有效的 HTTPS 环境代理、通用环境代理、Windows 代理依次选择。前两者任一有效时不访问注册表。连接池按连接超时分开，比较生效的代理和绕过列表，凭据随单次请求发送。
+
 ## 使用量与预测
 
 - 同日非负分量增量 n 分到 k ≥ 1 个时段。写作 n = qk + r，0 ≤ r < k。前 r 段分配 q + 1，其余分配 q，总和为 r(q + 1) + (k − r)q = n。命中、未命中、输出分别满足等式，相加后仍守恒。浮点费用使用误差界测试。
@@ -42,13 +54,42 @@
 | 非数百分比绕过大小比较、离散样本跨段拼接 | `forecast_uses_only_the_continuous_suffix` |
 | 其他产品先使用同一请求 ID，WorkBuddy 2.5 积分漏计 | `workbuddy_replay_is_independent_of_other_products` |
 | 5620b1b　隐藏 Codex 后点击余额细环误开面板 | `e2e/desktop.spec.ts` 的 OpenAI 余额环测试 |
-| 4eaeca9、b9d0eca、b05e015　筛选缓存、分页及项目过滤 | `date_index_matches_full_scan`、`scan_changes_invalidate_options`、统计页筛选恢复测试 |
+| 4eaeca9、b9d0eca、b05e015　筛选缓存、分页及项目过滤 | `date_index_matches_full_scan`、`scan_changes_invalidate_options_and_pages`、统计页筛选恢复测试 |
+| 第 2 页导出 52 条匹配记录，已知和未知价格并存 | `export_includes_all_matching_pages_and_only_known_costs` |
+| 分块追加、同一事件读数变大或重放 | `reading_in_chunks_matches_a_fresh_scan_after_every_append` |
+| d76bfc3　Antigravity 单行损坏导致整库遗漏，异常分项误计为零 | `antigravity_bad_rows_do_not_hide_valid_requests`、`antigravity_rejects_invalid_counts_instead_of_substituting_zero` |
+| ZCode 负时间戳和仅 WAL 更新时的增量统计 | `zcode_wal_updates_keep_only_valid_completed_requests` |
+| d3f6815　响应体超时、断连、超限与只读重试 | `body_read_failures_are_distinct_from_malformed_json`、`limited_json_matches_full_parse_for_all_splits_and_byte_limits`、`quota_retries_network_failures_only_once` |
+| 34a7460、c5d4310　代理优先级和授权重定向 | `proxy_priority_and_bypass_follow_the_first_valid_source` 的 36 种组合、`login_domains_allow_chatgpt_redirects` 的 7 组域名 |
+| 负时间戳导致末次速度为零，取消的请求参与速度汇总 | `e2e/properties.spec.ts`、`nayuto_duplicate_and_local_dates` |
 | 8f88f65、03aac3d　异常日志污染下一次用量差分 | `codex_rejects_invalid_records_without_losing_the_next_delta` |
 | 00e6288、404c0d3　模型速度和分时汇总 | `e2e/properties.spec.ts` 的 1 至 60 分钟粒度测试 |
 | 950e3f6　重复额度下悬浮球持续运动 | `e2e/desktop.spec.ts` 的可见、隐藏、恢复测试 |
 | 更新通道、桌宠和主程序隔离，缓存超时 | `channels_do_not_mix_main_and_pet`、`automatic_update_cache_expires_and_rejects_clock_rollback` |
 
 ## 性能复测
+
+### 分页、读取和分时图
+
+基线为 `7d4136b` 加本轮开始时已有的工作区修改。Windows 本机合成数据，单位为毫秒。Rust 测试使用 release 优化。以下分别计时，不包含 IPC、绘制、真实账户或外网响应时间。
+
+| 场景 | 本轮前 | 本轮后 |
+| --- | ---: | ---: |
+| 146,000 条记录，打开全部历史的第 1 页 | 114.840 | 83.109 |
+| 同一筛选条件下跳到其他页，每次取 50 条 | 145.714 | 0.019 |
+| 不分页的全历史汇总 | 101.172 | 78.859 |
+| 100 个文件、20,000 次请求，首次扫描 | 156.746 | 135.309 |
+| 同一批日志，只追加上下文 | 18.959 | 14.120 |
+| 同一批日志，追加一轮含用量的记录 | 17.760 | 16.133 |
+| 本机 JSON 文件，8,273 字节 | 9.876 | 0.214 |
+| 本机 JSON 文件，529,409 字节 | 573.101 | 1.323 |
+| Vue 分时聚合，10,000 条请求 | 56.362 | 0.573 |
+
+- 报表和扫描分别运行三个批次，取各批次结果的中位数。每批报表运行 10 次，页码从 0 开始每次加 300，首次单列，其余 9 次取中位数。扫描每批 5 轮。扫描波动较大，首次扫描前后范围有重叠。翻页收益依赖复用上一页的汇总，高基数分组仍需复制汇总结果。
+- `local_json_performance` 对同一临时文件交替运行两种读取方式 5 轮，校验内容相同，取中位数。文件读取结果不能用于推断网络提速。
+- Vue 使用 Node 24.18 生产模式。请求从 i = 0 到 9999，时间为 8000i 毫秒，四个模型轮换，耗时轮换 1000、1200、空、30000 毫秒。读缓存、未命中、输出、首字延时分别取 i 对 100、500、1000、1100 的余数，费用取 (i mod 10) / 100。分桶宽 5 分钟。每轮从写入独立请求快照计时到读取 `computed` 聚合结果。预热 5 轮后交错测 20 轮，排序取第 11 个数。
+
+### 上一轮日期索引
 
 使用 release 优化的测试二进制和同一批 365 × 400 条合成记录。每组 10 次，首次单列，其余 9 次取中位数。下表单位为毫秒，仅计 Rust 报表构造，排除目录遍历、日志解析、IPC 和绘制。
 

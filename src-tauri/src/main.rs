@@ -14,6 +14,7 @@ mod proxy;
 mod settings;
 mod storage;
 mod surface;
+mod tasks;
 mod usage;
 mod vault;
 use settings::{
@@ -268,7 +269,7 @@ async fn prepare_details(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn place_details(app: AppHandle, top: f64, height: f64) -> bool {
+fn place_details(app: AppHandle, top: f64, center_x: Option<f64>, height: f64) -> bool {
     let (Some(rail), Some(card)) = (
         app.get_webview_window("floating"),
         app.get_webview_window("ring-details"),
@@ -294,12 +295,20 @@ fn place_details(app: AppHandle, top: f64, height: f64) -> bool {
         .min(area.size.height as i32 - 2 * gap)
         .max(1);
     let left = area.position.x;
-    let mut x = pos.x - w - gap;
-    if x < left {
-        x = pos.x + size.width as i32 + gap;
-    }
+    let (x, y) = if let Some(center) = center_x {
+        // 横排时跟随当前图标向下展开，避免遮住相邻细环。
+        (pos.x + px(center) - w / 2, pos.y + size.height as i32 + gap)
+    } else {
+        let x = pos.x - w - gap;
+        let x = if x < left {
+            pos.x + size.width as i32 + gap
+        } else {
+            x
+        };
+        (x, pos.y + px(top))
+    };
     let x = x.clamp(left, left + area.size.width as i32 - w);
-    let y = (pos.y + px(top)).clamp(
+    let y = y.clamp(
         area.position.y,
         area.position.y + area.size.height as i32 - h,
     );
@@ -416,6 +425,11 @@ fn rendered(app: AppHandle, window: tauri::WebviewWindow, ok: bool, echoed: bool
 }
 
 fn main() {
+    // Codex 以独立子进程调用扩展。单实例检查前处理，不启动 WebView 或读取账户。
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--codex-task-hook")) {
+        tasks::hook();
+        return;
+    }
     let smoke = std::env::args().any(|a| a == "--smoke-test");
     // 与 1.x 共用互斥量，阻止不同版本并发写同一数据目录。
     let name: Vec<_> = if smoke {
@@ -450,6 +464,7 @@ fn main() {
         .manage(SharedScanner::default())
         .manage(SharedMonitor::default())
         .manage(SharedHosts::default())
+        .manage(tasks::Shared::default())
         .manage(std::sync::Mutex::new(notices::Notices::default()))
         .manage(store)
         .invoke_handler({
@@ -477,6 +492,10 @@ fn main() {
                 providers::billing::clear_history,
                 export_usage,
                 configuration,
+                tasks::task_extension,
+                tasks::task_hook_positions,
+                tasks::change_task_extension,
+                tasks::task_snapshot,
                 notices::notices,
                 notices::reset_post,
                 notices::merge_holidays,
@@ -500,7 +519,14 @@ fn main() {
                 // 第三方登录页面不属于本地面板，拒绝它们调用自定义桌面命令。
                 let allowed = match call.message.webview().label() {
                     "main" => true,
-                    "floating" => call.message.command() != "daily_checkin",
+                    "floating" => !matches!(
+                        call.message.command(),
+                        "daily_checkin"
+                            | "task_extension"
+                            | "task_hook_positions"
+                            | "change_task_extension"
+                            | "task_snapshot"
+                    ),
                     "ring-details" => matches!(
                         call.message.command(),
                         "configuration"
@@ -526,6 +552,7 @@ fn main() {
                 return Ok(());
             }
             tray(app.handle())?;
+            tasks::start(app.handle());
             monitor::start(app.handle().clone());
             pet::start(app.handle().clone());
             notices::start(app.handle().clone());

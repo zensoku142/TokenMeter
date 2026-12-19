@@ -76,6 +76,8 @@ pub struct Account {
     pub revision: String,
     pub fields: Values,
     pub pinned: bool,
+    // 旧版 2.0 读取配置时要求此字段。仅在保存时兼容旧格式，不再读取独立的采集开关。
+    #[serde(skip_deserializing)]
     pub background: bool,
     pub legacy: bool,
     pub profile: bool,
@@ -153,6 +155,7 @@ pub struct Prefs {
     pub forecast: bool,
     pub updates: bool,
     pub reset_news: bool,
+    pub task_monitor: crate::tasks::Preferences,
     pub pricing: crate::notices::Pricing,
     pub preview: bool,
     pub skipped: String,
@@ -210,6 +213,7 @@ impl Default for Prefs {
             forecast: false,
             updates: true,
             reset_news: false,
+            task_monitor: Default::default(),
             pricing: Default::default(),
             preview: false,
             skipped: String::new(),
@@ -232,10 +236,19 @@ pub struct Config {
 }
 impl Config {
     pub fn enabled(&self, account: &Account) -> bool {
-        (!account.profile || self.prefs.multi)
+        account.pinned
+            && (!account.profile || self.prefs.multi)
             && (!account.fields.contains_key("CC_SWITCH_ACCOUNT_ID") || self.prefs.cc_switch)
     }
-    fn ensure_active(&mut self) {
+    pub fn enabled_revision(&self, id: &str, revision: &str) -> bool {
+        self.accounts
+            .iter()
+            .any(|a| a.id == id && a.revision == revision && self.enabled(a))
+    }
+    fn normalize(&mut self) {
+        for account in &mut self.accounts {
+            account.background = account.pinned;
+        }
         if !self
             .accounts
             .iter()
@@ -448,7 +461,6 @@ fn legacy(dir: &Path) -> Config {
             fields,
             legacy: true,
             revision: id(),
-            background: contains(&old["BACKGROUND_PROVIDER_IDS"], provider),
             pinned: p.provider_order.iter().any(|id| id == provider),
             ..Default::default()
         });
@@ -500,7 +512,8 @@ fn legacy(dir: &Path) -> Config {
                         .map(|v| (field.into(), v.into()))
                 })
                 .collect();
-            let background = contains(&old["BACKGROUND_PROFILE_IDS"], &identifier);
+            // 1.x 的额外账户没有独立的显示开关，沿用原先的细环选择。
+            let pinned = contains(&old["BACKGROUND_PROFILE_IDS"], &identifier);
             accounts.push(Account {
                 id: identifier,
                 name: get("name"),
@@ -508,9 +521,9 @@ fn legacy(dir: &Path) -> Config {
                 fields,
                 legacy: true,
                 revision,
-                background,
-                pinned: background,
+                pinned,
                 profile: true,
+                ..Default::default()
             });
         }
     }
@@ -525,9 +538,7 @@ fn legacy(dir: &Path) -> Config {
             .cloned()
             .collect(),
     );
-    let mut config = Config { prefs: p, accounts };
-    config.ensure_active();
-    config
+    Config { prefs: p, accounts }
 }
 
 pub struct Store {
@@ -571,6 +582,8 @@ impl Store {
         } else {
             legacy(&dir)
         };
+        // 已存的当前账户可能处于隐藏状态，启动时也要选取可见账户。
+        config.normalize();
         // 旧的胶囊样式已移除，加载后映射到悬浮球，避免下次保存其他设置时校验失败。
         if config.prefs.floating == "pill" {
             config.prefs.floating = "ball".into();
@@ -624,7 +637,15 @@ impl Store {
         let mut state = self.config.lock().map_err(|_| "设置不可用")?;
         let mut next = state.clone();
         edit(&mut next)?;
-        next.ensure_active();
+        next.normalize();
+        let tasks_changed =
+            next.prefs.task_monitor.codex.enabled != state.prefs.task_monitor.codex.enabled;
+        // 先确认扩展可用，保存失败时自动释放尚未启用的接收端。
+        let inbox = if tasks_changed && next.prefs.task_monitor.codex.enabled {
+            Some(crate::tasks::open(app)?)
+        } else {
+            None
+        };
         if next.prefs.autostart != state.prefs.autostart {
             autostart(next.prefs.autostart)?;
         }
@@ -635,6 +656,9 @@ impl Store {
             return Err(error);
         }
         *state = next;
+        if tasks_changed {
+            crate::tasks::configure(app, inbox);
+        }
         for label in ["main", "floating", "ring-details"] {
             let _ = app.emit_to(label, "configuration", &*state);
         }
@@ -672,7 +696,11 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
             }
             v[key] = value.clone();
         }
-        let p: Prefs = serde_json::from_value(v).map_err(|_| "设置格式无效")?;
+        let mut p: Prefs = serde_json::from_value(v).map_err(|_| "设置格式无效")?;
+        // 只有安装扩展能安排首次自动开启，普通设置写入不可重新安排。
+        let previous = &config.prefs.task_monitor.codex;
+        p.task_monitor.codex.auto_enable =
+            previous.auto_enable && previous.enabled == p.task_monitor.codex.enabled;
         if !p.pricing.valid()
             || p.pets.len() > 36
             || p.pets
@@ -720,7 +748,6 @@ pub fn account_options(
     store: State<Shared>,
     id: String,
     pinned: Option<bool>,
-    background: Option<bool>,
     position: Option<usize>,
 ) -> Result<(), String> {
     store.update(&app, |config| {
@@ -732,9 +759,6 @@ pub fn account_options(
         let mut item = config.accounts.remove(index);
         if let Some(p) = pinned {
             item.pinned = p
-        }
-        if let Some(b) = background {
-            item.background = b
         }
         config
             .accounts
@@ -812,7 +836,9 @@ pub fn save_connection(
             if let Some(pins) = config.prefs.extra_pins.as_mut() {
                 pins.retain(|id| id != &provider);
             }
-            config.prefs.active = account.id.clone();
+            if account.pinned {
+                config.prefs.active = account.id.clone();
+            }
             config.accounts.push(account)
         }
         Ok(())
@@ -846,6 +872,62 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn display_controls_collection_even_with_conflicting_old_settings() {
+        let account = |provider: &str, pinned: bool| {
+            json!({"id":provider,"provider":provider,"name":"","revision":"r","fields":{},
+                "pinned":pinned,"background":!pinned,"profile":false,"legacy":false})
+        };
+        let mut config: Config = serde_json::from_value(json!({
+            "prefs":{"active":"antigravity"},
+            "accounts":[account("antigravity",false),account("codex",true),
+                        account("workbuddy",false),account("openai",true)]
+        }))
+        .unwrap();
+        config.normalize();
+        assert_eq!(config.prefs.active, "codex");
+        for style in ["ball", "light_ring", "hidden"] {
+            config.prefs.floating = style.into();
+            let enabled: Vec<_> = config.accounts.iter().map(|a| config.enabled(a)).collect();
+            assert_eq!(enabled, [false, true, false, true]);
+        }
+        config.accounts[3].pinned = false;
+        config.normalize();
+        assert!(!config.enabled(&config.accounts[3]));
+        config.accounts[1].pinned = false;
+        config.normalize();
+        assert!(config.prefs.active.is_empty());
+        assert!(!config.accounts.iter().any(|a| config.enabled(a)));
+        config.accounts[0].pinned = true;
+        config.normalize();
+        assert_eq!(config.prefs.active, "antigravity");
+        // 旧版读取同一份配置时也不会恢复已隐藏账户的后台采集。
+        for a in config.accounts {
+            assert_eq!(a.background, a.pinned);
+        }
+    }
+
+    #[test]
+    fn profiles_require_their_own_display_switch_and_an_enabled_source() {
+        let mut config = Config::default();
+        let mut profile = Account {
+            profile: true,
+            pinned: true,
+            ..Default::default()
+        };
+        assert!(!config.enabled(&profile));
+        config.prefs.multi = true;
+        assert!(config.enabled(&profile));
+        profile
+            .fields
+            .insert("CC_SWITCH_ACCOUNT_ID".into(), "a".into());
+        config.prefs.cc_switch = false;
+        assert!(!config.enabled(&profile));
+        config.prefs.cc_switch = true;
+        profile.pinned = false;
+        assert!(!config.enabled(&profile));
+    }
+
+    #[test]
     fn imports_only_public_fields_preserving_legacy_order() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
@@ -872,7 +954,8 @@ mod tests {
             json!([profile, profile]).to_string(),
         )
         .unwrap();
-        let config = legacy(dir);
+        let mut config = legacy(dir);
+        config.normalize();
         assert_eq!(config.prefs.active, "claude");
         assert_eq!(config.prefs.provider_order, ["claude", "codex"]);
         assert_eq!(config.prefs.ring_order, ["codex", "claude"]);
@@ -886,7 +969,7 @@ mod tests {
         assert_eq!(config.prefs.dark_transparency, 20);
         assert_eq!(config.accounts.len(), 3);
         assert_eq!(config.accounts[0].id, "claude");
-        assert!(config.accounts[1].background);
+        assert!(config.enabled(&config.accounts[1]));
         assert_eq!(config.accounts[2].fields["WEB_MAGPIE_USER"], "example");
         assert!(!serde_json::to_string(&config)
             .unwrap()
