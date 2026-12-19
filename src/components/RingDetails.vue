@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { ChevronDown, Link, Ticket, TicketCheck } from '@lucide/vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, emitTo } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { t } from '../i18n'
+import { languageTag, t } from '../i18n'
 import {
   amount,
   applySurface,
@@ -26,8 +27,41 @@ const snapshot = computed(() => status(item.value))
 const data = computed(() => snapshot.value?.data)
 const windows = computed(() => compactQuotas(data.value?.windows || []))
 const news = ref(false)
+const postError = ref(false)
 const showNews = computed(() => item.value?.provider === 'codex' && prefs.value.reset_news)
 const validNews = computed(() => notices.value.expires && notices.value.expires * 1000 > now.value)
+const preview = computed(() => {
+  const { reference, estimate } = notices.value
+  if (reference) {
+    // 社区给的是参考截止时间，不能按个人额度的重置时刻倒计时。
+    const minutes = Math.ceil((reference * 1000 - now.value) / 60000)
+    if (minutes <= 0) return null
+    const countdown =
+      minutes >= 60
+        ? t('预计 {hours} 小时内').replace('{hours}', String(Math.ceil(minutes / 60)))
+        : t('预计 {minutes} 分钟内').replace('{minutes}', String(minutes))
+    return { countdown, time: t('{time} 前').replace('{time}', clock(reference)) }
+  }
+  if (validNews.value && estimate && estimate[1] * 1000 > now.value)
+    return { countdown: '', time: clock(estimate[0]) + ' – ' + clock(estimate[1]) }
+  return null
+})
+const excerpt = computed(() => {
+  const post = notices.value.post
+  return languageTag.value.startsWith('zh') && post?.translation ? post.translation : post?.text
+})
+async function openPost() {
+  postError.value = false
+  try {
+    await invoke('reset_post')
+  } catch {
+    postError.value = true
+  }
+}
+watch(
+  () => notices.value.post?.id,
+  () => (postError.value = false),
+)
 const source = computed(() => {
   if (snapshot.value?.error || (snapshot.value?.loading && data.value)) return t('缓存数据')
   const origin = data.value?.quota_source
@@ -59,6 +93,7 @@ function hide() {
   clearTimeout(timer)
   target.value = undefined
   news.value = false
+  postError.value = false
   inside = false
   void win.hide()
 }
@@ -109,6 +144,7 @@ onMounted(async () => {
 <template>
   <section
     class="frame hover-card"
+    :class="{ 'with-news': showNews && preview }"
     ref="card"
     @pointerenter="inside = true"
     @pointerleave="
@@ -127,8 +163,8 @@ onMounted(async () => {
           >{{ title }}</strong
         >
         <span v-if="data?.plan" class="plan clip" :title="data.plan">{{ data.plan }}</span>
-        <button v-if="showNews" class="link" :aria-pressed="news" @click="news = !news">
-          {{ t('公告') }}
+        <button v-if="showNews" class="link" :aria-expanded="news" @click="news = !news">
+          {{ t('公告') }}<ChevronDown aria-hidden="true" />
         </button>
       </div>
       <span v-if="!data?.at">--</span>
@@ -170,26 +206,43 @@ onMounted(async () => {
       </div>
       <template v-if="points">
         <small>{{ quotaName(windows[0].title) }} · {{ t('剩余额度历史') }}</small>
-        <svg viewBox="0 0 328 38" preserveAspectRatio="none" :aria-label="t('剩余额度历史')">
+        <svg
+          class="history"
+          viewBox="0 0 328 38"
+          preserveAspectRatio="none"
+          :aria-label="t('剩余额度历史')"
+        >
           <polyline :points="points" stroke="var(--accent)" stroke-width="2" fill="none" />
         </svg>
       </template>
-      <template v-if="showNews">
-        <b v-if="validNews && notices.reference" class="accent"
-          >{{ t('公开重置预告') }} {{ clock(notices.reference) }}</b
-        >
-        <b v-else-if="validNews && notices.estimate" class="accent"
-          >{{ t('社区预测') }} {{ clock(notices.estimate[0]) }} – {{ clock(notices.estimate[1]) }}</b
-        >
-        <template v-if="news"
-          ><span>{{
-            validNews && notices.announced
-              ? t('上次公开重置') + ' ' + clock(notices.announced)
-              : t('公开重置动态暂不可用')
-          }}</span
-          ><small>{{ t('社区动态，不代表个人额度到账') }}</small></template
-        >
-      </template>
+      <div v-if="showNews && (preview || news)" class="reset-news">
+        <template v-if="preview">
+          <div class="between news-heading">
+            <strong class="row"><Ticket aria-hidden="true" />{{ t('重置动态') }}</strong>
+            <span>{{ t(preview.countdown ? '已预告' : '社区预测') }}</span>
+          </div>
+          <div class="forecast">
+            <b v-if="preview.countdown">Tibo {{ t('公开重置预告') }}</b>
+            <div class="between deadline">
+              <strong v-if="preview.countdown">{{ preview.countdown }}</strong>
+              <span>{{ preview.time }}</span>
+            </div>
+          </div>
+          <p v-if="excerpt" class="excerpt" :title="excerpt">{{ excerpt }}</p>
+          <button v-if="notices.post?.id" class="post-link" @click="openPost">
+            <Link aria-hidden="true" />X · {{ t('查看原帖') }}
+          </button>
+          <span v-if="postError" role="status" class="warning">{{ t('无法打开原帖') }}</span>
+        </template>
+        <template v-if="news">
+          <div v-if="validNews && notices.announced" class="between previous">
+            <span class="row"><TicketCheck aria-hidden="true" />{{ t('上次公开重置') }}</span>
+            <span>{{ clock(notices.announced) }}</span>
+          </div>
+          <span v-else-if="!preview">{{ t('公开重置动态暂不可用') }}</span>
+          <small>{{ t('社区动态，不代表个人额度到账') }}</small>
+        </template>
+      </div>
     </template>
   </section>
 </template>
@@ -238,8 +291,16 @@ onMounted(async () => {
 }
 .link {
   height: 23px;
-  padding: 0 8px;
+  gap: 3px;
+  padding: 0 4px;
   min-width: 41px;
+}
+.link svg {
+  width: 13px;
+  height: 13px;
+}
+.link[aria-expanded='true'] svg {
+  transform: rotate(180deg);
 }
 .stamp,
 small {
@@ -312,11 +373,119 @@ small {
 .stale .metric b {
   color: var(--muted);
 }
-svg {
+.history {
   width: 100%;
   height: 38px;
   border-radius: 6px;
   background: var(--history);
   display: block;
+}
+.with-news {
+  padding: 18px 22px;
+}
+[data-theme='dark'] .with-news {
+  --divider: #ffffff38;
+  --secondary: #b5b6bc;
+  --warn: #ffb45d;
+  --green: #65e8ae;
+  background: rgb(9 10 12 / calc(0.7 + 0.3 * var(--surface-alpha)));
+}
+.with-news .heading strong {
+  font-size: 19px;
+}
+.with-news .stamp {
+  margin: -5px 0 5px;
+  padding: 0;
+  border: 0;
+}
+.with-news .link {
+  color: var(--sub);
+}
+.with-news .cycle {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 7px 10px;
+}
+.with-news .cycle .metric {
+  display: contents;
+  font-size: 15px;
+}
+.with-news .cycle .metric span,
+.with-news .gauge {
+  grid-column: 1 / -1;
+}
+.with-news .gauge {
+  grid-row: 2;
+  height: 8px;
+  border-radius: 4px;
+}
+.with-news .cycle .metric b {
+  grid-row: 3;
+  font-size: 15px;
+  line-height: 20px;
+}
+.with-news .cycle small {
+  text-align: right;
+}
+.reset-news {
+  display: grid;
+  gap: 12px;
+  margin-top: 6px;
+  padding-top: 16px;
+  border-top: 1px solid var(--divider);
+  font-variant-numeric: tabular-nums;
+}
+.news-heading,
+.deadline strong {
+  color: var(--warn);
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 20px;
+}
+.news-heading strong,
+.forecast b {
+  font-size: 16px;
+  line-height: 22px;
+}
+.news-heading svg {
+  width: 22px;
+  height: 22px;
+  color: var(--warn);
+}
+.forecast {
+  display: grid;
+  gap: 5px;
+}
+.deadline {
+  flex-wrap: wrap;
+  color: var(--sub);
+}
+.excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 19px;
+}
+.post-link {
+  justify-self: start;
+  padding: 0;
+  height: 20px;
+  gap: 8px;
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.post-link:hover:not(:disabled) {
+  background: transparent;
+  color: var(--value);
+  text-decoration: underline;
+}
+.previous svg {
+  color: var(--green);
 }
 </style>

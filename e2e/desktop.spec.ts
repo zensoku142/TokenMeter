@@ -244,6 +244,9 @@ async function launch(page: Page, floating = false) {
               return
             case 'place_details':
               return true
+            case 'reset_post':
+              Object.assign(window, { openedResetPost: true })
+              return
             case 'plugin:event|unlisten':
               return
             case 'plugin:event|listen':
@@ -713,6 +716,48 @@ test('original compact quota typography and provider-supplied history only', asy
   await expect(card.getByText('每周额度 · 剩余额度历史')).toBeVisible()
   await expect(card.locator('svg')).toHaveCSS('height', '38px')
   await expect(card).toHaveCSS('height', '220px')
+  expect(issues).toEqual([])
+})
+test('Codex preview survives cache expiry until the deadline or a reset', async ({ page }, info) => {
+  const issues = await launch(page, true)
+  await page.setViewportSize({ width: 360, height: 500 })
+  await page.goto('/?fixture=details#ring-details')
+  await page.waitForFunction(() => !!(window as any).ringReady)
+  const card = page.locator('.hover-card')
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { reset_news: true } }))
+    window.dispatchEvent(new CustomEvent('fixture-hover', { detail: { id: 'codex', top: 22 } }))
+  })
+  const publish = (detail: Record<string, unknown>) =>
+    page.evaluate(
+      (detail) => window.dispatchEvent(new CustomEvent('fixture-notices', { detail })),
+      detail,
+    )
+  const now = Date.now() / 1000
+  const post = { id: '123', text: 'Reset by tomorrow.', translation: '预计明天前重置。' }
+  await publish({ reference: now + 3300, expires: now + 166, post })
+  await expect(card).toContainText('公开重置预告')
+  await expect(card).toContainText('已预告')
+  await expect(card).toContainText(/预计 \d+ 分钟内/)
+  await expect(card).toContainText(post.translation)
+  await card.screenshot({ path: info.outputPath('reset-preview.png') })
+  await card.getByRole('button', { name: /查看原帖/ }).click()
+  expect(await page.evaluate(() => (window as any).openedResetPost)).toBe(true)
+  await card.getByRole('button', { name: '公告' }).click()
+  await expect(card).not.toContainText('公开重置动态暂不可用')
+  await publish({ reference: now + 3600, expires: now - 60 })
+  await expect(card).toContainText('公开重置预告')
+  await expect(card).not.toContainText('公开重置动态暂不可用')
+  await publish({ reference: now - 60, expires: now + 300 })
+  await expect(card).not.toContainText('公开重置预告')
+  await expect(card.getByRole('button', { name: /查看原帖/ })).toHaveCount(0)
+  await expect(card).toContainText('公开重置动态暂不可用')
+  await publish({ announced: now - 600, reference: now + 3600, expires: now + 300 })
+  await expect(card).toContainText('上次公开重置')
+  await expect(card).toContainText('公开重置预告')
+  await publish({ announced: now - 10, expires: now + 300 })
+  await expect(card).toContainText('上次公开重置')
+  await expect(card).not.toContainText('公开重置预告')
   expect(issues).toEqual([])
 })
 test('panel fonts follow the Windows reference and Gemini source stays optional', async ({ page }) => {

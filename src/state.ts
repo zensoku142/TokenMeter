@@ -61,6 +61,7 @@ interface Notices {
   peak?: boolean
   reference?: number
   estimate?: [number, number]
+  post?: { text: string; translation: string; id: string } | null
   announced?: number
   expires?: number
 }

@@ -475,6 +475,7 @@ fn main() {
                 export_usage,
                 configuration,
                 notices::notices,
+                notices::reset_post,
                 notices::merge_holidays,
                 holiday_notice,
                 cc_switch::connect_cc,
@@ -500,6 +501,7 @@ fn main() {
                         call.message.command(),
                         "configuration"
                             | "notices"
+                            | "reset_post"
                             | "snapshots"
                             | "apply_surface"
                             | "place_details"
