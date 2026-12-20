@@ -185,8 +185,19 @@ mod tests {
         ));
         assert!(ok("https://auth.openai.com/log-in"));
         assert!(ok("https://chatgpt.com/auth/login"));
-        assert!(ok("https://chatgpt.com/"));
-        assert!(!ok("http://chatgpt.com/"));
-        assert!(!ok("https://chatgpt.com.evil.example/"));
+        for domain in super::DOMAINS {
+            for host in [domain.to_string(), format!("auth.{domain}")] {
+                assert!(ok(&format!("https://{host}/")));
+                for url in [
+                    format!("http://{host}/"),
+                    format!("https://{host}.example/"),
+                    format!("https://{host}:8443/"),
+                    format!("https://user@{host}/"),
+                    format!("https://{host}@unrelated.example/"),
+                ] {
+                    assert!(!ok(&url), "{url}");
+                }
+            }
+        }
     }
 }

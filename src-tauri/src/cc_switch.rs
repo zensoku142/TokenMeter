@@ -1,6 +1,6 @@
 //! CC Switch 只负责返回指定托管账户的额度，OAuth 续期保留在 CC 进程内。
 use crate::{
-    providers::{text, timestamp, Reading},
+    providers::{limited_json, text, timestamp, Reading},
     settings::{Account, Config, Shared},
 };
 use reqwest::blocking::Client;
@@ -9,7 +9,6 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
-    io::Read,
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -77,7 +76,6 @@ fn import(config: &mut Config, available: &BTreeMap<String, String>) -> usize {
             revision: uuid::Uuid::new_v4().simple().to_string(),
             name: name.clone(),
             profile: true,
-            background: true,
             fields: BTreeMap::from([("CC_SWITCH_ACCOUNT_ID".into(), id.clone())]),
             ..Default::default()
         });
@@ -101,8 +99,7 @@ fn endpoint(port: u16) -> Result<Url> {
         .send()
         .and_then(|r| r.error_for_status())
         .map_err(|_| OFFLINE)?;
-    let targets: Vec<Value> =
-        serde_json::from_reader(res.take(1024 * 1024)).map_err(|_| OFFLINE)?;
+    let targets: Vec<Value> = limited_json(res, 1024 * 1024).map_err(|_| OFFLINE)?;
     targets.iter().find_map(|t| target(t, port)).ok_or(OFFLINE)
 }
 fn target(t: &Value, port: u16) -> Option<Url> {
@@ -256,8 +253,12 @@ pub fn start(app: AppHandle) {
         let _ = discover(&app);
     });
 }
-pub fn quota(id: &str, dir: &Path) -> Result<Reading> {
+pub fn quota(id: &str, dir: &Path, current: impl Fn() -> bool) -> Result<Reading> {
     let _guard = BRIDGE.lock().map_err(|_| OFFLINE)?;
+    // 同一个桥接连接串行查询，等待上一个账户时可能已经被隐藏。
+    if !current() {
+        return Err(OFFLINE);
+    }
     if !accounts()?.contains_key(id) {
         return Err("CC_SWITCH_NOT_CONFIGURED");
     }
@@ -278,6 +279,9 @@ pub fn quota(id: &str, dir: &Path) -> Result<Reading> {
         r#"window.__TAURI_INTERNALS__.invoke('get_codex_oauth_quota',{{accountId:{account}}}).then(q=>({{success:q.success,credentialStatus:q.credentialStatus,tiers:q.tiers,creditsBalance:q.creditsBalance}}))"#
     );
     let job = json!({"id":1,"method":"Runtime.evaluate","params":{"expression":expression,"awaitPromise":true,"returnByValue":true}});
+    if !current() {
+        return Err(OFFLINE);
+    }
     ws.send(Message::Text(job.to_string().into()))
         .map_err(|_| OFFLINE)?;
     let deadline = Instant::now() + Duration::from_secs(45);
@@ -332,6 +336,18 @@ fn parse(v: &Value) -> Result<Reading> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hidden_accounts_stop_after_waiting_for_the_bridge() {
+        let checked = std::cell::Cell::new(false);
+        let result = quota("demo", Path::new(""), || {
+            assert!(BRIDGE.try_lock().is_err());
+            checked.set(true);
+            false
+        });
+        assert!(checked.get());
+        assert!(matches!(result, Err(OFFLINE)));
+    }
+
     #[test]
     fn only_managed_codex_bindings_are_imported_once() {
         let db = Connection::open_in_memory().unwrap();

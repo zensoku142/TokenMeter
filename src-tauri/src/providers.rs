@@ -1,6 +1,8 @@
 use crate::settings::Account;
 #[path = "billing.rs"]
 pub mod billing;
+#[path = "credits.rs"]
+pub mod credits;
 use chrono::{DateTime, Utc};
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
@@ -63,14 +65,44 @@ pub(crate) fn timestamp(v: &Value) -> Option<i64> {
         .map(|t| t.timestamp())
         .filter(|&t| t > 0)
 }
+pub(crate) fn limited_json<T: serde::de::DeserializeOwned>(
+    reader: impl Read,
+    limit: u64,
+) -> Result<T> {
+    // from_reader 不自带缓冲，直接传文件或 HTTP 响应会逐字节读取。多读一字节以拒绝恰好截在完整 JSON 后的超长响应。
+    let mut bytes = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            // reqwest 在响应头到达后仍可能超时，此时错误封装在 io::Error 中。
+            if e.kind() == std::io::ErrorKind::TimedOut
+                || e.get_ref()
+                    .and_then(|cause| cause.downcast_ref::<reqwest::Error>())
+                    .is_some_and(reqwest::Error::is_timeout)
+            {
+                "NETWORK_TIMEOUT"
+            } else {
+                "NETWORK_ERROR"
+            }
+        })?;
+    if bytes.len() as u64 > limit {
+        return Err(INVALID);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| INVALID)
+}
 pub(crate) fn read(path: PathBuf, limit: u64) -> Result<Value> {
     let file = File::open(path).map_err(|_| MISSING)?;
     if file.metadata().map_err(|_| MISSING)?.len() > limit {
         return Err(INVALID);
     }
-    serde_json::from_reader(file.take(limit)).map_err(|_| INVALID)
+    limited_json(file, limit).map_err(|_| INVALID)
 }
-fn request(builder: RequestBuilder) -> Result<Value> {
+fn request(current: &dyn Fn() -> bool, builder: RequestBuilder) -> Result<Value> {
+    // 月账单、翻页和超时重试可能持续多次请求，隐藏账户后不要再发送下一次。
+    if !current() {
+        return Err(MISSING);
+    }
     // 第三方错误可能含 URL 参数或回显请求头，只返回稳定错误码。
     let res = builder.send().map_err(|e| {
         if e.is_timeout() {
@@ -87,7 +119,7 @@ fn request(builder: RequestBuilder) -> Result<Value> {
         500..=599 => return Err("SERVER_ERROR"),
         _ => return Err("HTTP_ERROR"),
     }
-    let data: Value = serde_json::from_reader(res.take(8 * 1024 * 1024)).map_err(|_| INVALID)?;
+    let data: Value = limited_json(res, 8 * 1024 * 1024)?;
     if !data.is_object() || !data["error"].is_null() {
         return Err(INVALID);
     }
@@ -103,8 +135,8 @@ fn quota_request(mut get: impl FnMut() -> Result<Value>) -> Result<Value> {
         result => result,
     }
 }
-fn platform(builder: RequestBuilder) -> Result<Value> {
-    let mut v = request(builder)?;
+fn platform(current: &dyn Fn() -> bool, builder: RequestBuilder) -> Result<Value> {
+    let mut v = request(current, builder)?;
     for code in [&v["code"], &v["data"]["biz_code"]] {
         if !code.is_null() && number(code) != Some(0.) {
             return Err(if number(code) == Some(401.) {
@@ -306,15 +338,16 @@ impl Reading {
     }
 }
 
-pub struct Source {
+pub struct Source<'a> {
+    current: &'a dyn Fn() -> bool,
     provider: String,
     fields: Fields,
     snapshot: Option<Value>,
     pub scope: String,
 }
-impl Source {
-    pub fn resolve(account: &Account) -> Result<Self> {
-        Self::prepare(account, account.values())
+impl<'a> Source<'a> {
+    pub fn resolve(account: &Account, current: &'a dyn Fn() -> bool) -> Result<Self> {
+        Self::prepare(account, account.values(), current)
     }
     pub(crate) fn verify(provider: &str, fields: Fields) -> Result<()> {
         if fields.contains_key("CC_SWITCH_ACCOUNT_ID") {
@@ -324,9 +357,16 @@ impl Source {
             provider: provider.into(),
             ..Default::default()
         };
-        Self::prepare(&account, fields)?.fetch().map(|_| ())
+        // 手动测试连接时账户可能尚未保存，没有对应的定时任务。
+        Self::prepare(&account, fields, &|| true)?
+            .fetch()
+            .map(|_| ())
     }
-    fn prepare(account: &Account, mut fields: Fields) -> Result<Self> {
+    fn prepare(
+        account: &Account,
+        mut fields: Fields,
+        current: &'a dyn Fn() -> bool,
+    ) -> Result<Self> {
         let mut snapshot = None;
         let home = dirs::home_dir().ok_or(MISSING)?;
         let path =
@@ -387,7 +427,7 @@ impl Source {
                 let automatic = !claude && !explicit && !fields.contains_key("MAGPIE_USER");
                 // 桌面进程退出后 hub 文件可能尚在。只使用实际可读的来源，不能把别的会话当成缓存。
                 let native = (selected || automatic)
-                    .then(|| crate::google_local::usage(&dir, mode))
+                    .then(|| crate::google_local::usage(&dir, mode, current))
                     .flatten();
                 // 可选 CLI 未登录时，保留原来已经配置好的本机快照或 Gemini CLI。
                 let native = if !selected
@@ -509,6 +549,8 @@ impl Source {
                 return Err(MISSING)
             }
             "mimo" | "workbuddy" if !fields.contains_key("COOKIE") => return Err(MISSING),
+            "trae" if value(&fields, "SESSION").is_empty() => return Err(MISSING),
+            "qoder" if value(&fields, "PAT").is_empty() => return Err(MISSING),
             "nayuto" if !fields.contains_key("AUTH") => return Err(MISSING),
             _ => {}
         }
@@ -520,6 +562,7 @@ impl Source {
             String::new()
         };
         Ok(Self {
+            current,
             provider: account.provider.clone(),
             fields,
             snapshot,
@@ -527,39 +570,32 @@ impl Source {
         })
     }
     fn client(&self) -> Result<Client> {
-        // 复用轮询间的 HTTPS 连接。凭据只在单次请求上设置，不放进共享客户端。
-        // 代理可能随系统设置切换，按生效配置缓存，配置变化时重建客户端。
+        // 两种连接超时各保留一个连接池。凭据只在单次请求上设置，代理或绕过列表变化时重建。
+        type Pool = std::sync::Mutex<Option<(crate::proxy::Setting, Client)>>;
+        static OPENAI: Pool = Pool::new(None);
+        static STANDARD: Pool = Pool::new(None);
         let openai = matches!(self.provider.as_str(), "codex" | "openai");
         let proxy = crate::proxy::Setting::resolve();
-        let build = || {
-            proxy
-                .apply(
-                    Client::builder()
-                        .https_only(true)
-                        .redirect(reqwest::redirect::Policy::none())
-                        .user_agent("TokenMeter")
-                        .timeout(Duration::from_secs(15))
-                        .connect_timeout(Duration::from_secs(if openai { 8 } else { 4 })),
-                )
-                .build()
-                .map_err(|_| "NETWORK_ERROR")
-        };
-        if openai {
-            static OPENAI_CLIENT: std::sync::Mutex<Option<(String, Client)>> =
-                std::sync::Mutex::new(None);
-            let mut cached = OPENAI_CLIENT
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some((key, client)) = cached.as_ref() {
-                if key == &proxy.key() {
-                    return Ok(client.clone());
-                }
+        let pool = if openai { &OPENAI } else { &STANDARD };
+        let mut cached = pool.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((setting, client)) = cached.as_ref() {
+            if setting == &proxy {
+                return Ok(client.clone());
             }
-            let client = build()?;
-            *cached = Some((proxy.key(), client.clone()));
-            return Ok(client);
         }
-        build()
+        let client = proxy
+            .apply(
+                Client::builder()
+                    .https_only(true)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .user_agent("TokenMeter")
+                    .timeout(Duration::from_secs(15))
+                    .connect_timeout(Duration::from_secs(if openai { 8 } else { 4 })),
+            )
+            .build()
+            .map_err(|_| "NETWORK_ERROR")?;
+        *cached = Some((proxy, client.clone()));
+        Ok(client)
     }
     fn mimo(&self, client: &Client, endpoint: &str, body: Option<Value>) -> RequestBuilder {
         let f = |key: &str| value(&self.fields, key);
@@ -605,7 +641,7 @@ impl Source {
                 if !f("ACCOUNT").is_empty() {
                     q = q.header("ChatGPT-Account-Id", f("ACCOUNT"))
                 }
-                request(q)
+                request(self.current, q)
             })?),
             "claude" => {
                 r.plan = f("PLAN").into();
@@ -614,6 +650,7 @@ impl Source {
                 } else {
                     r.claude(
                         &request(
+                            self.current,
                             client
                                 .get("https://api.anthropic.com/api/oauth/usage")
                                 .bearer_auth(token)
@@ -627,6 +664,7 @@ impl Source {
             "cursor" => {
                 let rpc = |method: &str| {
                     request(
+                        self.current,
                         client
                             .post(format!(
                                 "https://api2.cursor.sh/aiserver.v1.DashboardService/{method}"
@@ -686,7 +724,7 @@ impl Source {
                     crate::google_local::magpie("gemini-web", f("WEB_MAGPIE_USER"), &mut r);
                 }
                 if !selected && !token.is_empty() {
-                    if let Err(e) = google(&client, token, f("PROJECT_ID"), &mut r) {
+                    if let Err(e) = google(self.current, &client, token, f("PROJECT_ID"), &mut r) {
                         if r.windows.is_empty() && r.metrics.is_empty() {
                             return Err(e);
                         }
@@ -697,6 +735,7 @@ impl Source {
             "openai" => {
                 let v = quota_request(|| {
                     request(
+                        self.current,
                         client
                             .get("https://api.openai.com/v1/dashboard/billing/credit_grants")
                             .header("Authorization", bearer(f("AUTH")))
@@ -708,6 +747,7 @@ impl Source {
             "nayuto" => {
                 let get = |endpoint: &str| {
                     request(
+                        self.current,
                         client
                             .get(format!("https://nayutoai.xyz/portal/{endpoint}"))
                             .header("Authorization", bearer(f("AUTH"))),
@@ -724,9 +764,10 @@ impl Source {
                     }
                 }
             }
-            "deepseek" => deepseek(&client, &self.fields, &mut r)?,
+            "deepseek" => deepseek(self.current, &client, &self.fields, &mut r)?,
             "mimo" => {
-                let get = |endpoint: &str| platform(self.mimo(&client, endpoint, None));
+                let get =
+                    |endpoint: &str| platform(self.current, self.mimo(&client, endpoint, None));
                 let v = get("balance")?;
                 r.money(&v["balance"], v["currency"].as_str().unwrap_or("CNY"))?;
                 if let Ok(stats) = get("usage") {
@@ -734,17 +775,11 @@ impl Source {
                     r.metric("month_tokens", &stats["tokenUsage"]["totalToken"]);
                 }
             }
+            "trae" | "qoder" => self.credit_balance(&client, &mut r)?,
             "workbuddy" => {
-                if f("USER_AGENT").is_empty() {
-                    return Err(MISSING);
-                }
                 let v = platform(
-                    client
-                        .post("https://www.workbuddy.cn/billing/meter/get-user-resource-summary")
-                        .header("Cookie", f("COOKIE").trim_start_matches("Cookie:").trim())
-                        .header("User-Agent", f("USER_AGENT"))
-                        .header("X-Client-Platform", "web")
-                        .json(&json!({})),
+                    self.current,
+                    self.workbuddy_request(&client, "get-user-resource-summary")?,
                 )?;
                 r.money(&v["TotalCredits"], "credits")?;
                 for g in v["CreditGroups"].as_array().into_iter().flatten() {
@@ -768,9 +803,16 @@ impl Source {
     }
 }
 
-fn google(client: &Client, token: &str, project: &str, r: &mut Reading) -> Result<()> {
+fn google(
+    current: &dyn Fn() -> bool,
+    client: &Client,
+    token: &str,
+    project: &str,
+    r: &mut Reading,
+) -> Result<()> {
     let call = |method: &str, body: Value| {
         request(
+            current,
             client
                 .post(format!(
                     "https://cloudcode-pa.googleapis.com/v1internal:{method}"
@@ -807,7 +849,12 @@ fn google(client: &Client, token: &str, project: &str, r: &mut Reading) -> Resul
     r.gemini(&call("retrieveUserQuota", json!({"project":project}))?);
     Ok(())
 }
-fn deepseek(client: &Client, fields: &Fields, r: &mut Reading) -> Result<()> {
+fn deepseek(
+    current: &dyn Fn() -> bool,
+    client: &Client,
+    fields: &Fields,
+    r: &mut Reading,
+) -> Result<()> {
     let f = |key: &str| value(fields, key);
     let cny = |v: &Value, key: &str| {
         v.as_array()?
@@ -817,6 +864,7 @@ fn deepseek(client: &Client, fields: &Fields, r: &mut Reading) -> Result<()> {
     };
     if !f("API_KEY").is_empty() {
         match request(
+            current,
             client
                 .get("https://api.deepseek.com/user/balance")
                 .bearer_auth(f("API_KEY")),
@@ -840,7 +888,7 @@ fn deepseek(client: &Client, fields: &Fields, r: &mut Reading) -> Result<()> {
         if !f("COOKIE").is_empty() {
             q = q.header("Cookie", f("COOKIE"))
         }
-        match platform(q) {
+        match platform(current, q) {
             Ok(data) => {
                 let s = &data["biz_data"];
                 if r.balance.is_none() {
@@ -868,6 +916,103 @@ fn deepseek(client: &Client, fields: &Fields, r: &mut Reading) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn limited_json_matches_full_parse_for_all_splits_and_byte_limits() {
+        for input in [
+            r#"{"title":"余额😀","v":[1,2,null],"s":"a\nb"}"#,
+            "[0,true] \n",
+            "{}{}",
+            "{}!",
+            "{",
+            "",
+        ] {
+            let bytes = input.as_bytes();
+            let parsed = serde_json::from_slice::<Value>(bytes).map_err(|_| INVALID);
+            for split in 0..=bytes.len() {
+                for limit in 0..=bytes.len() + 1 {
+                    let stream = bytes[..split].chain(&bytes[split..]);
+                    let actual = limited_json::<Value>(stream, limit as u64);
+                    if limit < bytes.len() {
+                        assert_eq!(actual, Err(INVALID));
+                    } else {
+                        assert_eq!(actual, parsed);
+                    }
+                }
+            }
+        }
+        let mut oversized = b"{} more bytes".as_slice();
+        assert_eq!(limited_json::<Value>(&mut oversized, 2), Err(INVALID));
+        assert_eq!(oversized, b"more bytes");
+    }
+
+    #[test]
+    fn body_read_failures_are_distinct_from_malformed_json() {
+        use std::io::{self, ErrorKind};
+        struct Fail(ErrorKind);
+        impl Read for Fail {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(self.0.into())
+            }
+        }
+        for (kind, code) in [
+            (ErrorKind::TimedOut, "NETWORK_TIMEOUT"),
+            (ErrorKind::ConnectionReset, "NETWORK_ERROR"),
+            (ErrorKind::UnexpectedEof, "NETWORK_ERROR"),
+        ] {
+            for prefix in ["", "{", "{}"] {
+                let stream = prefix.as_bytes().chain(Fail(kind));
+                assert_eq!(limited_json::<Value>(stream, 2), Err(code));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "对比同一份合成 JSON 文件逐字节读取和分块读取的耗时"]
+    fn local_json_performance() {
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.json");
+        for count in [16, 1024] {
+            let row = json!({"id":"sample","text":"x".repeat(480),"usage":42});
+            let expected = Value::Array(vec![row; count]);
+            let bytes = serde_json::to_vec(&expected).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            let limit = 1024 * 1024;
+            let mut times = [Vec::new(), Vec::new()];
+            for round in 0..5 {
+                for method in [round % 2, 1 - round % 2] {
+                    let path = path.clone();
+                    let start = Instant::now();
+                    let data: Value = if method == 0 {
+                        let file = File::open(path).unwrap();
+                        assert!(file.metadata().unwrap().len() <= limit);
+                        serde_json::from_reader(file.take(limit)).unwrap()
+                    } else {
+                        read(path, limit).unwrap()
+                    };
+                    times[method].push(start.elapsed().as_nanos());
+                    assert_eq!(data, expected);
+                }
+            }
+            for (mode, mut samples) in ["before", "after"].into_iter().zip(times) {
+                samples.sort_unstable();
+                println!(
+                    "{} bytes {mode} median {} ns ({samples:?})",
+                    bytes.len(),
+                    samples[2]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_accounts_skip_followup_requests_before_sending() {
+        let client = Client::builder().no_proxy().build().unwrap();
+        // 故意使用无效地址，若绕过开关则会得到网络错误，测试本身不访问平台。
+        assert_eq!(request(&|| false, client.get("invalid")), Err(MISSING));
+        assert_eq!(platform(&|| false, client.get("invalid")), Err(MISSING));
+    }
+
     #[test]
     fn quota_retries_network_failures_only_once() {
         let mut responses = [Err("NETWORK_TIMEOUT"), Ok(json!({"remaining": 60}))].into_iter();

@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { ChevronLeft, ChevronRight, X } from '@lucide/vue'
 import { languageTag, t } from '../i18n'
+import { yearDays } from '../overview'
 import {
   active,
   current,
   accounts,
+  creditProviders,
   status,
   icon,
   error,
@@ -34,6 +36,7 @@ import {
 } from '../metrics'
 import type { ActivityRow, Report } from '../types'
 import ActivityChart from './ActivityChart.vue'
+import Checkins from './Checkins.vue'
 const emit = defineEmits<{ edit: []; api: []; height: [number] }>()
 type Point = {
   tokens: number
@@ -59,7 +62,14 @@ type History = {
 const provider = active.value!.provider
 const title = providers[provider]
 const subscription = ['codex', 'claude', 'cursor', 'antigravity'].includes(provider)
-const credit = provider === 'workbuddy'
+const credit = creditProviders.includes(provider)
+const creditHistory = provider === 'workbuddy'
+const creditGroups =
+  provider === 'trae'
+    ? ['credits']
+    : provider === 'qoder'
+      ? ['plan_base', 'extra']
+      : ['plan_base', 'benefit']
 const pay = !subscription && !credit
 const codex = provider === 'codex'
 const google = provider === 'antigravity'
@@ -97,6 +107,11 @@ const metricLabels: Record<string, string> = {
   benefit_total: '平台奖励积分总量',
   addon_total: '购买积分总量',
   plan_bonus_total: '赠送积分总量',
+  credits: '可用积分',
+  credits_total: '积分总量',
+  credits_used: '已用积分',
+  extra: '附加积分',
+  extra_total: '附加积分总量',
 }
 function metricText(key: string, n: number) {
   if (n == null) return '--'
@@ -113,7 +128,8 @@ const statLabels: Record<string, string> = {
   longest_streak_days: '历史最高连续天数',
   longest_running_turn_sec: '最长任务',
 }
-const report = ref<History>()
+// 账单和分时记录由 IPC 整批替换，逐条代理会让分时聚合跟踪每个请求字段。
+const report = shallowRef<History>()
 const detailTitle = computed(() =>
   t(google ? '全部额度' : subscription ? '额度明细' : credit ? '积分明细' : '账单明细'),
 )
@@ -124,7 +140,7 @@ const detailStats = computed(() =>
     return n == null ? [] : [[key, n] as const]
   }),
 )
-const requests = ref<ActivityRow[]>([])
+const requests = shallowRef<ActivityRow[]>([])
 const readingMinutes = ref(false)
 const minutesFailed = ref(false)
 const loading = ref(false)
@@ -164,8 +180,10 @@ let seq = 0
 let minuteSeq = 0
 const source = active.value!
 const managed = !!source.fields.CC_SWITCH_ACCOUNT_ID
+const checkins = ref<InstanceType<typeof Checkins>>()
 async function reload(force = false) {
-  if (managed || provider === 'openai') return
+  if (force) checkins.value?.sync()
+  if (managed || provider === 'openai' || (credit && !creditHistory)) return
   if (force && codex && showActivity.value) void loadMinutes()
   const revision = ++seq
   loading.value = true
@@ -394,16 +412,14 @@ function inspectDay(e: MouseEvent, label: string) {
   }
 }
 const columns = 53
-// 按周一排列完整的 365 天，跨年的首尾补齐整周，但补位格不能参与统计和跳转。
-const days = computed(() => {
-  const weekday = (new Date(now.value).getDay() + 6) % 7
-  return Array.from({ length: columns * 7 }, (_, i) => {
-    const offset = i - 364 - weekday
-    const label = dayKey(offset)
-    const filler = offset > 0 || offset < -364
-    return { label, future: filler, amount: filler ? 0 : daily.value[label]?.tokens || 0 }
-  })
-})
+const calendarDays = computed(() => yearDays(dayKey()))
+const days = computed(() =>
+  calendarDays.value.map(({ key: label, padding: future }) => ({
+    label,
+    future,
+    amount: future ? 0 : daily.value[label]?.tokens || 0,
+  })),
+)
 watch(
   calendar,
   (el) => {
@@ -412,11 +428,8 @@ watch(
   { flush: 'post' },
 )
 const scale = computed(() => {
-  const start = dayKey(-364),
-    end = dayKey()
-  const positive = Object.entries(daily.value)
-    .filter(([key]) => key >= start && key <= end)
-    .map(([, r]) => r.tokens)
+  const positive = days.value
+    .map((d) => d.amount)
     .filter((n) => n > 0)
     .sort((a, b) => a - b)
   return positive.length
@@ -425,16 +438,16 @@ const scale = computed(() => {
 })
 const monthLabels = computed(() => {
   const seen = new Set<string>()
-  return days.value.flatMap((p, i) => {
-    const month = p.label.slice(0, 7)
-    if (seen.has(month) || p.future) return []
+  return calendarDays.value.flatMap(({ key, padding }, i) => {
+    const month = key.slice(0, 7)
+    if (seen.has(month) || padding) return []
     seen.add(month)
     const column = Math.floor(i / 7)
-    if (i < 7 && days.value[15]?.label.slice(0, 7) !== month) return []
+    if (i < 7 && !calendarDays.value[15].key.startsWith(month)) return []
     return [
       {
         column,
-        label: new Date(p.label + 'T12:00:00').toLocaleDateString(languageTag.value, {
+        label: new Date(key + 'T12:00:00').toLocaleDateString(languageTag.value, {
           month: 'short',
         }),
       },
@@ -505,7 +518,7 @@ async function loadMinutes() {
   readingMinutes.value = true
   minutesFailed.value = false
   try {
-    await invoke('scan_usage', { roots: prefs.value.roots })
+    await invoke('scan_usage', { roots: { codex: prefs.value.roots.codex } })
     if (key !== minuteSeq) return
     const result = await invoke<Report>('local_report', {
       filter: { provider, start: date, end: date, interval: interval.value, activity: true },
@@ -540,13 +553,7 @@ const activityRows = computed<ActivityRow[]>(() => {
   }))
 })
 function shiftDay(n: number) {
-  const d = new Date(selectedDay.value + 'T12:00:00')
-  d.setDate(d.getDate() + n)
-  day.value = [
-    d.getFullYear(),
-    String(d.getMonth() + 1).padStart(2, '0'),
-    String(d.getDate()).padStart(2, '0'),
-  ].join('-')
+  day.value = dayKey(n, selectedDay.value)
 }
 // 隐藏滚动条后，鼠标可直接拖动日历。超过阈值才捕获，避免松手时打开日期。
 function panYear(e: PointerEvent) {
@@ -650,11 +657,13 @@ function calendarTitle(label: string) {
             </span>
           </div>
           <div class="credit-groups">
-            <template v-for="key in ['plan_base', 'benefit']" :key="key">
+            <template v-for="key in creditGroups" :key="key">
               <div v-if="metrics[key] != null && metrics[key + '_total'] !== 0" class="secondary row">
                 <span>{{ t(metricLabels[key]) }}</span>
                 <div class="progress" v-if="metrics[key + '_total'] > 0">
-                  <i :style="{ width: (100 * metrics[key]) / metrics[key + '_total'] + '%' }" />
+                  <i
+                    :style="{ width: Math.min(100, (100 * metrics[key]) / metrics[key + '_total']) + '%' }"
+                  />
                 </div>
                 <b
                   >{{ formatMoney(metrics[key])
@@ -738,7 +747,7 @@ function calendarTitle(label: string) {
         <div v-if="expiry" class="between">
           {{ t('套餐到期') }} <b>{{ expiry }}</b>
         </div>
-        <div v-if="showApi && (apiAccount || metrics.Credits == null)" class="between api-row">
+        <div v-if="showApi && (apiAccount ? apiAccount.pinned : metrics.Credits == null)" class="between api-row">
           {{ t(apiStatus?.error && apiStatus.data ? 'API · 未更新' : 'API 余额') }}
           <button
             v-if="!apiAccount || apiStatus?.error === 'AUTH_EXPIRED'"
@@ -764,9 +773,17 @@ function calendarTitle(label: string) {
         <div v-else-if="codex && (metrics.Credits != null || data?.unlimited)" class="between">
           Credits<b>{{ data?.unlimited ? t('不限量') : metrics.Credits }}</b>
         </div>
-        <small v-if="credit && !hasHistory" class="credit-status">{{ t('使用明细暂不可用') }}</small>
+        <small v-if="creditHistory && !hasHistory" class="credit-status">{{ t('使用明细暂不可用') }}</small>
+        <button
+          v-if="credit && !creditHistory && !current?.error"
+          class="link push"
+          @click="$emit('edit')"
+        >
+          {{ t('编辑连接') }}
+        </button>
       </div>
     </section>
+    <Checkins v-if="credit" ref="checkins" />
     <section v-if="balanceOnly" class="card balance-note between">
       <small>{{ t('当前连接仅提供余额') }}</small>
       <button class="link" @click="$emit('edit')">{{ t('编辑连接') }}</button>
@@ -937,7 +954,7 @@ function calendarTitle(label: string) {
         />
       </section>
     </template>
-    <template v-else>
+    <template v-else-if="creditHistory">
       <section class="card trend credit-trend" :class="{ vacant: !hasHistory || !creditBars.length }">
         <div class="between">
           <div class="row">
@@ -1473,6 +1490,14 @@ function calendarTitle(label: string) {
 [data-theme='light'] .bank {
   color: #535a66;
   background: linear-gradient(120deg, #fff, #d9dce4);
+}
+[data-material='glass'] .bank {
+  color: var(--value);
+  background: linear-gradient(120deg, var(--selected), var(--control));
+  box-shadow: inset 0 0 0 1px var(--stroke);
+}
+[data-material='glass'] .bank:hover {
+  background-color: var(--soft);
 }
 .trend {
   height: 118px;

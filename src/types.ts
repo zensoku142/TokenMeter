@@ -19,6 +19,8 @@ export interface Preferences {
   extra_pins?: string[] | null
   ring_follow_theme: boolean
   ring_color: string
+  ring_colors?: Record<string, string>
+  ring_segmented?: boolean
   ring_width: number
   floating: 'ball' | 'light_ring' | 'hidden'
   size: number
@@ -27,6 +29,9 @@ export interface Preferences {
   auto_collapse: boolean
   autostart: boolean
   interval: number
+  auto_checkin: boolean
+  checkin_time: string
+  checkin_weekdays: number[]
   multi: boolean
   cc_switch: boolean
   alerts: boolean
@@ -38,6 +43,10 @@ export interface Preferences {
   forecast: boolean
   updates: boolean
   reset_news: boolean
+  task_monitor?: {
+    codex: { enabled: boolean; approval: boolean; completion: boolean; auto_enable?: boolean }
+    sources?: Record<string, { enabled: boolean; approval: boolean; completion: boolean }>
+  }
   pricing: { enabled: boolean; periods: string[][]; weekdays: number[]; holidays: string }
   preview: boolean
   skipped: string
@@ -46,6 +55,31 @@ export interface Preferences {
   pet_show_ball: boolean
   roots: Record<string, string>
 }
+export interface Task {
+  provider?: string
+  platform?: string
+  id: string
+  session_key?: string
+  request?: string | null
+  title?: string
+  model?: string
+  effort?: string
+  total?: number | null
+  turn_total?: number | null
+  plan?: [number, number] | null
+  speed?: number | null
+  tool?: string
+  operation?: string
+  can_open?: boolean
+  project: string
+  state: 'running' | 'approval' | 'reviewing' | 'completed' | 'failed' | 'interrupted' | 'stale'
+  started: number
+  updated: number
+}
+export type CheckinReceipt =
+  | { state: 'claimed'; credits: number | null }
+  | { state: 'already' | 'unavailable' | 'pending' }
+  | { state: 'failed'; code: string }
 export interface Account {
   id: string
   provider: string
@@ -53,9 +87,9 @@ export interface Account {
   revision: string
   fields: Record<string, string>
   pinned: boolean
-  background: boolean
   profile: boolean
   legacy: boolean
+  checkin?: CheckinReceipt & { period: number; auto_attempted: boolean }
 }
 export interface Config {
   prefs: Preferences

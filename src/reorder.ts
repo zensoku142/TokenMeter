@@ -19,6 +19,7 @@ export function startReorder(
   item: Account | undefined,
   items: Account[],
   horizontal = false,
+  ring = false,
 ) {
   if (event.button !== 0 || !event.isPrimary) return
   const handle = (event.target as HTMLElement).closest('button') ?? (event.currentTarget as HTMLElement)
@@ -114,7 +115,7 @@ export function startReorder(
     target?.removeAttribute('data-drop')
     if (sorting && e?.type === 'pointerup') {
       const drop = items.find((a) => a.id === target?.dataset.entry)
-      if (drop && item) void reorderEntries(items, item, drop)
+      if (drop && item) void reorderEntries(items, item, drop, ring)
     }
   }
   const cancel = () => finish()

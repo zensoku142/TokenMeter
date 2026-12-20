@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, State};
 
 type Values = BTreeMap<String, String>;
 pub type Shared = Arc<Store>;
-pub const PROVIDERS: [&str; 9] = [
+pub const PROVIDERS: [&str; 11] = [
     "codex",
     "claude",
     "cursor",
@@ -21,6 +21,8 @@ pub const PROVIDERS: [&str; 9] = [
     "nayuto",
     "openai",
     "workbuddy",
+    "trae",
+    "qoder",
 ];
 
 fn secret_fields(provider: &str) -> &'static [&'static str] {
@@ -31,6 +33,8 @@ fn secret_fields(provider: &str) -> &'static [&'static str] {
         "nayuto" => &["AUTH"],
         "mimo" => &["COOKIE", "API_PLATFORM_PH"],
         "workbuddy" => &["COOKIE"],
+        "trae" => &["SESSION"],
+        "qoder" => &["PAT"],
         _ => &[],
     }
 }
@@ -72,9 +76,13 @@ pub struct Account {
     pub revision: String,
     pub fields: Values,
     pub pinned: bool,
+    // 旧版 2.0 读取配置时要求此字段。仅在保存时兼容旧格式，不再读取独立的采集开关。
+    #[serde(skip_deserializing)]
     pub background: bool,
     pub legacy: bool,
     pub profile: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkin: Option<crate::providers::credits::CheckinRecord>,
 }
 impl Account {
     fn credential_key(&self, field: &str) -> String {
@@ -130,6 +138,8 @@ pub struct Prefs {
     pub extra_pins: Option<Vec<String>>,
     pub ring_follow_theme: bool,
     pub ring_color: String,
+    pub ring_colors: Values,
+    pub ring_segmented: bool,
     pub ring_width: u32,
     pub floating: String,
     pub size: u32,
@@ -138,6 +148,9 @@ pub struct Prefs {
     pub auto_collapse: bool,
     pub autostart: bool,
     pub interval: u64,
+    pub auto_checkin: bool,
+    pub checkin_time: String,
+    pub checkin_weekdays: Vec<u32>,
     pub multi: bool,
     pub cc_switch: bool,
     pub alerts: bool,
@@ -149,6 +162,7 @@ pub struct Prefs {
     pub forecast: bool,
     pub updates: bool,
     pub reset_news: bool,
+    pub task_monitor: crate::tasks::Preferences,
     pub pricing: crate::notices::Pricing,
     pub preview: bool,
     pub skipped: String,
@@ -187,6 +201,8 @@ impl Default for Prefs {
             extra_pins: None,
             ring_follow_theme: true,
             ring_color: "#2F72E8".into(),
+            ring_colors: Values::new(),
+            ring_segmented: true,
             ring_width: 58,
             floating: "ball".into(),
             size: 88,
@@ -195,6 +211,9 @@ impl Default for Prefs {
             auto_collapse: true,
             autostart: false,
             interval: 60,
+            auto_checkin: false,
+            checkin_time: "10:05".into(),
+            checkin_weekdays: (0..7).collect(),
             multi: false,
             cc_switch: true,
             alerts: false,
@@ -206,6 +225,7 @@ impl Default for Prefs {
             forecast: false,
             updates: true,
             reset_news: false,
+            task_monitor: Default::default(),
             pricing: Default::default(),
             preview: false,
             skipped: String::new(),
@@ -228,10 +248,22 @@ pub struct Config {
 }
 impl Config {
     pub fn enabled(&self, account: &Account) -> bool {
-        (!account.profile || self.prefs.multi)
+        account.pinned
+            && (!account.profile || self.prefs.multi)
             && (!account.fields.contains_key("CC_SWITCH_ACCOUNT_ID") || self.prefs.cc_switch)
     }
-    fn ensure_active(&mut self) {
+    pub fn enabled_revision(&self, id: &str, revision: &str) -> bool {
+        self.accounts
+            .iter()
+            .any(|a| a.id == id && a.revision == revision && self.enabled(a))
+    }
+    fn normalize(&mut self) {
+        self.prefs
+            .ring_colors
+            .retain(|id, _| self.accounts.iter().any(|a| &a.id == id));
+        for account in &mut self.accounts {
+            account.background = account.pinned;
+        }
         if !self
             .accounts
             .iter()
@@ -444,7 +476,6 @@ fn legacy(dir: &Path) -> Config {
             fields,
             legacy: true,
             revision: id(),
-            background: contains(&old["BACKGROUND_PROVIDER_IDS"], provider),
             pinned: p.provider_order.iter().any(|id| id == provider),
             ..Default::default()
         });
@@ -496,7 +527,8 @@ fn legacy(dir: &Path) -> Config {
                         .map(|v| (field.into(), v.into()))
                 })
                 .collect();
-            let background = contains(&old["BACKGROUND_PROFILE_IDS"], &identifier);
+            // 1.x 的额外账户没有独立的显示开关，沿用原先的细环选择。
+            let pinned = contains(&old["BACKGROUND_PROFILE_IDS"], &identifier);
             accounts.push(Account {
                 id: identifier,
                 name: get("name"),
@@ -504,9 +536,9 @@ fn legacy(dir: &Path) -> Config {
                 fields,
                 legacy: true,
                 revision,
-                background,
-                pinned: background,
+                pinned,
                 profile: true,
+                ..Default::default()
             });
         }
     }
@@ -521,9 +553,7 @@ fn legacy(dir: &Path) -> Config {
             .cloned()
             .collect(),
     );
-    let mut config = Config { prefs: p, accounts };
-    config.ensure_active();
-    config
+    Config { prefs: p, accounts }
 }
 
 pub struct Store {
@@ -567,6 +597,13 @@ impl Store {
         } else {
             legacy(&dir)
         };
+        // 已存的当前账户可能处于隐藏状态，启动时也要选取可见账户。
+        config.normalize();
+        for account in &mut config.accounts {
+            if let Some(record) = &mut account.checkin {
+                record.recover_interrupted();
+            }
+        }
         // 旧的胶囊样式已移除，加载后映射到悬浮球，避免下次保存其他设置时校验失败。
         if config.prefs.floating == "pill" {
             config.prefs.floating = "ball".into();
@@ -620,7 +657,26 @@ impl Store {
         let mut state = self.config.lock().map_err(|_| "设置不可用")?;
         let mut next = state.clone();
         edit(&mut next)?;
-        next.ensure_active();
+        next.normalize();
+        let tasks_changed = crate::tasks::AVAILABLE
+            && next.prefs.task_monitor.codex.enabled != state.prefs.task_monitor.codex.enabled;
+        let sources_changed = crate::tasks::AVAILABLE
+            && next.prefs.task_monitor.sources != state.prefs.task_monitor.sources;
+        let sources_inbox = if sources_changed {
+            crate::tasks::sources::prepare(
+                app,
+                &next.prefs.task_monitor,
+                Some(&state.prefs.task_monitor),
+            )?
+        } else {
+            None
+        };
+        // 先确认扩展可用，保存失败时自动释放尚未启用的接收端。
+        let inbox = if tasks_changed && next.prefs.task_monitor.codex.enabled {
+            Some(crate::tasks::open(app)?)
+        } else {
+            None
+        };
         if next.prefs.autostart != state.prefs.autostart {
             autostart(next.prefs.autostart)?;
         }
@@ -631,7 +687,13 @@ impl Store {
             return Err(error);
         }
         *state = next;
-        for label in ["main", "floating", "ring-details"] {
+        if tasks_changed {
+            crate::tasks::configure(app, inbox);
+        }
+        if sources_changed {
+            crate::tasks::sources::configure(app, &state.prefs.task_monitor, sources_inbox);
+        }
+        for label in ["main", "floating", "ring-details", "task-dock"] {
             let _ = app.emit_to(label, "configuration", &*state);
         }
         Ok(())
@@ -663,12 +725,19 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
     store.update(&app, |config| {
         let mut v = serde_json::to_value(&config.prefs).map_err(|_| "设置异常")?;
         for (key, value) in patch.as_object().ok_or("设置格式无效")? {
+            if !crate::tasks::AVAILABLE && key == "task_monitor" {
+                continue;
+            }
             if v.get(key).is_none() {
                 return Err("未知设置".into());
             }
             v[key] = value.clone();
         }
-        let p: Prefs = serde_json::from_value(v).map_err(|_| "设置格式无效")?;
+        let mut p: Prefs = serde_json::from_value(v).map_err(|_| "设置格式无效")?;
+        // 只有安装扩展能安排首次自动开启，普通设置写入不可重新安排。
+        let previous = &config.prefs.task_monitor.codex;
+        p.task_monitor.codex.auto_enable =
+            previous.auto_enable && previous.enabled == p.task_monitor.codex.enabled;
         if !p.pricing.valid()
             || p.pets.len() > 36
             || p.pets
@@ -687,8 +756,9 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
             || !(1..=60).contains(&p.minute_interval)
             || !matches!(p.minute_chart.as_str(), "bar" | "line")
             || !(40..=120).contains(&p.ring_width)
-            || [&p.light_accent, &p.dark_accent, &p.ring_color]
-                .iter()
+            || [&p.light_accent, &p.dark_accent, &p.ring_color, &p.accent]
+                .into_iter()
+                .chain(p.ring_colors.values().filter(|c| c.as_str() != "auto"))
                 .any(|color| {
                     color.len() != 7
                         || !color.starts_with('#')
@@ -696,10 +766,10 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
                 })
             || !matches!(p.floating.as_str(), "ball" | "light_ring" | "hidden")
             || !matches!(p.theme.as_str(), "dark" | "light" | "system")
-            || p.accent.len() != 7
-            || !p.accent.starts_with('#')
-            || !p.accent[1..].bytes().all(|c| c.is_ascii_hexdigit())
-            || [&p.quiet_start, &p.quiet_end]
+            || p.checkin_time.len() != 5
+            || p.checkin_weekdays.is_empty()
+            || p.checkin_weekdays.iter().any(|day| *day > 6)
+            || [&p.quiet_start, &p.quiet_end, &p.checkin_time]
                 .iter()
                 .any(|s| chrono::NaiveTime::parse_from_str(s, "%H:%M").is_err())
         {
@@ -716,7 +786,6 @@ pub fn account_options(
     store: State<Shared>,
     id: String,
     pinned: Option<bool>,
-    background: Option<bool>,
     position: Option<usize>,
 ) -> Result<(), String> {
     store.update(&app, |config| {
@@ -728,9 +797,6 @@ pub fn account_options(
         let mut item = config.accounts.remove(index);
         if let Some(p) = pinned {
             item.pinned = p
-        }
-        if let Some(b) = background {
-            item.background = b
         }
         config
             .accounts
@@ -784,6 +850,7 @@ pub fn save_connection(
             .map(|(k, v)| (k.clone(), v.trim().into()))
             .collect();
         account.revision = id();
+        account.checkin = None;
         account.legacy = false;
         let old = previous.as_ref().map(Account::values).unwrap_or_default();
         created = Some(account.clone());
@@ -808,7 +875,9 @@ pub fn save_connection(
             if let Some(pins) = config.prefs.extra_pins.as_mut() {
                 pins.retain(|id| id != &provider);
             }
-            config.prefs.active = account.id.clone();
+            if account.pinned {
+                config.prefs.active = account.id.clone();
+            }
             config.accounts.push(account)
         }
         Ok(())
@@ -842,6 +911,90 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn rail_preferences_support_old_settings_and_follow_account_ids() {
+        let mut config: Config = serde_json::from_value(json!({
+            "prefs":{"ring_color":"#778899"},
+            "accounts":[{"id":"profile-1","provider":"codex","name":"","revision":"r",
+                "fields":{},"pinned":false,"background":false,"profile":true,"legacy":false}]
+        }))
+        .unwrap();
+        assert!(config.prefs.ring_segmented);
+        assert!(config.prefs.ring_colors.is_empty());
+        config.prefs.ring_segmented = false;
+        config
+            .prefs
+            .ring_colors
+            .insert("profile-1".into(), "auto".into());
+        config
+            .prefs
+            .ring_colors
+            .insert("deleted".into(), "#FF99AA".into());
+        config.normalize();
+        let saved: Prefs =
+            serde_json::from_value(serde_json::to_value(config.prefs).unwrap()).unwrap();
+        assert!(!saved.ring_segmented);
+        assert_eq!(saved.ring_color, "#778899");
+        assert_eq!(saved.ring_colors.len(), 1);
+        assert_eq!(saved.ring_colors["profile-1"], "auto");
+    }
+
+    #[test]
+    fn display_controls_collection_even_with_conflicting_old_settings() {
+        let account = |provider: &str, pinned: bool| {
+            json!({"id":provider,"provider":provider,"name":"","revision":"r","fields":{},
+                "pinned":pinned,"background":!pinned,"profile":false,"legacy":false})
+        };
+        let mut config: Config = serde_json::from_value(json!({
+            "prefs":{"active":"antigravity"},
+            "accounts":[account("antigravity",false),account("codex",true),
+                        account("workbuddy",false),account("openai",true)]
+        }))
+        .unwrap();
+        config.normalize();
+        assert_eq!(config.prefs.active, "codex");
+        for style in ["ball", "light_ring", "hidden"] {
+            config.prefs.floating = style.into();
+            let enabled: Vec<_> = config.accounts.iter().map(|a| config.enabled(a)).collect();
+            assert_eq!(enabled, [false, true, false, true]);
+        }
+        config.accounts[3].pinned = false;
+        config.normalize();
+        assert!(!config.enabled(&config.accounts[3]));
+        config.accounts[1].pinned = false;
+        config.normalize();
+        assert!(config.prefs.active.is_empty());
+        assert!(!config.accounts.iter().any(|a| config.enabled(a)));
+        config.accounts[0].pinned = true;
+        config.normalize();
+        assert_eq!(config.prefs.active, "antigravity");
+        // 旧版读取同一份配置时也不会恢复已隐藏账户的后台采集。
+        for a in config.accounts {
+            assert_eq!(a.background, a.pinned);
+        }
+    }
+
+    #[test]
+    fn profiles_require_their_own_display_switch_and_an_enabled_source() {
+        let mut config = Config::default();
+        let mut profile = Account {
+            profile: true,
+            pinned: true,
+            ..Default::default()
+        };
+        assert!(!config.enabled(&profile));
+        config.prefs.multi = true;
+        assert!(config.enabled(&profile));
+        profile
+            .fields
+            .insert("CC_SWITCH_ACCOUNT_ID".into(), "a".into());
+        config.prefs.cc_switch = false;
+        assert!(!config.enabled(&profile));
+        config.prefs.cc_switch = true;
+        profile.pinned = false;
+        assert!(!config.enabled(&profile));
+    }
+
+    #[test]
     fn imports_only_public_fields_preserving_legacy_order() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
@@ -868,7 +1021,8 @@ mod tests {
             json!([profile, profile]).to_string(),
         )
         .unwrap();
-        let config = legacy(dir);
+        let mut config = legacy(dir);
+        config.normalize();
         assert_eq!(config.prefs.active, "claude");
         assert_eq!(config.prefs.provider_order, ["claude", "codex"]);
         assert_eq!(config.prefs.ring_order, ["codex", "claude"]);
@@ -882,7 +1036,7 @@ mod tests {
         assert_eq!(config.prefs.dark_transparency, 20);
         assert_eq!(config.accounts.len(), 3);
         assert_eq!(config.accounts[0].id, "claude");
-        assert!(config.accounts[1].background);
+        assert!(config.enabled(&config.accounts[1]));
         assert_eq!(config.accounts[2].fields["WEB_MAGPIE_USER"], "example");
         assert!(!serde_json::to_string(&config)
             .unwrap()

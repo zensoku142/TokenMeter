@@ -19,6 +19,11 @@ fn site(id: &str) -> Result<Site, String> {
             usage: "https://platform.xiaomimimo.com/api/v1/balance",
             domains: &["xiaomimimo.com", "xiaomi.com", "mi.com"],
         }),
+        "trae" => Ok(Site {
+            dashboard: "https://www.trae.cn/dashboard#usage",
+            usage: "https://api.trae.cn/cloudide/api/v3/common/GetUserToken",
+            domains: &["trae.cn", "doubao.com", "feishu.cn", "qq.com"],
+        }),
         "workbuddy" => Ok(Site {
             dashboard: "https://www.workbuddy.cn/profile/plans-usage",
             usage: "https://www.workbuddy.cn/billing/meter/get-user-resource-summary",
@@ -147,22 +152,34 @@ pub async fn finish_login(
     let window = app.get_webview_window(&label).ok_or("请重新打开登录窗口")?;
     let destination: Url = site.usage.parse().map_err(|_| "登录地址无效")?;
     let page = window.url().map_err(|_| "登录页不可用")?;
-    if page.origin() != destination.origin() {
+    let dashboard: Url = site.dashboard.parse().map_err(|_| "登录地址无效")?;
+    if page.origin() != dashboard.origin() {
         return Err("请先在独立窗口完成平台登录".into());
     }
-    // 仅在用户点击完成后使用本次登录的同源会话验证余额。只把验证结果返回面板。
+    // 仅在用户确认后读取平台接口对应的会话。TRAE 的用量页与接口分属两个子域。
     let cookies = window
         .cookies_for_url(destination)
         .map_err(|_| "无法获取本次会话")?;
-    let cookie = cookies
-        .iter()
-        .map(|c| format!("{}={}", c.name(), c.value()))
-        .collect::<Vec<_>>()
-        .join("; ");
+    let (key, cookie) = if provider == "trae" {
+        let session = cookies.iter().find(|c| c.name() == "X-Cloudide-Session");
+        (
+            "SESSION",
+            session.map(|c| c.value().to_owned()).unwrap_or_default(),
+        )
+    } else {
+        (
+            "COOKIE",
+            cookies
+                .iter()
+                .map(|c| format!("{}={}", c.name(), c.value()))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    };
     if cookie.is_empty() {
         return Err("请先在独立窗口完成平台登录".into());
     }
-    let mut fields = BTreeMap::from([("COOKIE".into(), cookie)]);
+    let mut fields = BTreeMap::from([(key.into(), cookie)]);
     if provider == "workbuddy" {
         fields.insert("USER_AGENT".into(), AGENT.into());
     }

@@ -48,23 +48,36 @@ fn scan_performance() {
         size += body.len();
         fs::write(dir.join(format!("{n}.jsonl")), body).unwrap();
     }
-    let mut times = [Vec::new(), Vec::new(), Vec::new()];
+    let mut times = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for repeat in 0..5 {
         let mut scanner = Scanner::default();
         for (index, values) in times.iter_mut().enumerate() {
-            if index == 2 {
+            if index >= 2 {
                 let mut file = fs::OpenOptions::new()
                     .append(true)
                     .open(dir.join("0.jsonl"))
                     .unwrap();
-                file.write_all(turn(201 + repeat).as_bytes()).unwrap();
+                let line = if index == 2 {
+                    event(
+                        2010 + repeat * 10,
+                        "event_msg",
+                        json!({"type":"task_started"}),
+                    )
+                } else {
+                    turn(201 + repeat)
+                };
+                file.write_all(line.as_bytes()).unwrap();
             }
+            let previous = scanner.rows.as_ptr();
             let start = Instant::now();
             scanner.scan(&roots);
             values.push(start.elapsed().as_micros());
+            if matches!(index, 1 | 2) {
+                assert_eq!(scanner.rows.as_ptr(), previous, "无新用量不应重建排序索引");
+            }
             assert_eq!(
                 scanner.rows.len(),
-                20000 + repeat as usize + usize::from(index == 2)
+                20000 + repeat as usize + usize::from(index == 3)
             );
             assert_eq!(
                 scanner.rows.iter().map(|row| row.total).sum::<u64>(),
@@ -74,7 +87,10 @@ fn scan_performance() {
         }
     }
     println!("{size} bytes, 100 sessions");
-    for (name, mut values) in ["first", "unchanged", "append"].into_iter().zip(times) {
+    for (name, mut values) in ["first", "unchanged", "context", "append"]
+        .into_iter()
+        .zip(times)
+    {
         values.sort();
         println!("{name} median {} us ({values:?})", values[2]);
     }
@@ -148,6 +164,35 @@ fn incremental_scan_waits_for_newline_and_deduplicates_archive() {
     assert!(book.by_name("xl/worksheets/sheet2.xml").is_ok());
 }
 #[test]
+fn reading_in_chunks_matches_a_fresh_scan_after_every_append() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("projects");
+    fs::create_dir(&folder).unwrap();
+    let roots = BTreeMap::from([("claude".into(), root.path().to_owned())]);
+    let mut file = File::create(folder.join("usage.jsonl")).unwrap();
+    let mut scanner = Scanner::default();
+    // 同一条消息先重放、再增加用量，事件总数不变时也必须更新读数。
+    for (id, n) in [(1, 5), (1, 5), (1, 9), (2, 4), (1, 3)] {
+        let line = format!(
+            "{}\r\n",
+            json!({
+                "type": "assistant", "timestamp": format!("2026-11-02T12:31:0{id}Z"),
+                "message": {"model":"模型", "id":id.to_string(), "usage":{"input_tokens":n}}
+            })
+        );
+        for chunk in line.as_bytes().chunks(17) {
+            file.write_all(chunk).unwrap();
+            scanner.scan(&roots);
+            let mut fresh = Scanner::default();
+            fresh.scan(&roots);
+            assert_eq!(scanner.errors, fresh.errors);
+            let totals = |s: &Scanner| s.rows.iter().map(|r| (r.at, r.total)).collect::<Vec<_>>();
+            assert_eq!(totals(&scanner), totals(&fresh));
+        }
+    }
+    assert_eq!(scanner.rows.iter().map(|r| r.total).sum::<u64>(), 13);
+}
+#[test]
 fn claude_cache_and_replay() {
     for a in [1, 10, 50] {
         for b in [1, 20, 60] {
@@ -167,6 +212,27 @@ fn gemini_cache_is_included() {
     let mut source = Source::default();
     source.record("gemini",&json!({"type":"gemini","timestamp":"2026-11-02T12:31:02Z","id":"a","tokens":{"input":100,"cached":30,"output":15,"thoughts":5}})).unwrap();
     assert_eq!(source.events["a"].total, 120);
+}
+#[test]
+fn first_token_must_fall_inside_the_request_even_near_integer_limits() {
+    for start in [-1000, 0, 1000] {
+        for first in [start - 1, start, start + 500, start + 501, i64::MAX] {
+            let mut timing = Timing {
+                started: Some(start),
+                first: Some(first),
+                ..Default::default()
+            };
+            let mut row = Row {
+                at: start + 500,
+                ..Default::default()
+            };
+            timing.finish(&mut row);
+            assert_eq!(
+                row.first,
+                (start..=row.at).contains(&first).then(|| first - start)
+            );
+        }
+    }
 }
 #[test]
 fn codex_prefers_last_usage_and_excludes_tool_wait() {

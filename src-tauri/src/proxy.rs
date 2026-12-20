@@ -8,7 +8,7 @@ struct System {
     bypass: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Setting {
     proxy: Option<String>,
     bypass: Option<String>,
@@ -16,14 +16,6 @@ pub struct Setting {
 impl Setting {
     fn new(proxy: Option<String>, bypass: Option<String>) -> Self {
         Self { proxy, bypass }
-    }
-    /// 缓存客户端时用于判断生效配置是否变化；系统代理开关或端口改变后需重建连接。
-    pub fn key(&self) -> String {
-        format!(
-            "{}\n{}",
-            self.proxy.as_deref().unwrap_or(""),
-            self.bypass.as_deref().unwrap_or("")
-        )
     }
     pub fn apply(&self, builder: ClientBuilder) -> ClientBuilder {
         let Some(url) = &self.proxy else {
@@ -45,12 +37,7 @@ impl Setting {
         let https = env("HTTPS_PROXY").or_else(|| env("https_proxy"));
         let all = env("ALL_PROXY").or_else(|| env("all_proxy"));
         let no = env("NO_PROXY").or_else(|| env("no_proxy"));
-        resolve_with(
-            https.as_deref(),
-            all.as_deref(),
-            no.as_deref(),
-            read_system(),
-        )
+        resolve_with(https.as_deref(), all.as_deref(), no.as_deref(), read_system)
     }
 }
 
@@ -84,7 +71,7 @@ fn resolve_with(
     https_proxy: Option<&str>,
     all_proxy: Option<&str>,
     no_proxy: Option<&str>,
-    system: System,
+    system: impl FnOnce() -> System,
 ) -> Setting {
     let env_proxy = https_proxy
         .and_then(normalize_proxy)
@@ -93,6 +80,7 @@ fn resolve_with(
     if let Some(proxy) = env_proxy {
         return Setting::new(Some(proxy), env_bypass);
     }
+    let system = system();
     if !system.enabled {
         return Setting::default();
     }
@@ -121,16 +109,16 @@ fn proxy_from_server(server: &str) -> Option<String> {
                     continue;
                 }
                 match key.trim().to_ascii_lowercase().as_str() {
-                    "https" => https = Some(value.to_owned()),
-                    "http" => http = Some(value.to_owned()),
+                    "https" => https = Some(value),
+                    "http" => http = Some(value),
                     _ => {}
                 }
             }
-            None if common.is_none() => common = Some(part.to_owned()),
+            None if common.is_none() => common = Some(part),
             None => {}
         }
     }
-    normalize_proxy(&https.or(common).or(http)?)
+    normalize_proxy(https.or(common).or(http)?)
 }
 
 fn normalize_proxy(raw: &str) -> Option<String> {
@@ -187,89 +175,65 @@ mod tests {
 
     #[test]
     fn windows_proxy_forms_and_bypass_are_normalized() {
-        let plain = resolve_with(
-            None,
-            None,
-            None,
-            system(true, " 127.0.0.1:7890 ", r"<local>;*.openai.com;localhost"),
-        );
+        let plain = resolve_with(None, None, None, || {
+            system(true, " 127.0.0.1:7890 ", r"<local>;*.openai.com;localhost")
+        });
         assert_eq!(plain.proxy.as_deref(), Some("http://127.0.0.1:7890/"));
         assert_eq!(
             plain.bypass.as_deref(),
             Some("localhost,127.0.0.1,::1,openai.com")
         );
 
-        let scoped = resolve_with(
-            None,
-            None,
-            None,
+        let scoped = resolve_with(None, None, None, || {
             system(
                 true,
                 "http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:1080",
                 "",
-            ),
-        );
+            )
+        });
         assert_eq!(scoped.proxy.as_deref(), Some("http://127.0.0.1:7891/"));
 
-        let http_only = resolve_with(None, None, None, system(true, "http=127.0.0.1:7890", ""));
+        let http_only = resolve_with(None, None, None, || system(true, "http=127.0.0.1:7890", ""));
         assert_eq!(http_only.proxy.as_deref(), Some("http://127.0.0.1:7890/"));
     }
 
     #[test]
     fn disabled_or_invalid_proxy_falls_back_to_direct() {
-        assert_eq!(
-            resolve_with(None, None, None, system(false, "127.0.0.1:7890", "")).proxy,
-            None
-        );
-        assert_eq!(
-            resolve_with(None, None, None, system(true, "socks=127.0.0.1:1080", "")).proxy,
-            None
-        );
-        assert_eq!(
-            resolve_with(None, None, None, system(true, "not a proxy", "")).proxy,
-            None
-        );
+        for (enabled, server) in [
+            (false, "127.0.0.1:7890"),
+            (true, "socks=127.0.0.1:1080"),
+            (true, "not a proxy"),
+        ] {
+            let direct = resolve_with(None, None, None, || system(enabled, server, ""));
+            assert_eq!(direct, Setting::default());
+        }
     }
 
     #[test]
-    fn env_proxy_overrides_system_and_keeps_its_bypass() {
-        let setting = resolve_with(
-            Some("http://127.0.0.1:8888/"),
-            Some("http://127.0.0.1:9999/"),
-            Some("example.com, .internal"),
-            system(true, "127.0.0.1:7890", "<local>"),
-        );
-        assert_eq!(setting.proxy.as_deref(), Some("http://127.0.0.1:8888/"));
-        assert_eq!(setting.bypass.as_deref(), Some("example.com,.internal"));
-
-        let all = resolve_with(
-            None,
-            Some("127.0.0.1:9999"),
-            None,
-            system(true, "127.0.0.1:7890", ""),
-        );
-        assert_eq!(all.proxy.as_deref(), Some("http://127.0.0.1:9999/"));
-
-        let no_proxy = resolve_with(
-            None,
-            None,
-            Some("example.com"),
-            system(true, "127.0.0.1:7890", "<local>"),
-        );
-        assert_eq!(no_proxy.proxy.as_deref(), Some("http://127.0.0.1:7890/"));
-        assert_eq!(no_proxy.bypass.as_deref(), Some("example.com"));
-    }
-
-    #[test]
-    fn invalid_env_proxy_falls_back_to_system_then_direct() {
-        let setting = resolve_with(
-            Some("socks5://127.0.0.1:1080"),
-            None,
-            None,
-            system(true, "127.0.0.1:7890", ""),
-        );
-        assert_eq!(setting.proxy.as_deref(), Some("http://127.0.0.1:7890/"));
-        let direct = resolve_with(Some("bad proxy"), None, None, System::default());
-        assert_eq!(direct.proxy, None);
+    fn proxy_priority_and_bypass_follow_the_first_valid_source() {
+        let https = "http://127.0.0.1:8888/";
+        let all = "http://127.0.0.1:9999/";
+        let os = "http://127.0.0.1:7890/";
+        for h in [None, Some("socks5://localhost:1080"), Some(https)] {
+            for a in [None, Some("bad proxy"), Some(all)] {
+                for enabled in [false, true] {
+                    for bypass in [None, Some("example.com, .internal")] {
+                        let env = h.filter(|v| *v == https).or(a.filter(|v| *v == all));
+                        let setting = resolve_with(h, a, bypass, || {
+                            assert!(env.is_none(), "有效环境代理不应读取注册表");
+                            system(enabled, os, "<local>")
+                        });
+                        let expected = env.or(enabled.then_some(os));
+                        assert_eq!(setting.proxy.as_deref(), expected);
+                        let exceptions = match (expected, bypass, env) {
+                            (None, _, _) | (_, None, Some(_)) => None,
+                            (_, Some(_), _) => Some("example.com,.internal"),
+                            _ => Some("localhost,127.0.0.1,::1"),
+                        };
+                        assert_eq!(setting.bypass.as_deref(), exceptions);
+                    }
+                }
+            }
+        }
     }
 }

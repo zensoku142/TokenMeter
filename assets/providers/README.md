@@ -21,6 +21,8 @@ directory. The complete upstream copyright and license notice is retained in
 | `gemini-color.svg` | Gemini / Antigravity / Code Assist |
 | `bailian-color.svg` | Alibaba Cloud Bailian (asset prepared for future support) |
 | `openai.svg` | Codex / OpenAI API |
+| `trae-color.svg` | TRAE CN |
+| `qoder.svg` | Qoder CN |
 | `workbuddy.svg` | WorkBuddy; official website icon, with its own source noted below |
 
 The renderer preserves the SVG viewBox proportions and literal brand colors/gradients.

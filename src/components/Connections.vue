@@ -9,6 +9,7 @@ import { startReorder } from '../reorder'
 import {
   choose,
   config,
+  creditProviders,
   active,
   error,
   icon,
@@ -117,6 +118,8 @@ const definitions: Record<string, string[]> = {
   ],
   openai: ['AUTH', 'ORGANIZATION'],
   workbuddy: ['COOKIE', 'USER_AGENT'],
+  trae: ['SESSION'],
+  qoder: ['PAT'],
   mimo: ['COOKIE', 'API_PLATFORM_PH'],
   nayuto: ['AUTH'],
   deepseek: ['API_KEY', 'AUTH', 'COOKIE'],
@@ -133,6 +136,8 @@ const fieldNames: Record<string, string> = {
   AUTH: 'Authorization',
   ORGANIZATION: 'OpenAI-Organization',
   COOKIE: 'Cookie',
+  SESSION: 'X-Cloudide-Session',
+  PAT: '个人访问令牌（PAT）',
   USER_AGENT: 'User-Agent',
   API_PLATFORM_PH: 'api-platform_ph',
   API_KEY: 'API Key',
@@ -145,12 +150,15 @@ const hints: Record<string, string> = {
     '桌面版未运行时，可通过已登录的 Antigravity CLI（agy）独立查询额度。也可指定用量快照或 Magpie 账号。',
   deepseek: '仅查余额可使用官方 API Key。查询消费摘要需要平台授权。',
   workbuddy: '请使用同一次登录的 Cookie 和浏览器标识。',
+  trae: '授权后可查积分。签到时会读取本机 TRAE CN 客户端的设备号。',
+  qoder: '请在 Qoder CN 的“设置 → 个人访问令牌”创建令牌，用于查询积分和签到。',
   mimo: '请填写小米 MiMo 平台 Cookie。已包含 api-platform_ph 时可留空第二项。',
   openai: '登录后选择组织，等待账单页显示余额，再回来验证并保存。也可手动填写两项凭据。',
   nayuto: '使用你自己的 NayutoAI 平台授权。',
 }
 const secret = (k: string) =>
-  ['AUTH', 'ORGANIZATION', 'COOKIE', 'API_KEY', 'ACCESS_TOKEN', 'API_PLATFORM_PH'].includes(k)
+  ['AUTH', 'ORGANIZATION', 'COOKIE', 'SESSION', 'PAT', 'API_KEY', 'ACCESS_TOKEN', 'API_PLATFORM_PH']
+    .includes(k)
 const isPath = (k: string) => k.endsWith('_FILE') || ['HOME', 'GLOBAL_STORAGE'].includes(k)
 const aliases: Record<string, string> = {
   deepseek: '深度求索 深度搜索',
@@ -160,7 +168,9 @@ const aliases: Record<string, string> = {
   nayuto: 'Nayuto AI 中转 聚合',
   claude: 'Anthropic Claude Code 克劳德 编程',
   openai: 'ChatGPT Open AI 开放平台',
-  workbuddy: '腾讯 Buddy AI 积分',
+  workbuddy: '腾讯 Buddy AI 积分 签到',
+  trae: '字节跳动 Trae Work Solo 积分 签到',
+  qoder: '阿里 通义灵码 积分 签到',
   antigravity: 'Google Gemini CLI Gemini Web Code Assist Magpie agy 谷歌 反重力 双子座 网页版',
 }
 function matches(a: Account) {
@@ -221,6 +231,7 @@ function handleListKey(e: KeyboardEvent) {
   }
 }
 const formLocal = computed(() => ['codex', 'cursor', 'claude', 'antigravity'].includes(provider.value))
+const verifyOnSave = computed(() => ['openai', 'trae', 'qoder'].includes(provider.value))
 const builtIn = computed(() => !!current.value?.fields.CC_SWITCH_ACCOUNT_ID)
 const endpoints: Record<string, string> = {
   deepseek: 'https://platform.deepseek.com',
@@ -286,9 +297,8 @@ function edit(account?: Account, id = '', add = false) {
   page.value = 'connections'
 }
 function setSource(event: Event) {
-  const source = (event.target as HTMLSelectElement).value
-  if (source) fields.value.ANTIGRAVITY_SOURCE = source
-  else delete fields.value.ANTIGRAVITY_SOURCE
+  // 测试连接会合并旧配置。切回自动时用空值显式覆盖已保存的来源。
+  fields.value.ANTIGRAVITY_SOURCE = (event.target as HTMLSelectElement).value
   verified.value = false
 }
 function selectSource(id: string) {
@@ -298,6 +308,10 @@ function selectSource(id: string) {
   edit(existing, id, adding.value)
 }
 function selectAccount(a: Account) {
+  if (page.value !== 'connections' && !a.pinned) {
+    notify('请先打开该账户的“显示”开关')
+    return
+  }
   close()
   if (page.value === 'connections') edit(a)
   else void choose(a)
@@ -319,7 +333,7 @@ async function browse(k: string) {
 }
 async function submit() {
   if (saving.value || signingIn.value) return
-  if (provider.value === 'openai' && !verified.value) {
+  if (verifyOnSave.value && !verified.value) {
     await verify()
     if (!verified.value) return
   }
@@ -379,14 +393,14 @@ defineExpose({ open, edit, visible, cancel, close })
     <section class="card account-fields">
       <h2>{{ formLocal ? t('本机登录') : providers[provider] + ' ' + t('凭据') }}</h2>
       <p v-if="formLocal">{{ builtIn ? 'CC Switch' : t(hints[provider]) }}</p>
-      <p v-else-if="provider === 'nayuto'">{{ t(hints[provider]) }}</p>
+      <p v-else-if="['nayuto', 'qoder'].includes(provider)">{{ t(hints[provider]) }}</p>
       <button
-        v-if="['claude', 'antigravity', 'openai', 'workbuddy'].includes(provider)"
+        v-if="['claude', 'antigravity', 'openai', 'workbuddy', 'trae', 'qoder'].includes(provider)"
         class="link disclosure"
         type="button"
         @click="invoke('provider_home', { provider }).catch(notify)"
       >
-        {{ t('打开官方用量页面') }}
+        {{ t(provider === 'qoder' ? '打开 Qoder 令牌设置' : '打开官方用量页面') }}
       </button>
       <label v-if="provider === 'antigravity'">
         {{ t('额度来源') }}
@@ -451,6 +465,7 @@ defineExpose({ open, edit, visible, cancel, close })
             v-if="
               (provider === 'deepseek' && k === 'AUTH') ||
               (provider === 'openai' && k === 'ORGANIZATION') ||
+              (provider === 'trae' && k === 'SESSION') ||
               (['mimo', 'workbuddy'].includes(provider) && k === 'COOKIE')
             "
           >
@@ -471,7 +486,7 @@ defineExpose({ open, edit, visible, cancel, close })
     <p class="notice" v-if="failure">{{ failure }}</p>
     <div class="row controls">
       <button
-        v-if="!builtIn && !(provider === 'openai' && signingIn)"
+        v-if="!builtIn && !(verifyOnSave && signingIn)"
         type="button"
         class="action"
         :disabled="saving || signingIn"
@@ -481,16 +496,16 @@ defineExpose({ open, edit, visible, cancel, close })
       </button>
       <button
         v-if="
-          !builtIn && !(provider === 'openai' && signingIn) &&
+          !builtIn && !(verifyOnSave && signingIn) &&
           (!current || advanced || !formLocal || current.profile || provider === 'antigravity')
         "
         class="action"
         :disabled="saving || signingIn"
       >
-        {{ t(provider === 'openai' ? '验证并保存' : '保存并连接') }}
+        {{ t(verifyOnSave ? '验证并保存' : '保存并连接') }}
       </button>
       <label class="push"
-        >{{ t('在顶部和细环显示')
+        >{{ t('显示并自动采集')
         }}<input
           type="checkbox"
           class="switch"
@@ -498,6 +513,9 @@ defineExpose({ open, edit, visible, cancel, close })
           @change="setPinned($event, current)"
       /></label>
     </div>
+    <small v-if="creditProviders.includes(provider) && !formPinned">
+      {{ t('开启显示后，可在积分面板手动签到。') }}
+    </small>
   </form>
   <dialog
     ref="dialog"
@@ -526,7 +544,7 @@ defineExpose({ open, edit, visible, cancel, close })
         <template v-for="(group, i) in [existing, available]" :key="i">
           <div v-if="group.length" class="group heading">
             <b>{{ t(i ? '可添加' : '已配置') }} · {{ group.length }}</b>
-            <b :title="t('在顶部和细环显示')">{{ t('显示') }}</b>
+            <b :title="t('显示并自动采集')">{{ t('显示') }}</b>
           </div>
           <div
             v-for="a in group"
@@ -620,7 +638,6 @@ defineExpose({ open, edit, visible, cancel, close })
 .picker-title input {
   height: 33px;
   width: 50%;
-  background: var(--control);
 }
 .provider-list {
   overflow: auto;

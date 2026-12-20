@@ -22,10 +22,13 @@ function point(minute: number) {
     first: null as number | null,
   }
 }
-function bucket(points: Map<number, ReturnType<typeof point>>, minute: number, interval: number) {
-  const start = Math.floor(minute / interval) * interval
-  if (!points.has(start)) points.set(start, point(start))
-  return points.get(start)!
+function bucket(points: Map<number, ReturnType<typeof point>>, minute: number) {
+  let p = points.get(minute)
+  if (!p) {
+    p = point(minute)
+    points.set(minute, p)
+  }
+  return p
 }
 function chronological(points: Map<number, ReturnType<typeof point>>) {
   return [...points.values()].sort((a, b) => a.minute - b.minute)
@@ -41,7 +44,8 @@ export function activitySeries(rows: ActivityRow[], interval: number) {
     if (!(r.minute >= 0 && r.minute < 1440)) continue
     const model = r.model || 'unknown'
     const sum = r.read + r.miss + r.output
-    const p = bucket(usage, r.minute, interval)
+    const minute = Math.floor(r.minute / interval) * interval
+    const p = bucket(usage, minute)
     p.models.add(model)
     p.read += r.read
     p.miss += r.miss
@@ -59,9 +63,9 @@ export function activitySeries(rows: ActivityRow[], interval: number) {
     group.output += r.output
     group.ms += r.duration
     group.peak = Math.max(group.peak, speed)
-    const sample = bucket(group.points, r.minute, interval)
-    // 每个有效时段取末次请求；均速只在同一模型内按总输出和总耗时算。
-    if (r.at >= sample.at) {
+    const sample = bucket(group.points, minute)
+    // 有效速度一定为正。时间戳可以为负，首个样本不能和初始时间 -1 比较。
+    if (!sample.speed || r.at >= sample.at) {
       sample.at = r.at
       sample.speed = speed
       sample.first = r.first != null && r.first >= 0 && r.first <= r.duration ? r.first : null

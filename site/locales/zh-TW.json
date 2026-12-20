@@ -51,7 +51,7 @@
   "logs_desc": "按日期、專案與模型篩選 Codex、Claude Code、ZCode、Gemini CLI 與 Antigravity 的本機紀錄，匯出 Excel。日誌可能包含多個帳戶的用量。",
   "speed_desc": "Codex 和 NayutoAI 可估算模型輸出速度，含首字等待時間。",
   "desktop_title": "收起面板，額度依然可見",
-  "desktop_desc": "懸浮球顯示目前額度，細環可同時顯示多個平台。拖曳主面板不會改變它們的位置。長按細環圖示可排序，按住 Ctrl 捲動滾輪可調整寬度。",
+  "desktop_desc": "懸浮球顯示目前額度，細環可同時顯示多個平台。移動主面板不會改變它們的位置。拖曳細環可停靠在螢幕任一邊，按住 Ctrl 捲動滾輪可調整寬度。按右鍵選擇「細環排序」，使用上下箭頭或拖曳把手調整順序。",
   "pet_title": "選用桌寵擴充套件",
   "pet_desc": "在設定中單獨下載蘿莉斯、鯨魚娘或小龍娘。按兩下額度氣泡即可開啟面板。桌寵只接收顯示資料。",
   "license_note": "角色來源與授權（鯨魚娘僅限非商業用途）",
@@ -73,5 +73,5 @@
   "panel_deepseek_src": "./assets/panel-deepseek-zh-tw.webp",
   "panel_analytics_src": "./assets/panel-analytics-zh-tw.webp",
   "panel_token_speed_src": "./assets/panel-token-speed-zh-tw.webp",
-  "preview_version": "v2.0.3 正式版"
+  "preview_version": "v2.1.0 正式版"
 }

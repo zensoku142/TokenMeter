@@ -55,7 +55,8 @@ fn zcode(db: &Connection, source: &mut Source) -> rusqlite::Result<()> {
     })?;
     for result in values {
         match result {
-            Ok((id, row)) if DateTime::from_timestamp_millis(row.at).is_some() => {
+            // ZCode 沿用旧版非负毫秒时间戳约束，Chrono 本身也接受负值。
+            Ok((id, row)) if row.at >= 0 && DateTime::from_timestamp_millis(row.at).is_some() => {
                 source.put(id, row)
             }
             _ => source.errors += 1,
@@ -83,10 +84,15 @@ fn varint(bytes: &mut &[u8]) -> Option<u64> {
 enum Field<'a> {
     Int(u64),
     Bytes(&'a [u8]),
+    Fixed,
+    Missing,
 }
 fn field(mut bytes: &[u8], key: u64) -> Option<Field<'_>> {
     while !bytes.is_empty() {
         let tag = varint(&mut bytes)?;
+        if tag >> 3 == 0 {
+            return None;
+        }
         let value = match tag & 7 {
             0 => Field::Int(varint(&mut bytes)?),
             2 => {
@@ -95,13 +101,10 @@ fn field(mut bytes: &[u8], key: u64) -> Option<Field<'_>> {
                 bytes = rest;
                 Field::Bytes(value)
             }
-            1 => {
-                bytes = bytes.get(8..)?;
-                continue;
-            }
-            5 => {
-                bytes = bytes.get(4..)?;
-                continue;
+            1 | 5 => {
+                let len = if tag & 7 == 1 { 8 } else { 4 };
+                bytes = bytes.get(len..)?;
+                Field::Fixed
             }
             _ => return None,
         };
@@ -109,7 +112,7 @@ fn field(mut bytes: &[u8], key: u64) -> Option<Field<'_>> {
             return Some(value);
         }
     }
-    None
+    Some(Field::Missing)
 }
 fn bytes(data: &[u8], key: u64) -> Option<&[u8]> {
     if let Field::Bytes(b) = field(data, key)? {
@@ -118,21 +121,25 @@ fn bytes(data: &[u8], key: u64) -> Option<&[u8]> {
         None
     }
 }
-fn number(data: &[u8], key: u64) -> Option<u64> {
-    if let Field::Int(v) = field(data, key)? {
-        (v < 1 << 53).then_some(v)
-    } else {
-        None
+fn number(data: &[u8], key: u64, missing: Option<u64>) -> Option<u64> {
+    match field(data, key)? {
+        Field::Int(v) if v < 1 << 53 => Some(v),
+        Field::Missing => missing,
+        _ => None,
     }
 }
 fn generation(data: &[u8], times: &HashMap<u64, u64>, fallback: String) -> Option<(String, Row)> {
     let chat = bytes(data, 1)?;
     let usage = bytes(chat, 4)?;
-    let n = |k| number(usage, k).unwrap_or_default();
-    let read = n(5);
-    let write = n(4);
-    let input = n(2) + read + write;
-    let output = if n(3) == 0 { n(9) + n(10) } else { n(3) };
+    // 仅缺省的用量分项补零。损坏或越界的分项会使整条读数失效。
+    let count = |key| number(usage, key, Some(0));
+    let read = count(5)?;
+    let write = count(4)?;
+    let input = count(2)? + read + write;
+    let output = match count(3)? {
+        0 => count(9)? + count(10)?,
+        total => total,
+    };
     let seconds = match field(data, 2) {
         Some(Field::Int(key)) => times.get(&key).copied(),
         Some(Field::Bytes(mut packed)) => {
@@ -140,7 +147,7 @@ fn generation(data: &[u8], times: &HashMap<u64, u64>, fallback: String) -> Optio
         }
         _ => None,
     }
-    .or_else(|| number(bytes(bytes(chat, 9)?, 4)?, 1))?;
+    .or_else(|| number(bytes(bytes(chat, 9)?, 4)?, 1, None))?;
     let at = DateTime::from_timestamp(seconds as i64, 0)?.timestamp_millis();
     let model = bytes(chat, 19)
         .or_else(|| bytes(chat, 21))
@@ -177,21 +184,120 @@ fn antigravity(db: &Connection, source: &mut Source) -> rusqlite::Result<()> {
     let mut query = db.prepare("SELECT idx,metadata FROM steps WHERE length(metadata)<=1048576")?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
-        let data: Vec<u8> = row.get(1)?;
-        if let Some(seconds) = bytes(&data, 1).and_then(|b| number(b, 1)) {
-            times.insert(row.get::<_, u64>(0)?, seconds);
+        // 借用当前行的 BLOB，只隔离列类型异常的行。查询失败仍由 rows.next() 上报。
+        let (Ok(idx), Ok(data)) = (row.get::<_, u64>(0), row.get_ref(1)?.as_blob()) else {
+            source.errors += 1;
+            continue;
+        };
+        if let Some(seconds) = bytes(data, 1).and_then(|b| number(b, 1, None)) {
+            times.insert(idx, seconds);
         }
     }
     let mut query = db.prepare("SELECT idx,data FROM gen_metadata WHERE length(data)<=16777216")?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
-        let data: Vec<u8> = row.get(1)?;
-        let fallback = format!("{}:{}", source.session, row.get::<_, i64>(0)?);
-        if let Some((event, usage)) = generation(&data, &times, fallback) {
+        let (Ok(idx), Ok(data)) = (row.get::<_, i64>(0), row.get_ref(1)?.as_blob()) else {
+            source.errors += 1;
+            continue;
+        };
+        let fallback = format!("{}:{idx}", source.session);
+        if let Some((event, usage)) = generation(data, &times, fallback) {
             source.put(event, usage);
         } else {
             source.errors += 1
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_bad_rows_do_not_hide_valid_requests() {
+        let db = Connection::open_in_memory().unwrap();
+        // 前一条使用直接步骤索引，后一条使用打包索引和两个输出分项（2 + 5）。
+        db.execute_batch(
+            "CREATE TABLE steps(idx,metadata);
+             INSERT INTO steps VALUES (1,x'0A020864'), ('bad',x'0A020864'), (2,'bad');
+             CREATE TABLE gen_metadata(idx,data);
+             INSERT INTO gen_metadata VALUES
+               (1,x'0A042202100A1001'), ('bad',x'0A04220210051001'), (2,'bad'),
+               (3,x'0A0622044802500512020201');",
+        )
+        .unwrap();
+        let mut source = Source::default();
+        antigravity(&db, &mut source).unwrap();
+        assert_eq!(source.events.len(), 2);
+        assert_eq!(source.events[":1"].total, 10);
+        assert_eq!(source.events[":3"].total, 7);
+        assert_eq!(source.errors, 4);
+    }
+
+    #[test]
+    fn antigravity_rejects_invalid_counts_instead_of_substituting_zero() {
+        let times = HashMap::from([(1, 100)]);
+        for field in [2, 3, 4, 5, 9, 10] {
+            let tag = field << 3;
+            for bad in [
+                vec![tag, 128],   // 截断
+                vec![tag | 2, 0], // 错误类型
+                vec![tag | 5, 0, 0, 0, 0],
+                vec![tag, 128, 128, 128, 128, 128, 128, 128, 16], // 2^53
+            ] {
+                // 保留另一项非零用量，错误地把坏字段当成缺省值就会产生一条部分读数。
+                let n = bad.len() as u8 + 2;
+                let other = if field == 2 { 32 } else { 16 };
+                let mut data = vec![10, n + 2, 34, n, other, 1];
+                data.extend(bad);
+                data.extend([16, 1]);
+                assert!(
+                    generation(&data, &times, String::new()).is_none(),
+                    "{data:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zcode_wal_updates_keep_only_valid_completed_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cli/db/db.sqlite");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE session(id,directory);
+             INSERT INTO session VALUES ('s','project');
+             CREATE TABLE model_usage(id INTEGER PRIMARY KEY,session_id,model_id,started_at,input_tokens,
+               output_tokens,cache_read_input_tokens,cache_creation_input_tokens,
+               computed_total_tokens,status);",
+        )
+        .unwrap();
+        let mut scanner = Scanner::default();
+        let roots = BTreeMap::from([("zcode".into(), dir.path().into())]);
+        scanner.scan(&roots);
+        assert!(scanner.rows.is_empty());
+        for n in 1i64..=3 {
+            for status in ["completed", "error"] {
+                for stamp in [1_700_000_000_000, -1, i64::MAX] {
+                    for input in [n, -1] {
+                        db.execute(
+                            "INSERT INTO model_usage VALUES(NULL,'s','m',?1,?2,0,0,0,?3,?4)",
+                            (stamp, input, n, status),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            scanner.scan(&roots);
+            assert_eq!(scanner.rows.len(), n as usize);
+            assert_eq!(scanner.errors, 5 * n as usize);
+            assert_eq!(
+                scanner.rows.iter().map(|r| r.total).sum::<u64>(),
+                (n * (n + 1) / 2) as u64
+            );
+        }
+    }
 }

@@ -1,4 +1,5 @@
 import { t, locale } from './i18n'
+import { overviewDay } from './overview'
 import { computed, ref, shallowRef, watchEffect } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -14,7 +15,10 @@ export const providers: Record<string, string> = {
   nayuto: 'NayutoAI',
   openai: 'OpenAI API',
   workbuddy: 'WorkBuddy',
+  trae: 'TRAE CN',
+  qoder: 'Qoder CN',
 }
+export const creditProviders = ['workbuddy', 'trae', 'qoder']
 export const local: Record<string, string> = {
   codex: 'Codex',
   claude: 'Claude Code',
@@ -28,6 +32,9 @@ const logos = import.meta.glob('../assets/providers/*.svg', {
   query: '?url',
 })
 const files: Record<string, string> = {
+  dsh: 'deepseek-color',
+  'qoder-cn': 'qoder',
+  'trae-cn': 'trae-color',
   codex: 'openai',
   openai: 'openai',
   claude: 'claude-color',
@@ -36,6 +43,8 @@ const files: Record<string, string> = {
   antigravity: 'gemini-color',
   gemini: 'gemini-color',
   workbuddy: 'workbuddy',
+  trae: 'trae-color',
+  qoder: 'qoder',
   mimo: 'xiaomimimo',
 }
 export function icon(provider: string) {
@@ -49,7 +58,7 @@ export const accounts = computed(() =>
       (!a.profile || prefs.value.multi) && (!a.fields.CC_SWITCH_ACCOUNT_ID || prefs.value.cc_switch),
   ),
 )
-export const active = computed(() => accounts.value.find((a) => a.id === prefs.value.active))
+export const active = computed(() => accounts.value.find((a) => a.pinned && a.id === prefs.value.active))
 export const readings = ref<Record<string, Status>>({})
 export function status(a?: Account) {
   const item = a && readings.value[a.id]
@@ -61,6 +70,7 @@ interface Notices {
   peak?: boolean
   reference?: number
   estimate?: [number, number]
+  post?: { text: string; translation: string; id: string } | null
   announced?: number
   expires?: number
 }
@@ -89,12 +99,17 @@ export const surfaceLevel = computed(() => {
 })
 
 let surfaceRevision = 0
-export async function applySurface(outline: number[][] = []) {
+export async function applySurface(outline: number[][] = [], bounds?: number[]) {
   const revision = ++surfaceRevision
   const result = await invoke<'glass' | 'solid' | 'basic'>('apply_surface', {
     glass: prefs.value.glass,
     outline,
-  }).catch(() => 'basic' as const)
+    bounds,
+  }).catch((error) => {
+    // 定位失败时让悬浮窗按常规窗口 API 落位，不能把临时动画区域当作最终尺寸。
+    if (bounds) throw error
+    return 'basic' as const
+  })
   // 快速换样式或主题时较早的回调可能晚到，不能覆盖正在显示的材质。
   if (revision === surfaceRevision) material.value = result || 'basic'
 }
@@ -119,7 +134,11 @@ export async function rendered(selector: string) {
   if (!smoke) off()
   return smoke
 }
+export let tasksAvailable = false
 export async function start() {
+  if (!location.hash || location.hash === '#floating') {
+    tasksAvailable = await invoke<boolean>('tasks_available')
+  }
   await listen<Config>('configuration', (e) => (config.value = e.payload))
   await listen<[string, Status]>('reading', (e) => {
     const [id, item] = e.payload
@@ -178,10 +197,7 @@ export function choose(a: Account) {
 export function refresh(id?: string) {
   return invoke('refresh', { id }).catch(notify)
 }
-export function option(
-  a: Account,
-  options: { pinned?: boolean; background?: boolean; position?: number },
-) {
+export function option(a: Account, options: { pinned?: boolean; position?: number }) {
   return invoke('account_options', { id: a.id, ...options }).then(
     () => true,
     (e) => {
@@ -243,6 +259,7 @@ export function error(code: string) {
         DESKTOP_ERROR: t('Antigravity 暂时无法读取额度'),
         INVALID_RESPONSE: t('平台返回的数据格式异常'),
         ACCOUNT_INACTIVE: t('账户暂不可用'),
+        INVALID_PAT: t('请填写 Qoder CN 的个人访问令牌（pt- 开头）'),
         SERVER_ERROR: t('平台服务暂不可用'),
       } as Record<string, string>
     )[code] || t('获取失败，请检查账户连接')
@@ -288,7 +305,7 @@ export const platformEntries = computed(() => {
     'nayuto',
     'claude',
     'openai',
-    'workbuddy',
+    ...creditProviders,
     'antigravity',
   ]
     .filter((id) => !connected.some((a) => a.provider === id))
@@ -299,7 +316,6 @@ export const platformEntries = computed(() => {
       pinned: extraPins.value.includes(provider),
       name: '',
       fields: {},
-      background: false,
       profile: false,
       legacy: false,
     }))
@@ -308,14 +324,8 @@ export const platformEntries = computed(() => {
 export const shortcuts = computed(() =>
   platformEntries.value.filter((a) => a.pinned && (!a.revision || accounts.value.includes(a))),
 )
-export const railItems = computed(() => {
-  const visible = shortcuts.value.filter((a) => !a.profile)
-  // 额外账户随所属平台开关显示，长按排序只修改细环，不重排顶部。
-  const profiles = accounts.value.filter(
-    (a) => a.profile && a.background && visible.some((p) => p.provider === a.provider),
-  )
-  return sorted([...visible, ...profiles], prefs.value.ring_order)
-})
+// 顶部和细环共用每个账户的显示开关，细环排序仍独立保存。
+export const railItems = computed(() => sorted([...shortcuts.value], prefs.value.ring_order))
 export function reorderEntries(items: Account[], from: Account, to: Account, ring = false) {
   const key = ring ? 'ring_order' : 'provider_order'
   const ids = items.map(entryKey)
@@ -341,14 +351,13 @@ export function shortName(a: Account) {
     providers[a.provider]
   )
 }
-export function dayKey(offset = 0) {
-  const d = new Date(now.value)
+// 时钟每 15 秒更新，日历和日期筛选只需在本地日期变化时重新计算。
+const currentDay = computed(() => overviewDay(new Date(now.value)))
+export function dayKey(offset = 0, base = currentDay.value) {
+  if (!offset) return base
+  const d = new Date(base + 'T12:00:00')
   d.setDate(d.getDate() + offset)
-  return [
-    d.getFullYear(),
-    String(d.getMonth() + 1).padStart(2, '0'),
-    String(d.getDate()).padStart(2, '0'),
-  ].join('-')
+  return overviewDay(d)
 }
 export const interval = computed(() => prefs.value.minute_interval || 5)
 export const chartType = computed(() => prefs.value.minute_chart || 'bar')
