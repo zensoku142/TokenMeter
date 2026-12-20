@@ -423,11 +423,13 @@ impl Source {
 
 #[derive(Default)]
 pub struct Scanner {
+    dsh: Arc<std::sync::Mutex<crate::tasks::dsh::UsageCache>>,
     files: HashMap<(String, PathBuf), Source>,
     // 文件缓存与排序索引共享不可变读数，单次追加无需复制全部记录的模型和项目字符串。
     rows: Vec<Arc<Row>>,
     choices: std::sync::OnceLock<BTreeMap<String, report::Choices>>,
     pages: Option<report::RecordPages>,
+    daily: Option<report::DailyUsage>,
     errors: usize,
     last_scan: i64,
     scanned_roots: BTreeMap<String, PathBuf>,
@@ -451,8 +453,9 @@ impl Scanner {
         (total > 0).then_some(total)
     }
     pub fn scan(&mut self, roots: &BTreeMap<String, PathBuf>) {
-        // 翻页只复用同一次扫描的结果，重扫时也要重新读取本地时区和异常数。
+        // 只复用同一次扫描的结果，重扫时也要重新读取本地时区和异常数。
         self.pages = None;
+        self.daily = None;
         let mut next = HashMap::new();
         let mut changed = false;
         self.errors = 0;

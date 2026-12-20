@@ -7,6 +7,10 @@ fn event(kind: Kind, session: u64, turn: u64) -> Event {
         session,
         turn,
         project: "项目".into(),
+        source: None,
+        request: None,
+        model: String::new(),
+        tool: String::new(),
     }
 }
 
@@ -74,7 +78,11 @@ fn codex_event_delivery_and_notification_lifecycle() {
     assert!(m.poll(10).is_none());
     send(Kind::UserPromptSubmit).unwrap();
     send(Kind::PermissionRequest).unwrap();
-    assert_eq!(m.poll(11).unwrap(), [(Status::Approval, "项目".into())]);
+    assert_eq!(
+        m.poll(11).unwrap(),
+        [(Status::Approval, "项目".into(), format!("{:016x}", 7))]
+    );
+    assert_eq!(m.badge().approvals, 1);
     send(Kind::PermissionRequest).unwrap();
     assert!(m.poll(12).is_none());
     send(Kind::PostToolUse).unwrap();
@@ -82,7 +90,11 @@ fn codex_event_delivery_and_notification_lifecycle() {
     assert_eq!(m.rows[0].state, Status::Running);
     send(Kind::PermissionRequest).unwrap();
     send(Kind::Stop).unwrap();
-    assert_eq!(m.poll(14).unwrap(), [(Status::Completed, "项目".into())]);
+    assert_eq!(
+        m.poll(14).unwrap(),
+        [(Status::Completed, "项目".into(), format!("{:016x}", 7))]
+    );
+    assert_eq!(m.badge().active, 0);
     send(Kind::Stop).unwrap();
     send(Kind::PostToolUse).unwrap();
     assert!(m.poll(15).is_none());
@@ -108,7 +120,24 @@ fn separate_sessions_expire_without_false_completion() {
 }
 
 #[test]
+fn snapshot_only_exposes_live_work() {
+    let mut monitor = Monitor::default();
+    monitor.record(event(Kind::UserPromptSubmit, 1, 1), 1);
+    monitor.record(event(Kind::Stop, 1, 1), 2);
+    monitor.record(event(Kind::UserPromptSubmit, 2, 2), 3);
+    monitor.record(event(Kind::PermissionRequest, 3, 3), 4);
+    assert_eq!(
+        monitor.active_rows().map(|r| r.session).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    monitor.expire(1804);
+    assert_eq!(monitor.active_rows().count(), 0);
+    assert_eq!(monitor.badge().active, 0);
+}
+
+#[test]
 fn notifications_are_opt_in_and_respect_quiet_hours() {
+    let message = |p: &settings::Prefs, state, time: &str| super::message(p, "codex", state, time);
     let mut prefs: settings::Prefs = serde_json::from_value(json!({})).unwrap();
     assert!(!prefs.task_monitor.codex.enabled);
     prefs.task_monitor.codex.enabled = true;
@@ -124,6 +153,18 @@ fn notifications_are_opt_in_and_respect_quiet_hours() {
     assert!(message(&prefs, Status::Completed, "23:00").is_none());
     prefs.task_monitor.codex.enabled = false;
     assert!(message(&prefs, Status::Completed, "10:00").is_none());
+    prefs.task_monitor.sources.insert(
+        "dsh".into(),
+        Options {
+            enabled: true,
+            approval: true,
+            ..Default::default()
+        },
+    );
+    assert!(super::message(&prefs, "dsh", Status::Approval, "10:00").is_some());
+    assert!(super::message(&prefs, "dsh", Status::Approval, "23:00").is_none());
+    assert!(super::message(&prefs, "dsh", Status::Completed, "10:00").is_none());
+    assert!(super::message(&prefs, "claude", Status::Approval, "10:00").is_none());
 }
 
 #[test]
@@ -168,7 +209,11 @@ fn packaged_codex_hook_roundtrip() {
             serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
             json!({})
         );
-        let msg = inbox.read().unwrap();
+        if !AVAILABLE {
+            assert!(inbox.read::<Event>().is_none());
+            continue;
+        }
+        let msg = inbox.read::<Event>().unwrap();
         assert_eq!(serde_json::to_value(msg.kind).unwrap(), event);
         assert_eq!(msg.project, "示例项目");
     }

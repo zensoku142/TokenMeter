@@ -21,7 +21,7 @@ pub(super) fn name(exe: &std::path::Path) -> String {
     )
 }
 
-pub(super) fn send(name: &str, event: &super::Event) -> io::Result<()> {
+pub(super) fn send(name: &str, event: &impl serde::Serialize) -> io::Result<()> {
     let mut writer = OpenOptions::new().write(true).open(name)?;
     // Windows 信箱以每次写入为消息边界，避免序列化器分多次写入。
     writer.write_all(&serde_json::to_vec(event)?)
@@ -39,7 +39,7 @@ impl Inbox {
         Ok(Self(unsafe { OwnedHandle::from_raw_handle(handle) }))
     }
 
-    pub(super) fn read(&self) -> Option<super::Event> {
+    pub(super) fn read<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
         let handle = self.0.as_raw_handle();
         let mut count = 0;
         let mut buf = [0; LIMIT];

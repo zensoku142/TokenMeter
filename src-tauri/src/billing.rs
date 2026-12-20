@@ -555,6 +555,10 @@ fn open_billing(dir: &std::path::Path) -> Result<Connection> {
 }
 
 fn cached_history(db: &Connection, scope: &str) -> Result<Option<History>> {
+    read_billing(db, scope)
+}
+
+fn read_billing<T: serde::de::DeserializeOwned>(db: &Connection, scope: &str) -> Result<Option<T>> {
     use rusqlite::OptionalExtension;
     db.query_row("SELECT payload FROM billing WHERE scope=?", [scope], |r| {
         r.get::<_, String>(0)
@@ -563,6 +567,163 @@ fn cached_history(db: &Connection, scope: &str) -> Result<Option<History>> {
     .map_err(|_| CACHE_ERROR)?
     .map(|s| serde_json::from_str(&s).map_err(|_| CACHE_ERROR))
     .transpose()
+}
+
+// 总览不反序列化逐笔活动和分钟明细。只取当前登录对应的日快照，旧档案不参与累加。
+#[derive(Deserialize)]
+struct DailyUsage {
+    at: i64,
+    days: BTreeMap<String, BTreeMap<String, Point>>,
+    #[serde(default)]
+    cleared: Vec<(String, String)>,
+}
+
+pub(crate) fn overview_accounts(
+    config: &crate::settings::Config,
+) -> impl Iterator<Item = &Account> {
+    config.accounts.iter().filter(|a| {
+        // Claude、Antigravity 的面板也是本机日志；余额和积分不能作为 Token。
+        config.enabled(a)
+            && !a.fields.contains_key("CC_SWITCH_ACCOUNT_ID")
+            && matches!(
+                a.provider.as_str(),
+                "cursor" | "deepseek" | "mimo" | "nayuto" | "codex"
+            )
+    })
+}
+
+fn billing_identity(source: &Source<'_>) -> Option<[u8; 32]> {
+    // 缓存键包含连接 ID。同一登录可有多条连接，按实际账单凭据再分组一次，仅在内存中使用。
+    let auth = value(&source.fields, "AUTH");
+    let raw = match source.provider.as_str() {
+        "codex" if !value(&source.fields, "ACCOUNT").is_empty() => value(&source.fields, "ACCOUNT"),
+        "codex" => value(&source.fields, "ACCESS_TOKEN"),
+        "cursor" => value(&source.fields, "ACCESS_TOKEN"),
+        "nayuto" | "deepseek" if !auth.is_empty() => {
+            return Some(Sha256::digest(bearer(auth)).into());
+        }
+        "mimo" | "deepseek" => value(&source.fields, "COOKIE")
+            .trim_start_matches("Cookie:")
+            .trim(),
+        _ => return None,
+    };
+    (!raw.is_empty()).then(|| Sha256::digest(raw).into())
+}
+
+pub(crate) fn add_cached_tokens(
+    dir: &std::path::Path,
+    config: &crate::settings::Config,
+    start: &str,
+    end: &str,
+    days: &mut BTreeMap<String, BTreeMap<String, u64>>,
+    reading: impl Fn(&Account) -> Option<(i64, u64)>,
+) -> (usize, bool) {
+    let file = dir.join("monitor-v2.db");
+    if overview_accounts(config).next().is_none() {
+        return (0, false);
+    }
+    let Ok(db) = file
+        .is_file()
+        .then(|| Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY))
+        .transpose()
+    else {
+        return (1, false);
+    };
+    let Ok(tx) = db
+        .as_ref()
+        .map(Connection::unchecked_transaction)
+        .transpose()
+    else {
+        return (1, false);
+    };
+    let has_table = match tx
+        .as_ref()
+        .map(|db| db.table_exists(None, "billing"))
+        .transpose()
+    {
+        Ok(table) => table.unwrap_or(false),
+        Err(_) => return (1, false),
+    };
+    let mut issues = 0;
+    let mut sources = BTreeMap::<_, Vec<DailyUsage>>::new();
+    for account in overview_accounts(config) {
+        let today = reading(account);
+        if today.is_none() && !has_table {
+            continue;
+        }
+        let Ok(source) = Source::resolve(account, &|| true) else {
+            issues += 1;
+            continue;
+        };
+        let Some(identity) = billing_identity(&source) else {
+            continue;
+        };
+        let snapshots = sources.entry((&account.provider, identity)).or_default();
+        if let Some(db) = tx.as_ref().filter(|_| has_table) {
+            match read_billing(db, &source.scope) {
+                Ok(Some(snapshot)) => snapshots.push(snapshot),
+                Ok(None) => {}
+                Err(_) => {
+                    issues += 1;
+                    continue;
+                }
+            }
+        }
+        // 平台明确报告的今日 Token 与日账单是同一口径的两次快照。按时间覆盖，绝不再相加。
+        if let Some((at, tokens)) = today {
+            snapshots.push(DailyUsage {
+                at,
+                days: BTreeMap::from([(
+                    end.to_string(),
+                    BTreeMap::from([(
+                        String::new(),
+                        Point {
+                            tokens,
+                            ..Default::default()
+                        },
+                    )]),
+                )]),
+                cleared: Vec::new(),
+            })
+        }
+    }
+    let mut codex_billing = false;
+    for ((provider, _), mut snapshots) in sources {
+        // 同一来源按日期取最新读数，缺失日期可以补齐；任一连接已清除的区间均不恢复。
+        snapshots.sort_by_key(|s| s.at);
+        let mut latest = BTreeMap::new();
+        let mut cleared = Vec::new();
+        for snapshot in snapshots {
+            cleared.extend(snapshot.cleared);
+            for (day, models) in snapshot.days {
+                if day.len() == 10
+                    && day.as_str() >= start
+                    && day.as_str() <= end
+                    && day.parse::<NaiveDate>().is_ok()
+                {
+                    latest.insert(day, models.values().map(|p| p.tokens).sum::<u64>());
+                }
+            }
+        }
+        // 首个可用的 Codex 账户日统计替换整段本机日志，其余不同账户再累加。
+        // 日界线和设备范围可能不同，逐日补日志会重复计数或恢复已清除的日期。
+        if provider == "codex" && !codex_billing && (!latest.is_empty() || !cleared.is_empty()) {
+            days.remove("codex");
+            codex_billing = true;
+        }
+        for (day, tokens) in latest {
+            if (tokens > 0 || provider == "codex")
+                && !cleared.iter().any(|(lo, hi)| lo <= &day && &day <= hi)
+            {
+                *days
+                    .entry(provider.clone())
+                    .or_default()
+                    .entry(day)
+                    .or_default() += tokens;
+            }
+        }
+    }
+    (issues, codex_billing)
 }
 
 fn write_history(db: &Connection, scope: &str, history: &History) -> Result<()> {
@@ -806,6 +967,166 @@ pub async fn billing_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_daily_cache_takes_priority_over_partial_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_billing(dir.path()).unwrap();
+        let mut config = crate::settings::Config::default();
+        std::fs::write(
+            dir.path().join("auth.json"),
+            json!({"tokens":{"access_token":"fixture","account_id":"test"}}).to_string(),
+        )
+        .unwrap();
+        let account = Account {
+            provider: "codex".into(),
+            id: "fixture".into(),
+            pinned: true,
+            fields: BTreeMap::from([("HOME".into(), dir.path().to_string_lossy().into_owned())]),
+            ..Default::default()
+        };
+        let scope = Source::resolve(&account, &|| true).unwrap().scope;
+        config.accounts.push(account);
+        let mut snapshot = History::default();
+        snapshot.record(
+            "2026-01-01".parse().unwrap(),
+            "Codex",
+            &Point {
+                tokens: 200,
+                ..Default::default()
+            },
+        );
+        let mut days =
+            BTreeMap::from([("codex".into(), BTreeMap::from([("2026-01-02".into(), 50)]))]);
+        let read = |days: &mut _| {
+            add_cached_tokens(
+                dir.path(),
+                &config,
+                "2026-01-01",
+                "2026-12-31",
+                days,
+                |_| None,
+            )
+        };
+        assert_eq!(read(&mut days), (0, false));
+        assert_eq!(days["codex"]["2026-01-02"], 50);
+        snapshot.stats.insert("lifetime_tokens".into(), 900);
+        write_history(&db, &scope, &snapshot).unwrap();
+        days.get_mut("codex")
+            .unwrap()
+            .insert("2026-01-01".into(), 30);
+        assert_eq!(read(&mut days), (0, true));
+        assert_eq!(
+            serde_json::to_value(days).unwrap(),
+            json!({"codex":{"2026-01-01":200}})
+        );
+    }
+
+    #[test]
+    fn overview_deduplicates_shared_logins_and_respects_switches_and_clearing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::settings::Config::default();
+        let read = |config: &crate::settings::Config| {
+            let mut days = BTreeMap::new();
+            let (issues, _) = add_cached_tokens(
+                dir.path(),
+                config,
+                "2024-01-01",
+                "2024-12-31",
+                &mut days,
+                |_| None,
+            );
+            (days, issues)
+        };
+        assert!(read(&config).0.is_empty());
+        assert!(!dir.path().join("monitor-v2.db").exists());
+        let mut db = open_billing(dir.path()).unwrap();
+        // 用隔离的模拟 Cursor 数据库生成缓存键，避免测试接触系统凭据。
+        for (id, login, at, total) in [
+            ("new", "shared", 20, 30),
+            ("old", "shared", 10, 80),
+            ("other", "separate", 15, 9),
+            ("hidden", "hidden", 15, 200),
+        ] {
+            let storage = dir.path().join(id);
+            std::fs::create_dir(&storage).unwrap();
+            let login_db = Connection::open(storage.join("state.vscdb")).unwrap();
+            login_db
+                .execute("CREATE TABLE ItemTable(key TEXT, value TEXT)", [])
+                .unwrap();
+            login_db
+                .execute(
+                    "INSERT INTO ItemTable VALUES('cursorAuth/accessToken',?)",
+                    [login],
+                )
+                .unwrap();
+            let account = Account {
+                provider: "cursor".into(),
+                id: id.into(),
+                fields: BTreeMap::from([(
+                    "GLOBAL_STORAGE".into(),
+                    storage.to_string_lossy().into_owned(),
+                )]),
+                pinned: id != "hidden",
+                ..Default::default()
+            };
+            let scope = Source::resolve(&account, &|| true).unwrap().scope;
+            let mut snapshot = History {
+                at,
+                ..Default::default()
+            };
+            for (date, model, tokens) in [
+                ("2024-09-01", "one", total),
+                ("2024-09-01", "two", 2),
+                ("2024-05-01", "cost", 0),
+                ("2023-12-31", "older", 1000),
+            ] {
+                let point = Point {
+                    tokens,
+                    cost: 99.,
+                    ..Default::default()
+                };
+                snapshot.record(date.parse().unwrap(), model, &point);
+            }
+            write_history(&db, &scope, &snapshot).unwrap();
+            config.accounts.push(account);
+        }
+        for provider in ["antigravity", "workbuddy", "openai", "qoder"] {
+            config.accounts.push(Account {
+                provider: provider.into(),
+                pinned: true,
+                ..Default::default()
+            });
+        }
+        let (days, issues) = read(&config);
+        assert_eq!(issues, 0);
+        assert_eq!(
+            serde_json::to_value(days).unwrap(),
+            json!({"cursor":{"2024-09-01":43}})
+        );
+        let other = Connection::open(dir.path().join("other/state.vscdb")).unwrap();
+        other
+            .execute("UPDATE ItemTable SET value='switched'", [])
+            .unwrap();
+        assert_eq!(read(&config).0["cursor"]["2024-09-01"], 32);
+        let live = || {
+            let mut totals = BTreeMap::new();
+            add_cached_tokens(
+                dir.path(),
+                &config,
+                "2024-01-01",
+                "2024-09-01",
+                &mut totals,
+                |a| (a.id == "new").then_some((21, 52)),
+            );
+            totals
+        };
+        assert_eq!(live()["cursor"]["2024-09-01"], 52);
+        clear_range(&mut db, "2024-09-01", "2024-09-01").unwrap();
+        assert!(read(&config).0.is_empty());
+        assert!(live().is_empty());
+    }
+
     #[test]
     fn backfill_covers_calendar_then_only_requests_open_or_incomplete_months() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();

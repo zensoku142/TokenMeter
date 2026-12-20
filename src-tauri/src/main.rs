@@ -154,6 +154,22 @@ mod panel_tests {
             }
         }
     }
+
+    #[test]
+    fn horizontal_details_fit_between_rail_and_opposite_work_area_edge() {
+        for y in [-980, -302] {
+            for requested in [170, 920] {
+                let (top, h) = horizontal_details(-980, -185, y, 117, 18, requested);
+                assert_eq!(h, requested.min(642));
+                assert!(top >= -980 + 18 && top + h <= -185 - 18);
+                if y == -980 {
+                    assert_eq!(top, y + 117 + 18);
+                } else {
+                    assert_eq!(top + h, y - 18);
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -175,12 +191,25 @@ fn show_panel(app: AppHandle, page: Option<String>) {
     if let Some(window) = app.get_webview_window("main") {
         if !panel_visible(app.clone()) {
             if let Some(compact) = app.get_webview_window("floating") {
-                place_panel(&window, &compact);
+                // 从任务切到用量时沿用浮层的位置，所有平台共用主面板原来的导航。
+                let origin = app
+                    .get_webview_window("task-dock")
+                    .filter(|dock| {
+                        page.as_deref() == Some("summary") && dock.is_visible().unwrap_or(false)
+                    })
+                    .and_then(|dock| dock.outer_position().ok());
+                if let Some(origin) = origin {
+                    let _ = window.set_position(origin);
+                } else {
+                    place_panel(&window, &compact);
+                }
                 let _ = compact.hide();
             }
         }
-        if let Some(details) = app.get_webview_window("ring-details") {
-            let _ = details.hide();
+        for label in ["ring-details", "task-dock"] {
+            if let Some(details) = app.get_webview_window(label) {
+                let _ = details.hide();
+            }
         }
         let _ = app.emit_to("floating", "panel-visibility", true);
         let _ = window.unminimize();
@@ -193,10 +222,10 @@ fn show_panel(app: AppHandle, page: Option<String>) {
     }
 }
 
-struct TrayItems([MenuItem<tauri::Wry>; 5]);
+struct TrayItems([MenuItem<tauri::Wry>; 6]);
 
 #[tauri::command]
-fn localize_tray(app: AppHandle, titles: [String; 5]) {
+fn localize_tray(app: AppHandle, titles: Vec<String>) {
     if let Some(items) = app.try_state::<TrayItems>() {
         for (entry, title) in items.0.iter().zip(titles) {
             let _ = entry.set_text(title);
@@ -243,39 +272,79 @@ fn project_home() -> Result<(), String> {
 }
 // 只有细环第一次悬停才创建详情窗口。独立窗口不改变细环的吸附位置或鼠标命中范围。
 #[tauri::command]
-async fn prepare_details(app: AppHandle) -> Result<(), String> {
-    if app.get_webview_window("ring-details").is_none() {
+async fn prepare_details(app: AppHandle, tasks: Option<bool>) -> Result<(), String> {
+    let board = tasks.unwrap_or(false);
+    if board && !tasks::AVAILABLE {
+        return Err("任务监控暂未开放".into());
+    }
+    let label = if board { "task-dock" } else { "ring-details" };
+    if app.get_webview_window(label).is_none() {
         tauri::WebviewWindowBuilder::new(
             &app,
-            "ring-details",
-            tauri::WebviewUrl::App("index.html#ring-details".into()),
+            label,
+            tauri::WebviewUrl::App(format!("index.html#{label}").into()),
         )
-        .title("TokenMeter")
-        .inner_size(360., 170.)
+        .title(if board {
+            "TokenMeter · Tasks"
+        } else {
+            "TokenMeter"
+        })
+        .inner_size(if board { 460. } else { 360. }, 170.)
         .decorations(false)
         .transparent(true)
         .no_redirection_bitmap(true)
         .shadow(false)
         .visible(false)
-        .focusable(false)
+        .focusable(board)
         .focused(false)
         .skip_taskbar(true)
         .always_on_top(true)
         .resizable(false)
         .build()
         .map_err(|e| e.to_string())?;
+    } else if board {
+        // 悬浮窗重载后，已有详情页不会再次触发 mounted。
+        let _ = app.emit_to("floating", "dock-ready", ());
     }
     Ok(())
 }
 
+// 横排时从细环向工作区内展开。长卡片限制在剩余空间内，避免高缩放下遮盖图标。
+fn horizontal_details(
+    top: i32,
+    bottom: i32,
+    rail_y: i32,
+    rail_height: i32,
+    gap: i32,
+    requested: i32,
+) -> (i32, i32) {
+    let above = rail_y - top;
+    let below = bottom - rail_y - rail_height;
+    let height = requested.min(above.max(below) - 2 * gap).max(1);
+    let y = if above > below {
+        rail_y - gap - height
+    } else {
+        rail_y + rail_height + gap
+    };
+    (y, height)
+}
+
 #[tauri::command]
-fn place_details(app: AppHandle, top: f64, center_x: Option<f64>, height: f64) -> bool {
-    let (Some(rail), Some(card)) = (
-        app.get_webview_window("floating"),
-        app.get_webview_window("ring-details"),
-    ) else {
+fn place_details(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    top: f64,
+    center_x: Option<f64>,
+    height: f64,
+) -> bool {
+    let Some(rail) = app.get_webview_window("floating") else {
         return false;
     };
+    let board = window.label() == "task-dock";
+    let card = window;
+    if !board && card.label() != "ring-details" {
+        return false;
+    }
     // 上一项的异步测量可能在打开面板后才完成，不能让提示卡再次盖住面板。
     if !rail.is_visible().unwrap_or(false) {
         return false;
@@ -289,15 +358,22 @@ fn place_details(app: AppHandle, top: f64, center_x: Option<f64>, height: f64) -
     };
     let area = monitor.work_area();
     let px = |value: f64| (value * monitor.scale_factor()).round() as i32;
-    let gap = px(12.);
-    let w = px(360.).min(area.size.width as i32 - 2 * gap).max(1);
-    let h = px(height.ceil())
-        .min(area.size.height as i32 - 2 * gap)
+    let gap = px(if board { 4. } else { 12. });
+    let w = px(if board { 460. } else { 360. })
+        .min(area.size.width as i32 - 2 * gap)
         .max(1);
+    let requested = px(height.ceil());
     let left = area.position.x;
-    let (x, y) = if let Some(center) = center_x {
-        // 横排时跟随当前图标向下展开，避免遮住相邻细环。
-        (pos.x + px(center) - w / 2, pos.y + size.height as i32 + gap)
+    let (x, y, h) = if let Some(center) = center_x {
+        let (y, h) = horizontal_details(
+            area.position.y,
+            area.position.y + area.size.height as i32,
+            pos.y,
+            size.height as i32,
+            gap,
+            requested,
+        );
+        (pos.x + px(center) - w / 2, y, h)
     } else {
         let x = pos.x - w - gap;
         let x = if x < left {
@@ -305,7 +381,8 @@ fn place_details(app: AppHandle, top: f64, center_x: Option<f64>, height: f64) -
         } else {
             x
         };
-        (x, pos.y + px(top))
+        let h = requested.min(area.size.height as i32 - 2 * gap).max(1);
+        (x, pos.y + px(top), h)
     };
     let x = x.clamp(left, left + area.size.width as i32 - w);
     let y = y.clamp(
@@ -325,9 +402,9 @@ fn compact_menu(
     items: tauri::State<TrayItems>,
     rail: bool,
 ) -> Result<(), String> {
-    let [open, _, refresh, settings, exit] = &items.0;
+    let [open, _, refresh, settings, exit, order] = &items.0;
     let menu = if rail {
-        Menu::with_items(&window, &[refresh, settings, exit])
+        Menu::with_items(&window, &[order, refresh, settings, exit])
     } else {
         Menu::with_items(&window, &[open, refresh, settings, exit])
     }
@@ -351,8 +428,9 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     let sync = MenuItem::with_id(app, "refresh", "立即刷新", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
+    let order = MenuItem::with_id(app, "ring-order", "细环排序", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &toggle, &sync, &settings, &exit])?;
-    app.manage(TrayItems([open, toggle, sync, settings, exit]));
+    app.manage(TrayItems([open, toggle, sync, settings, exit, order]));
     TrayIconBuilder::with_id("tokenmeter")
         .icon(app.default_window_icon().unwrap().clone())
         .tooltip("TokenMeter")
@@ -362,6 +440,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => show_panel(app.clone(), None),
             "toggle" => toggle_window(app),
             "settings" => show_panel(app.clone(), Some("settings".into())),
+            "ring-order" => show_panel(app.clone(), Some("ring-order".into())),
             "refresh" => {
                 if panel_visible(app.clone()) {
                     let _ = app.emit_to("main", "refresh", ());
@@ -408,10 +487,12 @@ fn rendered(app: AppHandle, window: tauri::WebviewWindow, ok: bool, echoed: bool
     let flag = match window.label() {
         "main" => 1,
         "floating" => 2,
+        "task-dock" => 4,
         _ => 0,
     };
-    if smoke.0.fetch_or(flag, std::sync::atomic::Ordering::SeqCst) | flag == 3 {
-        println!("Both WebViews rendered");
+    let required = if tasks::AVAILABLE { 7 } else { 3 };
+    if smoke.0.fetch_or(flag, std::sync::atomic::Ordering::SeqCst) | flag == required {
+        println!("All enabled WebViews rendered");
         // 当前 IPC 仍持有 WebView，等回调返回后再逐窗释放，避免提前退出事件循环。
         let handle = app.clone();
         std::thread::spawn(move || {
@@ -425,6 +506,15 @@ fn rendered(app: AppHandle, window: tauri::WebviewWindow, ok: bool, echoed: bool
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--agent-task-hook")) {
+        if let Some(provider) = std::env::args_os()
+            .nth(2)
+            .and_then(|s| s.into_string().ok())
+        {
+            tasks::sources::hook(&provider);
+        }
+        return;
+    }
     // Codex 以独立子进程调用扩展。单实例检查前处理，不启动 WebView 或读取账户。
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--codex-task-hook")) {
         tasks::hook();
@@ -479,6 +569,7 @@ fn main() {
                 login::cancel_login,
                 login::finish_login,
                 login::test_connection,
+                providers::credits::checkin_status,
                 providers::credits::daily_checkin,
                 show_panel,
                 panel_visible,
@@ -488,14 +579,26 @@ fn main() {
                 rendered,
                 scan_usage,
                 local_report,
+                usage::report::usage_overview,
                 providers::billing::billing_history,
                 providers::billing::clear_history,
                 export_usage,
                 configuration,
+                tasks::tasks_available,
                 tasks::task_extension,
                 tasks::task_hook_positions,
                 tasks::change_task_extension,
                 tasks::task_snapshot,
+                tasks::task_rail,
+                tasks::open_task_thread,
+                tasks::task_interactive,
+                tasks::set_task_interactive,
+                tasks::sources::task_platforms,
+                tasks::sources::agent_installed,
+                tasks::sources::change_agent,
+                tasks::sources::open_dsh,
+                tasks::approval::task_approvals,
+                tasks::approval::decide_task,
                 notices::notices,
                 notices::reset_post,
                 notices::merge_holidays,
@@ -516,16 +619,61 @@ fn main() {
                 change_pet
             ];
             move |call: tauri::ipc::Invoke<tauri::Wry>| {
+                let command = call.message.command();
+                if !tasks::AVAILABLE
+                    && (command.starts_with("task_")
+                        || matches!(
+                            command,
+                            "change_task_extension"
+                                | "open_task_thread"
+                                | "set_task_interactive"
+                                | "agent_installed"
+                                | "change_agent"
+                                | "open_dsh"
+                                | "decide_task"
+                        ))
+                {
+                    return false;
+                }
                 // 第三方登录页面不属于本地面板，拒绝它们调用自定义桌面命令。
                 let allowed = match call.message.webview().label() {
-                    "main" => true,
+                    "main" => !matches!(
+                        call.message.command(),
+                        "task_rail" | "task_approvals" | "decide_task"
+                    ),
                     "floating" => !matches!(
                         call.message.command(),
                         "daily_checkin"
+                            | "checkin_status"
                             | "task_extension"
                             | "task_hook_positions"
                             | "change_task_extension"
                             | "task_snapshot"
+                            | "usage_overview"
+                            | "open_task_thread"
+                            | "task_interactive"
+                            | "set_task_interactive"
+                            | "task_platforms"
+                            | "agent_installed"
+                            | "change_agent"
+                            | "open_dsh"
+                            | "task_approvals"
+                            | "decide_task"
+                    ),
+                    "task-dock" => matches!(
+                        call.message.command(),
+                        "configuration"
+                            | "rendered"
+                            | "notices"
+                            | "snapshots"
+                            | "apply_surface"
+                            | "place_details"
+                            | "task_snapshot"
+                            | "open_task_thread"
+                            | "open_dsh"
+                            | "show_panel"
+                            | "task_approvals"
+                            | "decide_task"
                     ),
                     "ring-details" => matches!(
                         call.message.command(),
@@ -544,6 +692,13 @@ fn main() {
         .setup(move |app| {
             if smoke {
                 app.manage(Smoke(Default::default()));
+                let probe = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if tasks::AVAILABLE && prepare_details(probe.clone(), Some(true)).await.is_err()
+                    {
+                        probe.exit(2);
+                    }
+                });
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(25));
@@ -552,7 +707,9 @@ fn main() {
                 return Ok(());
             }
             tray(app.handle())?;
-            tasks::start(app.handle());
+            if tasks::AVAILABLE {
+                tasks::start(app.handle());
+            }
             monitor::start(app.handle().clone());
             pet::start(app.handle().clone());
             notices::start(app.handle().clone());

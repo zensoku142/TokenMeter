@@ -375,11 +375,11 @@ const lines = computed(() =>
 }
 .models button[aria-pressed='true'] {
   font-weight: 700;
-  color: var(--text);
+  color: var(--value);
+  background: var(--control);
 }
 .legend button[aria-pressed='false'] {
   color: var(--muted);
-  opacity: 0.68;
 }
 .legend button[aria-pressed='false'] i {
   background: var(--muted);

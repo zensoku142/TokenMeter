@@ -112,3 +112,12 @@ export function quotaName(label: string) {
     .replace(/^7d$/, t('每周额度'))
     .replace(/^Monthly$/, t('每月额度'))
 }
+
+export function ringTint(id?: string, quota?: Quota) {
+  const color = id && prefs.value.ring_colors?.[id]
+  if (color !== 'auto') return color
+  // 颜色按剩余额度分档，余额和积分没有额度上限，不能当作百分比。
+  if (!quota) return
+  if (quota.remaining <= 25) return 'var(--red)'
+  return quota.remaining <= 50 ? 'var(--warn)' : 'var(--green)'
+}

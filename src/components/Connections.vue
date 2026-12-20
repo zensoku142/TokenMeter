@@ -150,8 +150,8 @@ const hints: Record<string, string> = {
     '桌面版未运行时，可通过已登录的 Antigravity CLI（agy）独立查询额度。也可指定用量快照或 Magpie 账号。',
   deepseek: '仅查余额可使用官方 API Key。查询消费摘要需要平台授权。',
   workbuddy: '请使用同一次登录的 Cookie 和浏览器标识。',
-  trae: '授权后可查积分。手动签到时会读取本机 TRAE CN 客户端的设备号。',
-  qoder: '请在 Qoder CN 的“设置 → 个人访问令牌”创建令牌，用于查询积分和手动签到。',
+  trae: '授权后可查积分。签到时会读取本机 TRAE CN 客户端的设备号。',
+  qoder: '请在 Qoder CN 的“设置 → 个人访问令牌”创建令牌，用于查询积分和签到。',
   mimo: '请填写小米 MiMo 平台 Cookie。已包含 api-platform_ph 时可留空第二项。',
   openai: '登录后选择组织，等待账单页显示余额，再回来验证并保存。也可手动填写两项凭据。',
   nayuto: '使用你自己的 NayutoAI 平台授权。',
@@ -638,7 +638,6 @@ defineExpose({ open, edit, visible, cancel, close })
 .picker-title input {
   height: 33px;
   width: 50%;
-  background: var(--control);
 }
 .provider-list {
   overflow: auto;

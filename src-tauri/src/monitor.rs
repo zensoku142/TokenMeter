@@ -288,7 +288,7 @@ fn record(
     Ok(alerts)
 }
 fn emit(app: &AppHandle, id: &str, status: &Status) {
-    for label in ["main", "floating", "ring-details"] {
+    for label in ["main", "floating", "ring-details", "task-dock"] {
         let _ = app.emit_to(label, "reading", (id, status));
     }
 }
@@ -455,7 +455,9 @@ pub fn start(app: AppHandle) {
         };
         let extra = notification.extra();
         if extra.get("task_monitor").and_then(|v| v.as_bool()) == Some(true) {
-            crate::show_panel(handle.clone(), Some("tasks".into()));
+            if crate::tasks::AVAILABLE {
+                crate::show_panel(handle.clone(), Some("sessions".into()));
+            }
             return;
         }
         let Some(id) = extra.get("account").and_then(|v| v.as_str()) else {
@@ -481,8 +483,13 @@ pub fn start(app: AppHandle) {
         let monitor = app.state::<SharedMonitor>();
         let mut active = String::new();
         let mut sequence = 0u64;
+        let mut next_checkin = Instant::now();
         loop {
             let config = store.snapshot();
+            if config.prefs.auto_checkin && Instant::now() >= next_checkin {
+                next_checkin = Instant::now() + Duration::from_secs(10);
+                crate::providers::credits::schedule(&app, &config);
+            }
             {
                 let mut jobs = monitor.jobs.lock().unwrap();
                 jobs.retain(|id, _| {

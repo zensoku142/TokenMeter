@@ -51,7 +51,7 @@
   "logs_desc": "Codex, Claude Code, ZCode, Gemini CLI, Antigravity의 로컬 기록을 날짜, 프로젝트, 모델별로 필터링하고 Excel로 내보내세요. 여러 계정의 사용량이 포함될 수 있습니다.",
   "speed_desc": "Codex와 NayutoAI의 출력 속도 추정치에는 첫 토큰 대기 시간이 포함됩니다.",
   "desktop_title": "패널을 접어도 보이는 잔여 한도",
-  "desktop_desc": "플로팅 볼로 현재 한도를 확인하거나 여러 플랫폼을 링으로 표시하세요. 패널을 움직여도 위치가 유지됩니다. 링을 길게 눌러 정렬하고 Ctrl과 휠로 너비를 조절하세요.",
+  "desktop_desc": "플로팅 볼로 현재 한도를 확인하거나 여러 플랫폼을 링으로 표시하세요. 패널을 움직여도 위치가 유지됩니다. 링을 화면 위아래나 양옆으로 끌어 고정하고 Ctrl을 누른 채 휠을 굴려 너비를 조절하세요. 링을 우클릭한 뒤 위아래 화살표나 드래그 핸들로 순서를 바꿀 수 있습니다.",
   "pet_title": "데스크톱 펫 확장 기능",
   "pet_desc": "설정에서 로리스, 고래 소녀, 샤오룽을 개별 설치하세요. 한도 말풍선을 더블 클릭하면 패널이 열립니다. 펫에는 표시용 데이터만 전달됩니다.",
   "license_note": "캐릭터 출처 및 라이선스 · 고래 소녀는 비상업적 용도 전용",
@@ -73,5 +73,5 @@
   "panel_deepseek_src": "./assets/panel-deepseek-ko.webp",
   "panel_analytics_src": "./assets/panel-analytics-ko.webp",
   "panel_token_speed_src": "./assets/panel-token-speed-ko.webp",
-  "preview_version": "v2.0.3 정식 버전"
+  "preview_version": "v2.1.0 정식 버전"
 }

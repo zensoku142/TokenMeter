@@ -1,24 +1,87 @@
-//! 余额采集和手动签到分开。验证连接、定时轮询和刷新都不能触发领取。
+//! 仅手动操作和用户开启的签到计划可领取积分。余额刷新和连接测试仍为只读。
 use super::{
-    json, number, platform, request, text, timestamp, value, Client, Reading, RequestBuilder,
-    Result, Source, Value, INVALID, MISSING,
+    json, number, request, text, timestamp, value, Client, Reading, RequestBuilder, Result, Source,
+    Value, INVALID, MISSING,
 };
-use crate::{monitor::SharedMonitor, settings::Shared};
-use chrono::Utc;
-use serde::{de::IgnoredAny, Serialize};
+use crate::{
+    monitor::SharedMonitor,
+    settings::{Account, Config, Shared},
+};
+use chrono::{Datelike, FixedOffset, NaiveTime, Timelike, Utc};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 use std::{collections::BTreeMap, fs::File, io::Read, sync::Mutex};
-use tauri::State;
+use tauri::{AppHandle, Emitter, Manager};
 
 const TRAE: &str = "https://api.trae.cn";
 const QODER: &str = "https://openapi.qoder.com.cn";
 const CAMPAIGNS: &str = "/sash/api/v1/me/campaigns";
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Checkin {
     Claimed { credits: Option<f64> },
     Already,
     Unavailable,
+    Pending,
+    Failed { code: String },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CheckinRecord {
+    period: i64,
+    auto_attempted: bool,
+    #[serde(flatten)]
+    result: Checkin,
+}
+
+impl CheckinRecord {
+    pub fn recover_interrupted(&mut self) {
+        // 退出时请求可能已经到达平台。保留本轮尝试记录，允许用户手动核实。
+        if self.result == Checkin::Pending {
+            self.result = Checkin::Failed {
+                code: "CHECKIN_UNCONFIRMED".into(),
+            };
+        }
+    }
+}
+
+fn period(provider: &str, now: i64) -> i64 {
+    // 北京时间零点换日。Qoder 直到 10:00 才进入下一轮权益。
+    let reset = if provider == "qoder" { 10 } else { 0 };
+    (now + (8 - reset) * 3600).div_euclid(86400)
+}
+
+fn scheduled(config: &Config, provider: &str, now: i64) -> bool {
+    if !config.prefs.auto_checkin {
+        return false;
+    }
+    let Ok(time) = NaiveTime::parse_from_str(&config.prefs.checkin_time, "%H:%M") else {
+        return false;
+    };
+    let Some(stamp) = chrono::DateTime::from_timestamp(now, 0) else {
+        return false;
+    };
+    let beijing = stamp.with_timezone(&FixedOffset::east_opt(8 * 3600).unwrap());
+    config
+        .prefs
+        .checkin_weekdays
+        .contains(&beijing.weekday().num_days_from_monday())
+        && beijing.time() >= time
+        && (provider != "qoder" || beijing.hour() >= 10)
+}
+
+fn eligible(config: &Config, a: &Account) -> bool {
+    config.enabled(a) && matches!(a.provider.as_str(), "workbuddy" | "trae" | "qoder")
+}
+
+fn due(config: &Config, a: &Account, now: i64) -> bool {
+    eligible(config, a)
+        && scheduled(config, &a.provider, now)
+        && !a.checkin.as_ref().is_some_and(|r| {
+            r.period == period(&a.provider, now)
+                && (r.auto_attempted
+                    || matches!(r.result, Checkin::Claimed { .. } | Checkin::Already))
+        })
 }
 
 fn nonnegative(v: &Value) -> Result<f64> {
@@ -134,11 +197,25 @@ fn local_device() -> Option<String> {
 }
 
 fn workbuddy_status(v: &Value) -> Result<Option<Checkin>> {
-    if v["active"] == false {
-        return Ok(Some(Checkin::Unavailable));
+    // 状态接口有时只返回“已签到”的业务码，不带 data。
+    if !v["code"].is_null() {
+        match number(&v["code"]) {
+            Some(1001.) => return Ok(Some(Checkin::Already)),
+            Some(401.) => return Err("AUTH_EXPIRED"),
+            Some(0.) => {}
+            _ => return Err("API_ERROR"),
+        }
     }
-    match &v["today_checked_in"] {
+    let data = v.get("data").unwrap_or(v);
+    if !data["biz_code"].is_null() && number(&data["biz_code"]) != Some(0.) {
+        return Err("API_ERROR");
+    }
+    match data
+        .get("today_checked_in")
+        .unwrap_or(&data["todayCheckedIn"])
+    {
         flag if *flag == true || *flag == 1 => Ok(Some(Checkin::Already)),
+        _ if data["active"] == false => Ok(Some(Checkin::Unavailable)),
         flag if *flag == false || *flag == 0 => Ok(None),
         _ => Err(INVALID),
     }
@@ -147,7 +224,7 @@ fn workbuddy_status(v: &Value) -> Result<Option<Checkin>> {
 fn workbuddy_receipt(v: &Value) -> Result<Checkin> {
     let msg = text(&v["msg"]);
     match number(&v["code"]) {
-        Some(14001.) => Ok(Checkin::Already),
+        Some(1001. | 14001.) => Ok(Checkin::Already),
         Some(10001.) if msg.contains("已签到") => Ok(Checkin::Already),
         Some(401.) => Err("AUTH_EXPIRED"),
         Some(0.) if msg.contains("失败") || msg.contains("处理中") => {
@@ -179,24 +256,25 @@ fn qoder_daily(c: &Value, now: i64) -> bool {
         && (86340..=86400).contains(&(end - start))
 }
 
-fn qoder_checkin(
-    v: &Value,
-    now: i64,
-    claim: impl FnOnce(&str) -> Result<Value>,
-) -> Result<Checkin> {
+enum QoderOffer<'a> {
+    Ready(&'a str),
+    Closed(Checkin),
+}
+
+fn qoder_offer(v: &Value, now: i64) -> Result<QoderOffer<'_>> {
     let list = v["campaigns"].as_array().ok_or(INVALID)?;
     let mut daily = list.iter().filter(|c| qoder_daily(c, now));
     let Some(item) = daily.next() else {
-        return Ok(Checkin::Unavailable);
+        return Ok(QoderOffer::Closed(Checkin::Unavailable));
     };
     if daily.next().is_some() {
         return Err(INVALID);
     }
     match text(&item["claimStatus"]) {
-        "CLAIMED" => return Ok(Checkin::Already),
+        "CLAIMED" => return Ok(QoderOffer::Closed(Checkin::Already)),
         "CLAIMABLE" => {}
         "" => return Err(INVALID),
-        _ => return Ok(Checkin::Unavailable),
+        _ => return Ok(QoderOffer::Closed(Checkin::Unavailable)),
     }
     let id = text(&item["campaignId"]);
     if id.is_empty()
@@ -206,7 +284,18 @@ fn qoder_checkin(
     {
         return Err(INVALID);
     }
-    let response = claim(id)?;
+    Ok(QoderOffer::Ready(id))
+}
+
+fn qoder_checkin(
+    v: &Value,
+    now: i64,
+    claim: impl FnOnce(&str) -> Result<Value>,
+) -> Result<Checkin> {
+    let response = match qoder_offer(v, now)? {
+        QoderOffer::Ready(id) => claim(id)?,
+        QoderOffer::Closed(result) => return Ok(result),
+    };
     let receipt = response.get("data").unwrap_or(&response);
     if receipt["result"] == "ALREADY_CLAIMED" || receipt["replayed"] == true {
         return Ok(Checkin::Already);
@@ -308,15 +397,60 @@ impl Source<'_> {
         }
     }
 
+    fn workbuddy_checkin_status(&self, client: &Client) -> Result<Option<Checkin>> {
+        workbuddy_status(&request(
+            self.current,
+            self.workbuddy_request(client, "checkin-activity-status")?,
+        )?)
+    }
+
+    fn trae_checkin_request(&self, client: &Client, token: &str, action: &str) -> RequestBuilder {
+        client
+            .post(format!("{TRAE}/trae/api/v2/ug/checkin_credits/{action}"))
+            .header("Authorization", token)
+            .header("X-User-Region", "cn")
+            .json(&json!({}))
+    }
+
+    fn qoder_campaigns(&self, client: &Client, token: &str) -> Result<Value> {
+        request(
+            self.current,
+            client
+                .get(format!("{QODER}{CAMPAIGNS}?clientType=10"))
+                .header("Cosy-ClientType", "10")
+                .bearer_auth(token),
+        )
+    }
+
+    // 打开面板只查询账户状态，不读取 TRAE 本机设备号，也不进入领取流程。
+    fn checkin_status(&self) -> Result<Option<Checkin>> {
+        let client = self.client()?;
+        match self.provider.as_str() {
+            "workbuddy" => self.workbuddy_checkin_status(&client),
+            "trae" => {
+                let token = self.trae_token(&client)?;
+                trae_status(&request(
+                    self.current,
+                    self.trae_checkin_request(&client, &token, "status"),
+                )?)
+            }
+            "qoder" => {
+                let token = self.qoder_token(&client)?;
+                let list = self.qoder_campaigns(&client, &token)?;
+                match qoder_offer(&list, Utc::now().timestamp())? {
+                    QoderOffer::Ready(_) => Ok(None),
+                    QoderOffer::Closed(result) => Ok(Some(result)),
+                }
+            }
+            _ => Err(MISSING),
+        }
+    }
+
     fn checkin(&self) -> Result<Checkin> {
         let client = self.client()?;
         match self.provider.as_str() {
             "workbuddy" => {
-                let status = platform(
-                    self.current,
-                    self.workbuddy_request(&client, "checkin-activity-status")?,
-                )?;
-                if let Some(result) = workbuddy_status(&status)? {
+                if let Some(result) = self.workbuddy_checkin_status(&client)? {
                     return Ok(result);
                 }
                 workbuddy_receipt(&request(
@@ -328,11 +462,7 @@ impl Source<'_> {
                 let device = local_device();
                 let token = self.trae_token(&client)?;
                 trae_checkin(device.is_some(), |action| {
-                    let mut req = client
-                        .post(format!("{TRAE}/trae/api/v2/ug/checkin_credits/{action}"))
-                        .header("Authorization", &token)
-                        .header("X-User-Region", "cn")
-                        .json(&json!({}));
+                    let mut req = self.trae_checkin_request(&client, &token, action);
                     if let Some(id) = &device {
                         req = req.header("x-device-id", id);
                     }
@@ -341,15 +471,15 @@ impl Source<'_> {
             }
             "qoder" => {
                 let token = self.qoder_token(&client)?;
-                let send = |req: RequestBuilder| {
+                let list = self.qoder_campaigns(&client, &token)?;
+                qoder_checkin(&list, Utc::now().timestamp(), |id| {
                     request(
                         self.current,
-                        req.header("Cosy-ClientType", "10").bearer_auth(&token),
+                        client
+                            .post(format!("{QODER}{CAMPAIGNS}/{id}/claim"))
+                            .header("Cosy-ClientType", "10")
+                            .bearer_auth(&token),
                     )
-                };
-                let list = send(client.get(format!("{QODER}{CAMPAIGNS}?clientType=10")))?;
-                qoder_checkin(&list, Utc::now().timestamp(), |id| {
-                    send(client.post(format!("{QODER}{CAMPAIGNS}/{id}/claim")))
                 })
             }
             _ => Err(MISSING),
@@ -357,29 +487,126 @@ impl Source<'_> {
     }
 }
 
+// 手动和自动共用同一把锁，余额采集不用等待签到网络请求。
+static BUSY: Mutex<()> = Mutex::new(());
+
+fn run(app: &AppHandle, id: &str, revision: &str, automatic: bool) -> Result<Checkin> {
+    let _guard = BUSY.try_lock().map_err(|_| "CHECKIN_BUSY")?;
+    let store = app.state::<Shared>();
+    let config = store.snapshot();
+    let account = config
+        .accounts
+        .iter()
+        .find(|a| a.id == id && a.revision == revision && eligible(&config, a))
+        .ok_or(MISSING)?;
+    let now = Utc::now().timestamp();
+    let cycle = period(&account.provider, now);
+    let previous = account.checkin.as_ref().filter(|r| r.period == cycle);
+    if let Some(r) =
+        previous.filter(|r| matches!(r.result, Checkin::Claimed { .. } | Checkin::Already))
+    {
+        return Ok(r.result.clone());
+    }
+    let record = |result: Checkin| {
+        let mut receipt = CheckinRecord {
+            period: cycle,
+            auto_attempted: automatic || previous.is_some_and(|r| r.auto_attempted),
+            result,
+        };
+        let saved = store.update(app, |config| {
+            let a = config
+                .accounts
+                .iter_mut()
+                .find(|a| a.id == id && a.revision == revision)
+                .ok_or(MISSING)?;
+            a.checkin = Some(receipt.clone());
+            Ok(())
+        });
+        if saved.is_err() {
+            // 计划记录写入失败时不发起领取。若已拿到回执，至少在本次运行中解除忙碌状态。
+            if receipt.result == Checkin::Pending {
+                receipt.result = Checkin::Failed {
+                    code: "CHECKIN_SAVE_FAILED".into(),
+                };
+            }
+            let mut config = store.config.lock().unwrap();
+            if let Some(a) = config
+                .accounts
+                .iter_mut()
+                .find(|a| a.id == id && a.revision == revision)
+            {
+                a.checkin = Some(receipt);
+                let _ = app.emit_to("main", "configuration", &*config);
+            }
+        }
+        saved
+    };
+    if automatic {
+        if !due(&config, account, now) {
+            return Err(MISSING);
+        }
+        // 先持久化本轮尝试。即使在领取后、回执到达前退出，重启也不会重复提交。
+        record(Checkin::Pending).map_err(|_| "CHECKIN_SAVE_FAILED")?;
+    }
+    let current = || {
+        let config = store.config.lock().unwrap();
+        let now = Utc::now().timestamp();
+        config.enabled_revision(id, revision)
+            && period(&account.provider, now) == cycle
+            && (!automatic || scheduled(&config, &account.provider, now))
+    };
+    let result = if current() {
+        Source::resolve(account, &current).and_then(|source| source.checkin())
+    } else {
+        Err(MISSING)
+    };
+    if matches!(
+        result,
+        Ok(Checkin::Claimed { .. } | Checkin::Already) | Err("CHECKIN_UNCONFIRMED")
+    ) {
+        app.state::<SharedMonitor>().refresh_after_checkin(id);
+    }
+    // 只保存当前连接最近一次的状态、积分和稳定错误码，不记录平台返回的原文。
+    let receipt = result
+        .clone()
+        .unwrap_or_else(|code| Checkin::Failed { code: code.into() });
+    let _ = record(receipt);
+    result
+}
+
+// 到点后再启动短任务。托盘运行、睡眠恢复和当天晚启动走同一条路径。
+pub fn schedule(app: &AppHandle, config: &Config) {
+    let now = Utc::now().timestamp();
+    let targets: Vec<_> = config
+        .accounts
+        .iter()
+        .filter(|a| due(config, a, now))
+        .map(|a| (a.id.clone(), a.revision.clone()))
+        .collect();
+    if targets.is_empty() || BUSY.try_lock().is_err() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        for (id, revision) in targets {
+            let _ = run(&app, &id, &revision, true);
+        }
+    });
+}
+
 #[tauri::command]
-pub async fn daily_checkin(
-    store: State<'_, Shared>,
-    monitor: State<'_, SharedMonitor>,
+pub async fn checkin_status(
+    store: tauri::State<'_, Shared>,
     id: String,
     revision: String,
-) -> std::result::Result<Checkin, String> {
+) -> std::result::Result<Option<Checkin>, String> {
     let store = store.inner().clone();
-    let monitor = monitor.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // 批量领取逐个执行。同一时间只允许一个签到操作，避免重复点击造成并发写入。
-        static BUSY: Mutex<()> = Mutex::new(());
-        let _guard = BUSY.try_lock().map_err(|_| "CHECKIN_BUSY")?;
         let config = store.snapshot();
         let account = config
             .accounts
             .iter()
-            .find(|a| {
-                a.id == id
-                    && a.revision == revision
-                    && config.enabled(a)
-                    && matches!(a.provider.as_str(), "workbuddy" | "trae" | "qoder")
-            })
+            .find(|a| a.id == id && a.revision == revision && eligible(&config, a))
             .ok_or(MISSING)?;
         let current = || {
             store
@@ -388,25 +615,145 @@ pub async fn daily_checkin(
                 .unwrap()
                 .enabled_revision(&id, &revision)
         };
-        let result = Source::resolve(account, &current)?.checkin();
-        if current()
-            && matches!(
-                result,
-                Ok(Checkin::Claimed { .. } | Checkin::Already) | Err("CHECKIN_UNCONFIRMED")
-            )
-        {
-            monitor.refresh_after_checkin(&id);
-        }
-        result
+        Source::resolve(account, &current)?.checkin_status()
     })
     .await
     .map_err(|_| "NETWORK_ERROR")?
     .map_err(String::from)
 }
 
+#[tauri::command]
+pub async fn daily_checkin(
+    app: AppHandle,
+    id: String,
+    revision: String,
+) -> std::result::Result<Checkin, String> {
+    tauri::async_runtime::spawn_blocking(move || run(&app, &id, &revision, false))
+        .await
+        .map_err(|_| "NETWORK_ERROR")?
+        .map_err(String::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sunday(hour: u32, minute: u32) -> i64 {
+        use chrono::TimeZone;
+        FixedOffset::east_opt(8 * 3600)
+            .unwrap()
+            .with_ymd_and_hms(2026, 12, 20, hour, minute, 0)
+            .unwrap()
+            .timestamp()
+    }
+
+    #[test]
+    fn old_settings_default_to_daily_but_require_opt_in() {
+        let mut config: Config =
+            serde_json::from_value(json!({"prefs":{}, "accounts":[]})).unwrap();
+        let account = Account {
+            pinned: true,
+            provider: "trae".into(),
+            ..Default::default()
+        };
+        assert!(!due(&config, &account, sunday(12, 0)));
+        config.prefs.auto_checkin = true;
+        for day in 0..7 {
+            assert!(!due(&config, &account, sunday(10, 4) + day * 86400 + 59));
+            assert!(due(&config, &account, sunday(10, 5) + day * 86400));
+        }
+        config.prefs.checkin_time = "25:60".into();
+        assert!(!due(&config, &account, sunday(23, 0)));
+    }
+
+    #[test]
+    fn custom_sunday_schedule_uses_beijing_time_and_catches_up_only_that_day() {
+        let mut config = Config::default();
+        config.prefs.auto_checkin = true;
+        config.prefs.checkin_time = "00:14".into();
+        config.prefs.checkin_weekdays = vec![6];
+        let mut account = Account {
+            pinned: true,
+            provider: "workbuddy".into(),
+            ..Default::default()
+        };
+        assert!(!due(&config, &account, sunday(0, 14) - 1));
+        assert!(due(&config, &account, sunday(0, 14)));
+        assert!(due(&config, &account, sunday(23, 59)));
+        assert!(!due(&config, &account, sunday(23, 59) + 3600));
+        account.pinned = false;
+        assert!(!due(&config, &account, sunday(10, 0)));
+        account.pinned = true;
+        account.profile = true;
+        assert!(!due(&config, &account, sunday(10, 0)));
+        config.prefs.multi = true;
+        assert!(due(&config, &account, sunday(10, 0)));
+        account.provider = "codex".into();
+        assert!(!due(&config, &account, sunday(10, 0)));
+    }
+
+    #[test]
+    fn qoder_waits_for_the_new_period_and_respects_later_user_times() {
+        let mut config = Config::default();
+        config.prefs.auto_checkin = true;
+        config.prefs.checkin_time = "08:00".into();
+        let mut account = Account {
+            pinned: true,
+            provider: "qoder".into(),
+            ..Default::default()
+        };
+        let start = sunday(10, 0);
+        account.checkin = Some(CheckinRecord {
+            period: period("qoder", start - 1),
+            auto_attempted: false,
+            result: Checkin::Already,
+        });
+        assert_eq!(period("qoder", start - 1) + 1, period("qoder", start));
+        assert!(!scheduled(&config, "qoder", start - 1));
+        assert!(due(&config, &account, start));
+        config.prefs.checkin_time = "17:45".into();
+        assert!(!due(&config, &account, start));
+        assert!(due(&config, &account, sunday(17, 45)));
+    }
+
+    #[test]
+    fn receipts_survive_restart_and_prevent_duplicate_automatic_attempts() {
+        let mut config = Config::default();
+        config.prefs.auto_checkin = true;
+        let now = sunday(14, 0);
+        for (result, auto_attempted, expected) in [
+            (Checkin::Claimed { credits: Some(30.) }, false, false),
+            (Checkin::Already, false, false),
+            (Checkin::Unavailable, false, true),
+            (Checkin::Unavailable, true, false),
+            (
+                Checkin::Failed {
+                    code: "NETWORK_TIMEOUT".into(),
+                },
+                true,
+                false,
+            ),
+            (Checkin::Pending, true, false),
+        ] {
+            let a = Account {
+                pinned: true,
+                provider: "trae".into(),
+                checkin: Some(CheckinRecord {
+                    period: period("trae", now),
+                    auto_attempted,
+                    result,
+                }),
+                ..Default::default()
+            };
+            let mut restored: Account =
+                serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
+            let record = restored.checkin.as_mut().unwrap();
+            record.recover_interrupted();
+            assert_ne!(record.result, Checkin::Pending);
+            assert_eq!(due(&config, &restored, now), expected);
+            assert!(due(&config, &restored, now + 86400));
+        }
+    }
 
     #[test]
     fn balances_keep_units_and_reject_partial_data() {
@@ -486,6 +833,31 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn workbuddy_reads_external_checkins_without_inferring_success_from_the_balance() {
+        for response in [
+            json!({"code":0,"data":{"today_checked_in":true}}),
+            json!({"code":0,"data":{"todayCheckedIn":1}}),
+            json!({"code":1001}),
+            json!({"active":false,"today_checked_in":true}),
+        ] {
+            assert_eq!(workbuddy_status(&response), Ok(Some(Checkin::Already)));
+        }
+        assert_eq!(
+            workbuddy_status(&json!({"code":0,"data":{"today_checked_in":0}})),
+            Ok(None)
+        );
+        assert_eq!(
+            workbuddy_status(&json!({"code":401,"data":{"today_checked_in":true}})),
+            Err("AUTH_EXPIRED")
+        );
+        assert_eq!(
+            workbuddy_status(&json!({"code":0,"data":{"TotalCredits":9900.86}})),
+            Err(INVALID)
+        );
+        assert_eq!(workbuddy_status(&json!({"code":10001})), Err("API_ERROR"));
     }
 
     #[test]

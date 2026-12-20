@@ -2,20 +2,13 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import {
-  CircleCheck,
-  ClockAlert,
-  Download,
-  RefreshCw,
-  ShieldQuestionMark,
-  Timer,
-  Trash2,
-} from '@lucide/vue'
+import { Download, RefreshCw, Trash2 } from '@lucide/vue'
+import { activeSessions, states, taskTitle } from '../taskDisplay'
 import codexMark from '../../assets/providers/codex.svg'
 import { t } from '../i18n'
 import { clock, taskDuration } from '../metrics'
-import { notify, now, prefs, save } from '../state'
-import type { Task } from '../types'
+import { icon, notify, now, prefs, save } from '../state'
+import type { Preferences, Task } from '../types'
 
 const trustLabels = {
   missing: '未安装',
@@ -27,36 +20,35 @@ const trustLabels = {
   unavailable: '无法检查',
 }
 type Trust = keyof typeof trustLabels
+type Platform = { id: string; name: string; local: boolean }
+const platforms = shallowRef<Platform[]>([{ id: 'codex', name: 'Codex', local: false }])
+const provider = ref('codex')
+const isCodex = computed(() => provider.value === 'codex')
+const local = computed(() => platforms.value.find((p) => p.id === provider.value)?.local)
+const approvalSupported = computed(() => !['cursor', 'antigravity'].includes(provider.value))
 const trust = ref<Trust>()
 const busy = ref(false)
+const interactive = ref(false)
 const failure = ref('')
-const options = computed(
-  () => prefs.value.task_monitor?.codex ?? { enabled: false, approval: false, completion: false },
-)
+const off = { enabled: false, approval: false, completion: false }
+const options = computed<NonNullable<Preferences['task_monitor']>['codex']>(() => {
+  const monitor = prefs.value.task_monitor
+  return (isCodex.value ? monitor?.codex : monitor?.sources?.[provider.value]) ?? off
+})
 const enabled = computed(() => trust.value === 'trusted' && options.value.enabled)
 const switches = [
   ['enabled', '启用任务监控'],
   ['approval', '审批提醒'],
   ['completion', '完成通知'],
 ] as const
-const states = {
-  running: ['运行中', Timer],
-  approval: ['已请求审批', ShieldQuestionMark],
-  completed: ['已完成', CircleCheck],
-  stale: ['状态未知', ClockAlert],
-} as const
 const tasks = shallowRef<Task[]>([])
-function active(task: Task) {
-  return task.state === 'running' || task.state === 'approval'
-}
+const current = computed(() =>
+  activeSessions(tasks.value).filter((task) => (task.provider || 'codex') === provider.value),
+)
 function elapsed(task: Task) {
-  const end = active(task) ? Math.max(now.value / 1000, task.updated) : task.updated
+  const end = Math.max(now.value / 1000, task.updated)
   return taskDuration(end - task.started)
 }
-const groups = computed(() => [
-  { title: '当前任务', rows: tasks.value.filter(active), empty: '暂无进行中的任务' },
-  { title: '最近记录', rows: tasks.value.filter((task) => !active(task)), empty: '暂无历史记录' },
-])
 const positions = shallowRef<[string, number][]>([])
 let trustRevision = 0
 async function showTrust(state: Trust) {
@@ -75,7 +67,9 @@ async function showTrust(state: Trust) {
 }
 const listening = Promise.all([
   listen<string>('task_error', ({ payload }) => notify(payload)).catch(notify),
-  listen<Trust>('task_trust', ({ payload }) => void showTrust(payload)).catch(notify),
+  listen<Trust>('task_trust', ({ payload }) => {
+    if (isCodex.value) void showTrust(payload)
+  }).catch(notify),
   listen<Task[]>('task_snapshot', ({ payload }) => {
     if (enabled.value) tasks.value = payload
   }).catch(notify),
@@ -100,6 +94,12 @@ watch(enabled, (on) => {
   if (on) void readTasks()
   else tasks.value = []
 })
+watch(provider, () => {
+  trust.value = undefined
+  failure.value = ''
+  tasks.value = []
+  void reload()
+})
 
 async function reload(install?: boolean) {
   if (busy.value) return
@@ -107,10 +107,22 @@ async function reload(install?: boolean) {
   const revision = ++trustRevision
   try {
     await listening
+    if (!isCodex.value) {
+      const installed =
+        local.value ||
+        (install === undefined
+          ? await invoke<boolean>('agent_installed', { provider: provider.value })
+          : await invoke<boolean>('change_agent', { provider: provider.value, install }))
+      const wasEnabled = enabled.value
+      await showTrust(installed ? 'trusted' : 'missing')
+      if (wasEnabled && enabled.value) await readTasks()
+      return
+    }
     const result =
       install === undefined
         ? await invoke<Trust>('task_extension')
         : await invoke<Trust>('change_task_extension', { install })
+    interactive.value = result !== 'missing' && (await invoke<boolean>('task_interactive'))
     // 后台检测可能先于命令返回，不能用旧的「正在检查」覆盖已授权状态。
     if (revision !== trustRevision && install !== false) return
     const wasEnabled = enabled.value
@@ -126,27 +138,65 @@ async function reload(install?: boolean) {
     busy.value = false
   }
 }
+async function setInteractive(event: Event) {
+  const input = event.target as HTMLInputElement
+  busy.value = true
+  const revision = ++trustRevision
+  try {
+    const enabled = input.checked
+    const state = await invoke<Trust>('set_task_interactive', { enabled })
+    interactive.value = enabled
+    if (revision === trustRevision) await showTrust(state)
+  } catch (e) {
+    input.checked = interactive.value
+    notify(e)
+  } finally {
+    busy.value = false
+  }
+}
 async function toggle(key: (typeof switches)[number][0], event: Event) {
   const input = event.target as HTMLInputElement
   busy.value = true
-  const codex = { ...options.value, [key]: input.checked }
-  if (key === 'enabled') codex.auto_enable = false
-  const ok = await save({ task_monitor: { codex } })
+  const monitor: NonNullable<Preferences['task_monitor']> = prefs.value.task_monitor ?? { codex: off }
+  const next = { ...options.value, [key]: input.checked }
+  if (isCodex.value && key === 'enabled') next.auto_enable = false
+  const ok = await save({
+    task_monitor: isCodex.value
+      ? { ...monitor, codex: next }
+      : { ...monitor, sources: { ...monitor.sources, [provider.value]: next } },
+  })
   busy.value = false
   if (!ok) input.checked = options.value[key]
   else if (key === 'enabled') failure.value = ''
 }
-onMounted(() => reload())
+onMounted(() => {
+  void invoke<Platform[]>('task_platforms')
+    .then((rows) => {
+      platforms.value = [...platforms.value, ...rows]
+    })
+    .catch(notify)
+  void reload()
+})
 defineExpose({ reload })
 </script>
 <template>
   <div class="settings-page">
     <section class="card">
       <div class="row">
-        <img class="logo codex" :src="codexMark" alt="" />
-        <h2>Codex</h2>
+        <img class="logo" :class="provider" :src="isCodex ? codexMark : icon(provider)" alt="" />
+        <select v-model="provider" :aria-label="t('任务平台')" :disabled="busy">
+          <option v-for="p in platforms" :key="p.id" :value="p.id">
+            {{ p.name
+            }}{{
+              (p.id === 'codex' ? prefs.task_monitor?.codex : prefs.task_monitor?.sources?.[p.id])
+                ?.enabled
+                ? ' · ✓'
+                : ''
+            }}
+          </option>
+        </select>
         <small v-if="trust" class="task-trust" :class="trust" aria-live="polite">
-          {{ t(trustLabels[trust]) }}
+          {{ t(local ? '本机日志' : !isCodex && trust === 'trusted' ? '已安装' : trustLabels[trust]) }}
         </small>
         <button
           class="round push"
@@ -158,7 +208,7 @@ defineExpose({ reload })
           <RefreshCw :class="{ spin: busy || trust === 'checking' }" />
         </button>
         <button
-          v-if="trust"
+          v-if="trust && !local"
           :class="trust === 'missing' ? 'action' : 'outline'"
           :disabled="busy"
           @click="reload(trust === 'missing')"
@@ -167,10 +217,24 @@ defineExpose({ reload })
           {{ t(trust === 'missing' ? '安装扩展' : '移除扩展') }}
         </button>
       </div>
-      <div v-if="trust && trust !== 'trusted'" class="muted guidance">
+      <small v-if="local" class="muted">{{
+        t('桌面端与命令行共用本机会话，开启后自动读取，无需安装钩子。')
+      }}</small>
+      <div v-else-if="!isCodex" class="muted guidance">
+        <small>{{ t('安装会合并此平台的用户钩子。按客户端提示授权，开启监控后新建会话。') }}</small>
+        <small v-if="provider === 'workbuddy'">{{
+          t('实验性支持，部分客户端版本可能不发送事件。')
+        }}</small>
+        <small v-if="!approvalSupported">{{ t('该平台未提供独立的审批事件。') }}</small>
+      </div>
+      <div v-else-if="trust && trust !== 'trusted'" class="muted guidance">
         <template v-if="trust === 'missing' || trust === 'repair'">
           <b v-if="trust === 'repair'">{{ t('检测到旧版、重复或不完整的 TokenMeter 钩子。') }}</b>
-          <span>{{ t('安装或更新会合并 Codex 用户目录中的 hooks.json，仅清理与本扩展配置完全匹配的旧项和重复项。') }}</span>
+          <span>{{
+            t(
+              '安装或更新会合并 Codex 用户目录中的 hooks.json，仅清理与本扩展配置完全匹配的旧项和重复项。',
+            )
+          }}</span>
           <button v-if="trust === 'repair'" class="action push" :disabled="busy" @click="reload(true)">
             <RefreshCw />{{ t('更新钩子') }}
           </button>
@@ -178,9 +242,15 @@ defineExpose({ reload })
         <span v-else-if="trust === 'unavailable'">{{ t('请确认 Codex CLI 可用，然后点击刷新。') }}</span>
         <template v-else-if="trust === 'pending' || trust === 'disabled'">
           <span v-if="trust === 'pending'">
-            {{ t('在 Codex 输入框旁点击 Review hooks（如有），或打开「设置 → Hooks」。也可在 CLI 输入 /hooks。') }}
+            {{
+              t(
+                '在 Codex 输入框旁点击 Review hooks（如有），或打开「设置 → Hooks」。也可在 CLI 输入 /hooks。',
+              )
+            }}
           </span>
-          <span v-else>{{ t('在 Codex「设置 → Hooks」或 CLI 的 /hooks 中重新启用核对过的 TokenMeter 钩子。') }}</span>
+          <span v-else>{{
+            t('在 Codex「设置 → Hooks」或 CLI 的 /hooks 中重新启用核对过的 TokenMeter 钩子。')
+          }}</span>
           <div v-if="positions.length" class="hook-positions">
             <div class="between"><b>TokenMeter</b>{{ t('用户钩子编号仅供参考') }}</div>
             <div v-for="[event, number] in positions" :key="event" class="row hook-position">
@@ -189,9 +259,13 @@ defineExpose({ reload })
               <b>{{ t('钩子 {number}').replace('{number}', String(number)) }}</b>
             </div>
           </div>
-          <span>{{ t('逐项展开核对命令，只信任指向当前 TokenMeter.exe 且带有 --codex-task-hook 的 4 项钩子。') }}</span>
+          <span>{{
+            t('逐项展开核对命令，只信任指向当前 TokenMeter.exe 且带有 --codex-task-hook 的 4 项钩子。')
+          }}</span>
         </template>
-        <span v-if="trust === 'missing' || options.auto_enable">{{ t('授权后自动开启任务监控。') }}</span>
+        <span v-if="trust === 'missing' || options.auto_enable">{{
+          t('授权后自动开启任务监控。')
+        }}</span>
       </div>
       <small v-if="failure" class="notice" role="alert">{{ t(failure) }}</small>
       <label v-for="[key, label] in switches" :key="key" :class="{ master: key === 'enabled' }">
@@ -201,37 +275,62 @@ defineExpose({ reload })
           class="switch"
           :aria-label="t(label)"
           :checked="options[key]"
-          :disabled="busy || (key === 'enabled' ? trust !== 'trusted' && !options.enabled : !enabled)"
+          :disabled="
+            busy ||
+            (key === 'approval' && !approvalSupported) ||
+            (key === 'enabled' ? trust !== 'trusted' && !options.enabled : !enabled)
+          "
           @change="toggle(key, $event)"
         />
       </label>
-      <small class="muted">{{ t('请回到 Codex 查看并处理审批请求。') }}</small>
+      <template v-if="isCodex && (interactive || (options.enabled && options.approval))">
+        <label class="master">
+          {{ t('在顶部细环审批命令') }}
+          <input
+            type="checkbox"
+            class="switch"
+            :checked="interactive"
+            :disabled="busy || (!interactive && trust !== 'trusted')"
+            @change="setInteractive"
+          />
+        </label>
+        <small class="muted">{{
+          t('仅手动审核时展示命令和目录。切换后需重新信任权限钩子，超时交回 Codex。')
+        }}</small>
+      </template>
+      <small v-else-if="approvalSupported" class="muted">{{
+        t(isCodex ? '请回到 Codex 查看并处理审批请求。' : '请在原客户端查看并处理审批请求。')
+      }}</small>
     </section>
-    <template v-if="enabled && !failure">
-      <section v-for="group in groups" :key="group.title" class="card">
-        <div class="between">
-          <h2>{{ t(group.title) }}</h2>
-          <small class="muted">{{ group.rows.length }}</small>
+    <section v-if="enabled && !failure && current.length" class="card">
+      <div class="between">
+        <h2>{{ t('当前任务') }}</h2>
+        <small class="muted">{{ current.length }}</small>
+      </div>
+      <div v-for="task in current" :key="task.id" class="between task-row">
+        <div class="space">
+          <b class="clip" :title="taskTitle(task)">{{ taskTitle(task) }}</b>
+          <small class="muted">
+            <template v-if="task.title && task.project">{{ task.project }} · </template>
+            {{ t('更新于') }} {{ clock(task.updated) }}
+            <template v-if="task.started"> · {{ elapsed(task) }}</template>
+          </small>
         </div>
-        <small v-if="!group.rows.length" class="muted">{{ t(group.empty) }}</small>
-        <div v-for="task in group.rows" :key="task.id" class="between task-row">
-          <div class="space">
-            <b class="clip" :title="task.project">{{ task.project || t('未知') }}</b>
-            <small class="muted">
-              {{ t('更新于') }} {{ clock(task.updated) }}
-              <template v-if="task.started && task.state !== 'stale'"> · {{ elapsed(task) }}</template>
-            </small>
-          </div>
-          <span class="row" :class="task.state">
-            <component :is="states[task.state][1]" />{{ t(states[task.state][0]) }}
-          </span>
-        </div>
-      </section>
-    </template>
+        <span class="row" :class="task.state">
+          <component :is="states[task.state][1]" />{{ t(states[task.state][0]) }}
+        </span>
+      </div>
+    </section>
   </div>
 </template>
 <style scoped>
+.settings-page select {
+  min-width: 0;
+  width: auto;
+  font-weight: 600;
+}
 .task-trust {
+  flex-shrink: 0;
   color: var(--muted);
 }
 .task-trust.trusted {
@@ -287,8 +386,5 @@ defineExpose({ reload })
 }
 .task-row .approval {
   color: var(--warn);
-}
-.task-row .completed {
-  color: var(--green);
 }
 </style>

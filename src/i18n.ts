@@ -13,6 +13,11 @@ export const column = computed(() => {
   return 0
 })
 
+export function weekday(index: number) {
+  // 与客户端设置一致，周一的索引为 0。
+  return new Date(2024, 0, 1 + index).toLocaleDateString(languageTag.value, { weekday: 'short' })
+}
+
 export function t(source: string) {
   if (!source || column.value < 0) return source
   const key = source.trim()

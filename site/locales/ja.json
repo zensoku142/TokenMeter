@@ -51,7 +51,7 @@
   "logs_desc": "Codex、Claude Code、ZCode、Gemini CLI、Antigravity のローカル記録を日付、プロジェクト、モデルで絞り込み、Excel に出力できます。複数のアカウントの記録が含まれる場合があります。",
   "speed_desc": "Codex と NayutoAI では、最初のトークンを待つ時間を含めて生成速度を推定します。",
   "desktop_title": "パネルを閉じても残量を確認",
-  "desktop_desc": "フローティングボールは現在の残量を、リングは複数のサービスの残量を表示します。パネルを動かしても位置は変わりません。リングを長押しして並べ替え、Ctrl＋ホイールで幅を調整できます。",
+  "desktop_desc": "フローティングボールは現在の残量を、リングは複数のサービスの残量を表示します。パネルを動かしても位置は変わりません。リングは画面の上下左右にドラッグして固定でき、Ctrl＋ホイールで幅を調整できます。並べ替えは右クリックメニューから開き、上下の矢印かドラッグハンドルを使います。",
   "pet_title": "デスクトップペット（任意）",
   "pet_desc": "設定からロリス、鯨の少女、小龍娘を個別に追加できます。吹き出しをダブルクリックするとパネルが開きます。ペットには表示用データのみを渡します。",
   "license_note": "キャラクターの出典とライセンス（鯨の少女は非商用限定）",
@@ -73,5 +73,5 @@
   "panel_deepseek_src": "./assets/panel-deepseek-ja.webp",
   "panel_analytics_src": "./assets/panel-analytics-ja.webp",
   "panel_token_speed_src": "./assets/panel-token-speed-ja.webp",
-  "preview_version": "v2.0.3 安定版"
+  "preview_version": "v2.1.0 安定版"
 }

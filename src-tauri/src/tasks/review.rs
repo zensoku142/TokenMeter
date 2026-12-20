@@ -39,17 +39,19 @@ fn cli() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn status(result: &Value, home: &Path, exe: &Path) -> Option<Trust> {
+fn status(result: &Value, home: &Path, exe: &Path, interactive: bool) -> Option<Trust> {
     let entry = &result["data"][0];
     if !entry["errors"].as_array()?.is_empty() {
         return None;
     }
     let rows = entry["hooks"].as_array()?;
-    let group = install::group(exe).ok()?;
-    let expected = &group["hooks"][0];
     let file = home.join("hooks.json");
     let mut trust = Trust::Trusted;
     for event in install::EVENTS {
+        // 只读版的信任不能代表同路径下的交互版已获信任，反之亦然。
+        let group =
+            install::command_group(exe, interactive && event == install::PERMISSION).ok()?;
+        let expected = &group["hooks"][0];
         // hooks.json 使用 PascalCase，App Server 用 camelCase。项目或插件里的同名命令不能代替用户项。
         let mut name = event.to_string();
         name[..1].make_ascii_lowercase();
@@ -63,6 +65,7 @@ fn status(result: &Value, home: &Path, exe: &Path) -> Option<Trust> {
                 && install::same_command(&row["command"], &expected["command"])
                 && row["timeoutSec"] == expected["timeout"]
                 && row["statusMessage"] == expected["statusMessage"]
+                && row["async"] != true
                 && row["matcher"].is_null()
         })?;
         if !hook["enabled"].as_bool()? {
@@ -110,7 +113,7 @@ fn query(mut writer: impl Write, reader: impl Read) -> Option<Value> {
     response(&mut input, 2)
 }
 
-fn probe(home: &Path, exe: &Path) -> Option<Trust> {
+fn probe(home: &Path, exe: &Path, interactive: bool) -> Option<Trust> {
     // 空工作目录隔离项目配置。只用标准输入输出，不创建会话，不打开监听端口。
     let cwd = tempfile::tempdir().ok()?;
     let mut child = Command::new(cli()?)
@@ -145,24 +148,29 @@ fn probe(home: &Path, exe: &Path) -> Option<Trust> {
     let result = recv.recv_timeout(Duration::from_secs(10));
     let _ = child.kill();
     let _ = child.wait();
-    status(&result.ok()??, home, exe)
+    status(&result.ok()??, home, exe, interactive)
 }
 
-pub(super) fn registration(home: &Path, exe: &Path) -> Result<Trust, String> {
-    let info = install::inspect(home, exe)?;
-    Ok(if info.installed {
+fn registration_status(info: &install::Installation) -> Trust {
+    if info.installed {
         Trust::Checking
     } else if info.present {
         Trust::Repair
     } else {
         Trust::Missing
-    })
+    }
+}
+
+pub(super) fn registration(home: &Path, exe: &Path) -> Result<Trust, String> {
+    Ok(registration_status(&install::inspect(home, exe)?))
 }
 
 pub(super) fn check(home: &Path, exe: &Path) -> Trust {
-    match registration(home, exe) {
-        Ok(Trust::Checking) => probe(home, exe).unwrap_or(Trust::Unavailable),
-        Ok(status) => status,
+    match install::inspect(home, exe) {
+        Ok(info) if info.installed => {
+            probe(home, exe, info.interactive).unwrap_or(Trust::Unavailable)
+        }
+        Ok(info) => registration_status(&info),
         Err(_) => Trust::Unavailable,
     }
 }
@@ -171,10 +179,7 @@ pub(super) fn check(home: &Path, exe: &Path) -> Trust {
 mod tests {
     use super::*;
 
-    #[test]
-    fn requires_all_four_user_hooks_with_matching_source_and_command() {
-        let home = Path::new(r"C:\Example\.codex");
-        let exe = Path::new(r"C:\Program Files\TokenMeter.exe");
+    fn listed(home: &Path, exe: &Path) -> Value {
         let command = install::group(exe).unwrap()["hooks"][0]["command"].clone();
         let rows = [
             "permissionRequest",
@@ -189,8 +194,52 @@ mod tests {
                 "enabled":true,"trustStatus":"trusted"
             })
         });
-        let mut result = json!({"data":[{"errors":[],"hooks":rows}]});
-        assert_eq!(status(&result, home, exe), Some(Trust::Trusted));
+        json!({"data":[{"errors":[],"hooks":rows}]})
+    }
+
+    #[test]
+    fn interactive_permission_needs_its_own_matching_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let exe = Path::new(r"C:\Program Files\TokenMeter.exe");
+        install::change(home, exe, true).unwrap();
+        let mut result = listed(home, exe);
+        install::set_interactive(home, exe, true).unwrap();
+        let current = || {
+            status(
+                &result,
+                home,
+                exe,
+                install::inspect(home, exe).unwrap().interactive,
+            )
+        };
+        assert_eq!(current(), None);
+        let request = &mut result["data"][0]["hooks"][0];
+        request["command"] =
+            install::command_group(exe, true).unwrap()["hooks"][0]["command"].clone();
+        assert_eq!(status(&result, home, exe, true), None);
+        result["data"][0]["hooks"][0]["timeoutSec"] = json!(35);
+        for verdict in ["untrusted", "modified"] {
+            result["data"][0]["hooks"][0]["trustStatus"] = json!(verdict);
+            assert_eq!(status(&result, home, exe, true), Some(Trust::Pending));
+        }
+        result["data"][0]["hooks"][0]["trustStatus"] = json!("trusted");
+        assert_eq!(status(&result, home, exe, true), Some(Trust::Trusted));
+        let mut changed = result.clone();
+        changed["data"][0]["hooks"][0]["async"] = json!(true);
+        assert_eq!(status(&changed, home, exe, true), None);
+        install::set_interactive(home, exe, false).unwrap();
+        assert_eq!(status(&result, home, exe, false), None);
+        result["data"][0]["hooks"][0]["timeoutSec"] = json!(5);
+        assert_eq!(status(&result, home, exe, false), None);
+    }
+
+    #[test]
+    fn requires_all_four_user_hooks_with_matching_source_and_command() {
+        let home = Path::new(r"C:\Example\.codex");
+        let exe = Path::new(r"C:\Program Files\TokenMeter.exe");
+        let mut result = listed(home, exe);
+        assert_eq!(status(&result, home, exe, false), Some(Trust::Trusted));
         for (key, value, expected) in [
             ("trustStatus", json!("untrusted"), Some(Trust::Pending)),
             ("trustStatus", json!("modified"), Some(Trust::Pending)),
@@ -205,10 +254,10 @@ mod tests {
         ] {
             let mut changed = result.clone();
             changed["data"][0]["hooks"][0][key] = value;
-            assert_eq!(status(&changed, home, exe), expected, "{key}");
+            assert_eq!(status(&changed, home, exe, false), expected, "{key}");
         }
         result["data"][0]["hooks"].as_array_mut().unwrap().pop();
-        assert_eq!(status(&result, home, exe), None);
+        assert_eq!(status(&result, home, exe, false), None);
     }
 
     #[test]

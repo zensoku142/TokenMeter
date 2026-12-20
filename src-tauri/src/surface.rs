@@ -19,8 +19,8 @@ use windows_sys::{
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowRect,
             GetWindowThreadProcessId, IsWindowVisible, SetWindowPos, ShowWindow, GUITHREADINFO,
-            GUI_INMOVESIZE, SM_REMOTESESSION, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW,
-            SW_HIDE, WM_NCDESTROY, WM_WINDOWPOSCHANGED, WS_EX_NOACTIVATE,
+            GUI_INMOVESIZE, SM_REMOTESESSION, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+            SWP_SHOWWINDOW, SW_HIDE, WM_NCDESTROY, WM_WINDOWPOSCHANGED, WS_EX_NOACTIVATE,
             WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             WS_POPUP,
         },
@@ -78,18 +78,22 @@ fn dwm(hwnd: HWND, key: i32, value: u32) -> bool {
     }
 }
 
-// railGeometry.ts 的顶部轮廓从左上角到右上角，只有这时首尾两点都在顶边。
-fn top_docked(outline: &[[f64; 2]]) -> bool {
-    matches!(outline, [[_, 0.], .., [_, 0.]])
+// 横排轮廓的首尾两点都在同一条水平屏幕边上。
+fn horizontal_rail(outline: &[[f64; 2]]) -> bool {
+    matches!(outline, [[_, 0.], .., [_, 0.]] | [[_, 1.], .., [_, 1.]])
 }
 
 fn rail_points(width: i32, height: i32, outline: &[[f64; 2]]) -> Vec<POINT> {
-    let top = top_docked(outline);
-    let docked = outline[0][1] == 0.;
+    let horizontal = horizontal_rail(outline);
+    let docked = horizontal || outline[0][1] == 0.;
     let anchor = if outline[0][0] == 1. { width } else { 0 };
+    let anchor_y = if outline[0][1] == 1. { height } else { 0 };
     let mut points = Vec::with_capacity(outline.len() + 2);
     if docked {
-        points.push(POINT { x: anchor, y: 0 });
+        points.push(POINT {
+            x: anchor,
+            y: anchor_y,
+        });
     }
     // GDI 只能整像素裁剪，向外取整再留一像素，避免截断 WebView 的抗锯齿边缘。
     let expand = |ratio: f64, size: i32, toward_start: bool| {
@@ -102,20 +106,25 @@ fn rail_points(width: i32, height: i32, outline: &[[f64; 2]]) -> Vec<POINT> {
     };
     // 贴边时固定首尾点，内凹曲线和外侧圆角统一向远离屏幕边缘的方向扩展。
     for &[x, y] in outline {
-        let toward_left = if docked && !top {
+        let toward_left = if docked && !horizontal {
             anchor == width
         } else {
             x < 0.5
         };
+        let toward_top = if horizontal {
+            anchor_y == height
+        } else {
+            y < 0.5
+        };
         points.push(POINT {
             x: expand(x, width, toward_left),
-            y: expand(y, height, !top && y < 0.5),
+            y: expand(y, height, toward_top),
         });
     }
     if docked {
         points.push(POINT {
-            x: if top { width - anchor } else { anchor },
-            y: if top { 0 } else { height },
+            x: if horizontal { width } else { anchor },
+            y: if horizontal { anchor_y } else { height },
         });
     }
     points
@@ -164,7 +173,8 @@ fn clip(hwnd: HWND, scale: f64, main: bool, outline: &[[f64; 2]]) -> bool {
 #[derive(Clone, Copy)]
 struct Backdrop {
     hwnd: HWND,
-    insets: [i32; 4],
+    // 临时转场窗口没有固定磨砂范围，定位消息不能用旧边距重新显示底窗。
+    insets: Option<[i32; 4]>,
 }
 
 // 应用只有一个常驻悬浮窗。窗口消息及同步 Tauri 命令都在所属 UI 线程处理。
@@ -174,8 +184,10 @@ thread_local! {
 
 fn place_backdrop(owner: HWND) {
     let Some(bg) = BACKDROP.get() else { return };
+    let Some([left, top, right, bottom]) = bg.insets else {
+        return;
+    };
     let mut rect = RECT::default();
-    let [left, top, right, bottom] = bg.insets;
     unsafe {
         if IsWindowVisible(owner) == 0 || GetWindowRect(owner, &mut rect) == 0 {
             ShowWindow(bg.hwnd, SW_HIDE);
@@ -230,7 +242,8 @@ fn compact_glass(owner: HWND, scale: f64, outline: &[[f64; 2]]) -> bool {
     let px = |n: f64| (n * scale).round() as i32;
     let insets = match outline.first() {
         // 矩形磨砂层要避开两端圆弧，吸附时还要让出 14px 的凹弧（见 railGeometry.ts）。
-        Some(_) if top_docked(outline) => [px(30.), px(1.), px(30.), px(3.)],
+        Some([_, 1.]) if horizontal_rail(outline) => [px(30.), px(3.), px(30.), px(1.)],
+        Some(_) if horizontal_rail(outline) => [px(30.), px(1.), px(30.), px(3.)],
         Some([x, y]) if *y == 0. && *x == 1. => [px(3.), px(30.), px(1.), px(30.)],
         Some([_, y]) if *y == 0. => [px(1.), px(30.), px(3.), px(30.)],
         Some(_) => [px(4.), px(16.), px(4.), px(16.)],
@@ -277,18 +290,87 @@ fn compact_glass(owner: HWND, scale: f64, outline: &[[f64; 2]]) -> bool {
         DWMWCP_DONOTROUND
     };
     dwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, corners as u32);
-    BACKDROP.set(Some(Backdrop { hwnd, insets }));
+    BACKDROP.set(Some(Backdrop {
+        hwnd,
+        insets: Some(insets),
+    }));
     place_backdrop(owner);
     acrylic(hwnd, true)
 }
 
+fn position_rail(
+    hwnd: HWND,
+    [x, y, width, height]: [i32; 4],
+    temporary: bool,
+) -> Result<(), &'static str> {
+    if width <= 0
+        || height <= 0
+        || x.checked_add(width).is_none()
+        || y.checked_add(height).is_none()
+    {
+        return Err("细环窗口尺寸无效");
+    }
+    // SetWindowPos 和 SetWindowRgn 都会同步触发 WM_WINDOWPOSCHANGED。
+    // 暂停旧底窗跟随，落位时 compact_glass 再按新方向设置边距。
+    let previous = BACKDROP.get();
+    if let Some(bg) = previous {
+        BACKDROP.set(Some(Backdrop { insets: None, ..bg }));
+        if temporary {
+            unsafe { ShowWindow(bg.hwnd, SW_HIDE) };
+        }
+    }
+    let positioned = unsafe {
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+        ) != 0
+            && (!temporary || SetWindowRgn(hwnd, null_mut(), 1) != 0)
+    };
+    if !positioned {
+        BACKDROP.set(previous);
+        place_backdrop(hwnd);
+        return Err("细环窗口定位失败");
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub fn apply_surface(window: WebviewWindow, glass: bool, outline: Vec<[f64; 2]>) -> &'static str {
+pub fn apply_surface(
+    window: WebviewWindow,
+    glass: bool,
+    outline: Vec<[f64; 2]>,
+    bounds: Option<[i32; 4]>,
+) -> Result<&'static str, &'static str> {
+    let main = window.label() != "floating";
+    if main && bounds.is_some() {
+        return Err("仅允许定位悬浮窗");
+    }
     let Ok(handle) = window.hwnd() else {
-        return "basic";
+        return if bounds.is_some() {
+            Err("细环窗口不可用")
+        } else {
+            Ok("basic")
+        };
     };
     let hwnd = handle.0;
-    let main = window.label() != "floating";
+    if let Some(bounds) = bounds {
+        position_rail(hwnd, bounds, outline.is_empty())?;
+        // 仅显式定位时的空轮廓代表临时窗口，悬浮球的空轮廓仍按圆形裁切。
+        if outline.is_empty() {
+            return Ok(if BACKDROP.get().is_some() {
+                "glass"
+            } else if glass {
+                "basic"
+            } else {
+                "solid"
+            });
+        }
+    }
     let scale = window.scale_factor().unwrap_or(1.);
     let shaped = clip(hwnd, scale, main, &outline);
     let supported = dwm(
@@ -308,7 +390,7 @@ pub fn apply_surface(window: WebviewWindow, glass: bool, outline: Vec<[f64; 2]>)
             compact_glass(hwnd, scale, &outline)
         };
         if active {
-            return "glass";
+            return Ok("glass");
         }
     }
     if main {
@@ -321,11 +403,11 @@ pub fn apply_surface(window: WebviewWindow, glass: bool, outline: Vec<[f64; 2]>)
             SetWindowRgn(hwnd, null_mut(), 1);
         }
     }
-    if supported && !glass {
+    Ok(if supported && !glass {
         "solid"
     } else {
         "basic"
-    }
+    })
 }
 
 #[tauri::command]
@@ -349,7 +431,90 @@ mod tests {
     use super::*;
 
     #[test]
-    fn top_rail_transposes_left_clip_including_concave_ends() {
+    fn rail_bounds_reject_empty_and_overflowing_rectangles() {
+        for bounds in [
+            [0, 0, 0, 1],
+            [0, 0, 1, -1],
+            [i32::MAX, 0, 1, 1],
+            [0, i32::MAX, 1, 1],
+        ] {
+            assert_eq!(
+                position_rail(null_mut(), bounds, true),
+                Err("细环窗口尺寸无效")
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "需要 Windows 桌面和 WebView2，使用独立空白窗口检查转场和落位"]
+    fn rail_transition_updates_bounds_clip_and_backdrop() {
+        use tauri::Manager;
+        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, GetWindowRgn};
+
+        let profile = tempfile::tempdir().unwrap();
+        let mut context = tauri::generate_context!();
+        for w in &mut context.config_mut().app.windows {
+            w.url = tauri::WebviewUrl::External("about:blank".parse().unwrap());
+            w.data_directory = Some(profile.path().to_owned());
+            w.focus = false;
+            w.focusable = false;
+            w.always_on_top = false;
+        }
+        let mut app = tauri::Builder::default()
+            .any_thread()
+            .build(context)
+            .unwrap();
+        #[allow(deprecated)]
+        app.run_iteration(|_, _| {});
+        let rail = app.get_webview_window("floating").unwrap();
+        let main = app.get_webview_window("main").unwrap();
+        let hwnd = rail.hwnd().unwrap().0;
+        let clipped = || unsafe {
+            let rgn = CreateRectRgn(0, 0, 0, 0);
+            assert!(!rgn.is_null());
+            let kind = GetWindowRgn(hwnd, rgn);
+            DeleteObject(rgn);
+            kind != 0
+        };
+        let bounds = Some([60, 90, 310, 240]);
+        assert!(apply_surface(main.clone(), false, vec![], bounds).is_err());
+        let glass = apply_surface(rail.clone(), true, vec![], None).unwrap() == "glass";
+        assert!(clipped());
+        rail.show().unwrap();
+        apply_surface(rail.clone(), true, vec![], bounds).unwrap();
+        assert!(!clipped());
+        assert_eq!(
+            rail.outer_position().unwrap(),
+            tauri::PhysicalPosition::new(60, 90)
+        );
+        assert_eq!(
+            rail.outer_size().unwrap(),
+            tauri::PhysicalSize::new(310, 240)
+        );
+        if glass {
+            let bg = BACKDROP.get().unwrap();
+            assert!(bg.insets.is_none());
+            assert_eq!(unsafe { IsWindowVisible(bg.hwnd) }, 0);
+        }
+        let top = vec![[0., 0.], [0.1, 0.95], [0.9, 0.95], [1., 0.]];
+        apply_surface(rail.clone(), true, top, Some([60, 90, 310, 78])).unwrap();
+        assert!(clipped());
+        assert_eq!(
+            rail.outer_size().unwrap(),
+            tauri::PhysicalSize::new(310, 78)
+        );
+        if glass {
+            let bg = BACKDROP.get().unwrap();
+            assert!(bg.insets.is_some());
+            assert_ne!(unsafe { IsWindowVisible(bg.hwnd) }, 0);
+        }
+        rail.destroy().unwrap();
+        main.destroy().unwrap();
+        app.cleanup_before_exit();
+    }
+
+    #[test]
+    fn horizontal_rail_transposes_side_clip_including_concave_ends() {
         let left = [
             [0., 0.],
             [0.15, 0.04],
@@ -358,15 +523,18 @@ mod tests {
             [0.15, 0.96],
             [0., 1.],
         ];
-        let top = left.map(|[x, y]| [y, x]);
-        let points = rail_points(275, 73, &top);
-        let coords: Vec<_> = points.iter().map(|p| (p.x, p.y)).collect();
-        let expected: Vec<_> = rail_points(73, 275, &left)
-            .iter()
-            .map(|p| (p.y, p.x))
-            .collect();
-        assert_eq!(coords, expected);
-        assert_eq!(coords.first(), Some(&(0, 0)));
-        assert_eq!(coords.last(), Some(&(275, 0)));
+        let right = left.map(|[x, y]| [1. - x, y]);
+        for (side, anchor) in [(left, 0), (right, 73)] {
+            let horizontal = side.map(|[x, y]| [y, x]);
+            let points = rail_points(275, 73, &horizontal);
+            let coords: Vec<_> = points.iter().map(|p| (p.x, p.y)).collect();
+            let expected: Vec<_> = rail_points(73, 275, &side)
+                .iter()
+                .map(|p| (p.y, p.x))
+                .collect();
+            assert_eq!(coords, expected);
+            assert_eq!(coords.first(), Some(&(0, anchor)));
+            assert_eq!(coords.last(), Some(&(275, anchor)));
+        }
     }
 }

@@ -1,4 +1,5 @@
 import { t, locale } from './i18n'
+import { overviewDay } from './overview'
 import { computed, ref, shallowRef, watchEffect } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -31,6 +32,9 @@ const logos = import.meta.glob('../assets/providers/*.svg', {
   query: '?url',
 })
 const files: Record<string, string> = {
+  dsh: 'deepseek-color',
+  'qoder-cn': 'qoder',
+  'trae-cn': 'trae-color',
   codex: 'openai',
   openai: 'openai',
   claude: 'claude-color',
@@ -95,12 +99,17 @@ export const surfaceLevel = computed(() => {
 })
 
 let surfaceRevision = 0
-export async function applySurface(outline: number[][] = []) {
+export async function applySurface(outline: number[][] = [], bounds?: number[]) {
   const revision = ++surfaceRevision
   const result = await invoke<'glass' | 'solid' | 'basic'>('apply_surface', {
     glass: prefs.value.glass,
     outline,
-  }).catch(() => 'basic' as const)
+    bounds,
+  }).catch((error) => {
+    // 定位失败时让悬浮窗按常规窗口 API 落位，不能把临时动画区域当作最终尺寸。
+    if (bounds) throw error
+    return 'basic' as const
+  })
   // 快速换样式或主题时较早的回调可能晚到，不能覆盖正在显示的材质。
   if (revision === surfaceRevision) material.value = result || 'basic'
 }
@@ -125,7 +134,11 @@ export async function rendered(selector: string) {
   if (!smoke) off()
   return smoke
 }
+export let tasksAvailable = false
 export async function start() {
+  if (!location.hash || location.hash === '#floating') {
+    tasksAvailable = await invoke<boolean>('tasks_available')
+  }
   await listen<Config>('configuration', (e) => (config.value = e.payload))
   await listen<[string, Status]>('reading', (e) => {
     const [id, item] = e.payload
@@ -338,14 +351,13 @@ export function shortName(a: Account) {
     providers[a.provider]
   )
 }
-export function dayKey(offset = 0) {
-  const d = new Date(now.value)
+// 时钟每 15 秒更新，日历和日期筛选只需在本地日期变化时重新计算。
+const currentDay = computed(() => overviewDay(new Date(now.value)))
+export function dayKey(offset = 0, base = currentDay.value) {
+  if (!offset) return base
+  const d = new Date(base + 'T12:00:00')
   d.setDate(d.getDate() + offset)
-  return [
-    d.getFullYear(),
-    String(d.getMonth() + 1).padStart(2, '0'),
-    String(d.getDate()).padStart(2, '0'),
-  ].join('-')
+  return overviewDay(d)
 }
 export const interval = computed(() => prefs.value.minute_interval || 5)
 export const chartType = computed(() => prefs.value.minute_chart || 'bar')

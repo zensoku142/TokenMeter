@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { t } from '../i18n'
+import { t, weekday } from '../i18n'
+import CheckinSchedule from './CheckinSchedule.vue'
+import { monitoredCount } from '../taskDisplay'
 import Extensions from './Extensions.vue'
+import RingSettings from './RingSettings.vue'
+import RingAccounts from './RingAccounts.vue'
 import iconsLicense from '../../assets/providers/LICENSE.lobe-icons?raw'
 import iconsNotes from '../../assets/providers/README.md?raw'
 import petNotes from '../../pet_host/THIRD_PARTY_NOTICES.md?raw'
@@ -26,10 +30,14 @@ import {
   prefs,
   save,
   shortName,
+  tasksAvailable,
 } from '../state'
 import type { Preferences, Account } from '../types'
 
-const emit = defineEmits<{ edit: [account?: Account, provider?: string, add?: boolean] }>()
+const emit = defineEmits<{
+  edit: [account?: Account, provider?: string, add?: boolean]
+  orderRings: []
+}>()
 type Flag = { [K in keyof Preferences]-?: Preferences[K] extends boolean ? K : never }[keyof Preferences]
 const behavior: [Flag, string, string][] = [
   ['edge_hide', '贴边自动隐藏', '靠近屏幕边缘时隐藏悬浮球'],
@@ -131,11 +139,6 @@ async function addDates(preset = false) {
     notify(e)
   }
 }
-function changeRingColor(event: Event) {
-  const field = event.target as HTMLInputElement
-  if (/^#[0-9a-f]{6}$/i.test(field.value)) void save({ ring_color: field.value.toUpperCase() })
-  else field.value = prefs.value.ring_color
-}
 function pricing(change: Partial<Preferences['pricing']>) {
   save({ pricing: { ...prefs.value.pricing, ...change } })
 }
@@ -146,12 +149,6 @@ function editPeriod(row: number, col: number, event: Event) {
 }
 function documentLanguage() {
   return document.documentElement.lang.toLowerCase()
-}
-function weekday(index: number) {
-  return new Date(2024, 0, 1 + index).toLocaleDateString(
-    prefs.value.language === 'system' ? undefined : prefs.value.language,
-    { weekday: 'short' },
-  )
 }
 function toggleDay(index: number) {
   const list = prefs.value.pricing.weekdays
@@ -228,7 +225,9 @@ const routes = computed(() => {
           label: '任务监控',
           icon: ListChecks,
           color: '#98cc81',
-          summary: 'Codex · ' + t(p.task_monitor?.codex?.enabled ? '监控已开' : '监控已关'),
+          summary: monitoredCount(p.task_monitor)
+            ? t('监控已开') + ' · ' + monitoredCount(p.task_monitor)
+            : t('监控已关'),
         },
         {
           id: 'system',
@@ -308,7 +307,7 @@ async function remove(a: Account) {
       <div v-for="group in routes" :key="group.group" class="section">
         <p>{{ t(group.group) }}</p>
         <section class="card">
-          <button v-for="item in group.items" :key="item.id" @click="page = item.id" class="home-link">
+          <button v-for="item in group.items.filter(i => tasksAvailable || i.id !== 'tasks')" :key="item.id" @click="page = item.id" class="home-link">
             <span class="tile" :style="{ '--tile': item.color }"><component :is="item.icon" /></span>
             <span class="description clip"
               ><b>{{ t(item.label) }}</b
@@ -475,9 +474,17 @@ async function remove(a: Account) {
         >
           {{ t(text) }}
         </button>
+        <button
+          v-if="page === 'desktop' && prefs.floating === 'light_ring'"
+          :class="{ selected: tab === 2 }"
+          @click="tab = 2"
+        >
+          {{ t('账户一览') }}
+        </button>
       </div>
       <!-- 让内容在独立视口里滚动，玻璃标签栏下不会再透出上一行文字。 -->
       <div class="settings-content" :key="page + tab">
+        <RingAccounts v-if="page === 'desktop' && tab === 2" @order-rings="emit('orderRings')" />
         <template v-if="page === 'desktop' && tab === 0">
           <section class="card">
             <label
@@ -507,35 +514,7 @@ async function remove(a: Account) {
               }}
             </p>
           </section>
-          <section v-if="prefs.floating === 'light_ring'" class="card">
-            <p>{{ t('在平台列表中用开关控制顶部和细环的显示。全部关闭后，可从托盘打开面板。') }}</p>
-            <p>{{ t('外环和数字显示主额度剩余量，内环显示同组周额度。') }}</p>
-            <label
-              >{{ t('圆环颜色跟随主题')
-              }}<input
-                class="switch"
-                type="checkbox"
-                :checked="prefs.ring_follow_theme !== false"
-                @change="save({ ring_follow_theme: prefs.ring_follow_theme === false })"
-            /></label>
-            <div v-if="prefs.ring_follow_theme === false" class="row">
-              <label
-                >{{ t('圆环自定义颜色')
-                }}<input
-                  type="text"
-                  style="width: 110px"
-                  maxlength="7"
-                  :value="prefs.ring_color"
-                  @change="changeRingColor"
-              /></label>
-              <input
-                type="color"
-                :aria-label="t('选择颜色')"
-                :value="prefs.ring_color"
-                @change="changeRingColor"
-              />
-            </div>
-          </section>
+          <RingSettings v-if="prefs.floating === 'light_ring'" />
           <section v-for="[key, label, help] in floatingControls" :key="key" class="card">
             <label class="entry"
               ><span
@@ -565,6 +544,7 @@ async function remove(a: Account) {
             >
             <p>{{ t('仅自动采集已连接且开启“显示”的账户。') }}</p>
           </section>
+          <CheckinSchedule class="card" />
           <section class="card">
             <label
               >{{ t('分时统计间隔')
@@ -856,9 +836,9 @@ async function remove(a: Account) {
   min-width: 0;
 }
 .themes button.selected {
-  background: var(--tint);
-  box-shadow: inset 0 0 0 2px var(--accent);
-  color: var(--link);
+  background: var(--selected);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, var(--stroke));
+  color: var(--value);
 }
 .themes span {
   height: 24px;

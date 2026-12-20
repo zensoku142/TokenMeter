@@ -81,6 +81,8 @@ pub struct Account {
     pub background: bool,
     pub legacy: bool,
     pub profile: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkin: Option<crate::providers::credits::CheckinRecord>,
 }
 impl Account {
     fn credential_key(&self, field: &str) -> String {
@@ -136,6 +138,8 @@ pub struct Prefs {
     pub extra_pins: Option<Vec<String>>,
     pub ring_follow_theme: bool,
     pub ring_color: String,
+    pub ring_colors: Values,
+    pub ring_segmented: bool,
     pub ring_width: u32,
     pub floating: String,
     pub size: u32,
@@ -144,6 +148,9 @@ pub struct Prefs {
     pub auto_collapse: bool,
     pub autostart: bool,
     pub interval: u64,
+    pub auto_checkin: bool,
+    pub checkin_time: String,
+    pub checkin_weekdays: Vec<u32>,
     pub multi: bool,
     pub cc_switch: bool,
     pub alerts: bool,
@@ -194,6 +201,8 @@ impl Default for Prefs {
             extra_pins: None,
             ring_follow_theme: true,
             ring_color: "#2F72E8".into(),
+            ring_colors: Values::new(),
+            ring_segmented: true,
             ring_width: 58,
             floating: "ball".into(),
             size: 88,
@@ -202,6 +211,9 @@ impl Default for Prefs {
             auto_collapse: true,
             autostart: false,
             interval: 60,
+            auto_checkin: false,
+            checkin_time: "10:05".into(),
+            checkin_weekdays: (0..7).collect(),
             multi: false,
             cc_switch: true,
             alerts: false,
@@ -246,6 +258,9 @@ impl Config {
             .any(|a| a.id == id && a.revision == revision && self.enabled(a))
     }
     fn normalize(&mut self) {
+        self.prefs
+            .ring_colors
+            .retain(|id, _| self.accounts.iter().any(|a| &a.id == id));
         for account in &mut self.accounts {
             account.background = account.pinned;
         }
@@ -584,6 +599,11 @@ impl Store {
         };
         // 已存的当前账户可能处于隐藏状态，启动时也要选取可见账户。
         config.normalize();
+        for account in &mut config.accounts {
+            if let Some(record) = &mut account.checkin {
+                record.recover_interrupted();
+            }
+        }
         // 旧的胶囊样式已移除，加载后映射到悬浮球，避免下次保存其他设置时校验失败。
         if config.prefs.floating == "pill" {
             config.prefs.floating = "ball".into();
@@ -638,8 +658,19 @@ impl Store {
         let mut next = state.clone();
         edit(&mut next)?;
         next.normalize();
-        let tasks_changed =
-            next.prefs.task_monitor.codex.enabled != state.prefs.task_monitor.codex.enabled;
+        let tasks_changed = crate::tasks::AVAILABLE
+            && next.prefs.task_monitor.codex.enabled != state.prefs.task_monitor.codex.enabled;
+        let sources_changed = crate::tasks::AVAILABLE
+            && next.prefs.task_monitor.sources != state.prefs.task_monitor.sources;
+        let sources_inbox = if sources_changed {
+            crate::tasks::sources::prepare(
+                app,
+                &next.prefs.task_monitor,
+                Some(&state.prefs.task_monitor),
+            )?
+        } else {
+            None
+        };
         // 先确认扩展可用，保存失败时自动释放尚未启用的接收端。
         let inbox = if tasks_changed && next.prefs.task_monitor.codex.enabled {
             Some(crate::tasks::open(app)?)
@@ -659,7 +690,10 @@ impl Store {
         if tasks_changed {
             crate::tasks::configure(app, inbox);
         }
-        for label in ["main", "floating", "ring-details"] {
+        if sources_changed {
+            crate::tasks::sources::configure(app, &state.prefs.task_monitor, sources_inbox);
+        }
+        for label in ["main", "floating", "ring-details", "task-dock"] {
             let _ = app.emit_to(label, "configuration", &*state);
         }
         Ok(())
@@ -691,6 +725,9 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
     store.update(&app, |config| {
         let mut v = serde_json::to_value(&config.prefs).map_err(|_| "设置异常")?;
         for (key, value) in patch.as_object().ok_or("设置格式无效")? {
+            if !crate::tasks::AVAILABLE && key == "task_monitor" {
+                continue;
+            }
             if v.get(key).is_none() {
                 return Err("未知设置".into());
             }
@@ -719,8 +756,9 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
             || !(1..=60).contains(&p.minute_interval)
             || !matches!(p.minute_chart.as_str(), "bar" | "line")
             || !(40..=120).contains(&p.ring_width)
-            || [&p.light_accent, &p.dark_accent, &p.ring_color]
-                .iter()
+            || [&p.light_accent, &p.dark_accent, &p.ring_color, &p.accent]
+                .into_iter()
+                .chain(p.ring_colors.values().filter(|c| c.as_str() != "auto"))
                 .any(|color| {
                     color.len() != 7
                         || !color.starts_with('#')
@@ -728,10 +766,10 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
                 })
             || !matches!(p.floating.as_str(), "ball" | "light_ring" | "hidden")
             || !matches!(p.theme.as_str(), "dark" | "light" | "system")
-            || p.accent.len() != 7
-            || !p.accent.starts_with('#')
-            || !p.accent[1..].bytes().all(|c| c.is_ascii_hexdigit())
-            || [&p.quiet_start, &p.quiet_end]
+            || p.checkin_time.len() != 5
+            || p.checkin_weekdays.is_empty()
+            || p.checkin_weekdays.iter().any(|day| *day > 6)
+            || [&p.quiet_start, &p.quiet_end, &p.checkin_time]
                 .iter()
                 .any(|s| chrono::NaiveTime::parse_from_str(s, "%H:%M").is_err())
         {
@@ -812,6 +850,7 @@ pub fn save_connection(
             .map(|(k, v)| (k.clone(), v.trim().into()))
             .collect();
         account.revision = id();
+        account.checkin = None;
         account.legacy = false;
         let old = previous.as_ref().map(Account::values).unwrap_or_default();
         created = Some(account.clone());
@@ -870,6 +909,34 @@ pub fn remove_connection(app: AppHandle, store: State<Shared>, id: String) -> Re
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rail_preferences_support_old_settings_and_follow_account_ids() {
+        let mut config: Config = serde_json::from_value(json!({
+            "prefs":{"ring_color":"#778899"},
+            "accounts":[{"id":"profile-1","provider":"codex","name":"","revision":"r",
+                "fields":{},"pinned":false,"background":false,"profile":true,"legacy":false}]
+        }))
+        .unwrap();
+        assert!(config.prefs.ring_segmented);
+        assert!(config.prefs.ring_colors.is_empty());
+        config.prefs.ring_segmented = false;
+        config
+            .prefs
+            .ring_colors
+            .insert("profile-1".into(), "auto".into());
+        config
+            .prefs
+            .ring_colors
+            .insert("deleted".into(), "#FF99AA".into());
+        config.normalize();
+        let saved: Prefs =
+            serde_json::from_value(serde_json::to_value(config.prefs).unwrap()).unwrap();
+        assert!(!saved.ring_segmented);
+        assert_eq!(saved.ring_color, "#778899");
+        assert_eq!(saved.ring_colors.len(), 1);
+        assert_eq!(saved.ring_colors["profile-1"], "auto");
+    }
 
     #[test]
     fn display_controls_collection_even_with_conflicting_old_settings() {

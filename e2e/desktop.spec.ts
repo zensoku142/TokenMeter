@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { activitySeries } from '../src/activity'
 import { railOutline, railPlacement } from '../src/railGeometry'
 
-async function launch(page: Page, floating = false, empty = false) {
+async function launch(page: Page, floating = false, empty = false, tasksAvailable = false) {
   if (!floating)
     await page.exposeFunction('fitFixture', (height: number) =>
       page.setViewportSize({ width: 460, height }),
@@ -11,7 +11,7 @@ async function launch(page: Page, floating = false, empty = false) {
   const issues: string[] = []
   page.on('pageerror', (e) => issues.push(e.message))
   // 测试桥只在 Playwright 注入，发布包内无预览账户或随机读数。
-  await page.addInitScript((empty) => {
+  await page.addInitScript(({ empty, tasksAvailable }) => {
     const prefs = {
       active: 'codex',
       language: 'zh-cn',
@@ -43,7 +43,10 @@ async function launch(page: Page, floating = false, empty = false) {
       floating: 'ball',
       roots: { codex: 'C:/example' },
       alerts: false,
-      task_monitor: { codex: { enabled: false, auto_enable: false, approval: false, completion: false } },
+      task_monitor: {
+        codex: { enabled: false, auto_enable: false, approval: false, completion: false },
+        sources: {} as Record<string, { enabled: boolean; approval: boolean; completion: boolean }>,
+      },
       quiet: false,
       edge_hide: true,
       auto_collapse: true,
@@ -102,14 +105,17 @@ async function launch(page: Page, floating = false, empty = false) {
       (handlers[event] || []).forEach((id) => callbacks[id]({ event, payload }))
     window.addEventListener('fixture-notice', (e) => emit('notice-account', (e as CustomEvent).detail))
     window.addEventListener('fixture-hover', (e) => emit('ring-target', (e as CustomEvent).detail))
+    window.addEventListener('fixture-dock', (e) => emit('rail-dock', (e as CustomEvent).detail))
+    window.addEventListener('fixture-dock-target', (e) => emit('dock-target', (e as CustomEvent).detail))
+    window.addEventListener('fixture-navigate', (e) => emit('navigate', (e as CustomEvent).detail))
     window.addEventListener('fixture-reading', (e) => emit('reading', (e as CustomEvent).detail))
-    let tasks: unknown[] = []
+    let tasks: { provider?: string }[] = []
     window.addEventListener('fixture-tasks', (e) => {
       tasks = (e as CustomEvent).detail
       emit('task_snapshot', structuredClone(tasks))
     })
     function setMonitoring(enabled: boolean, auto_enable = false) {
-      tasks = []
+      tasks = tasks.filter((task) => task.provider && task.provider !== 'codex')
       Object.assign(prefs.task_monitor.codex, { enabled, auto_enable })
       sessionStorage.setItem('saved-prefs', JSON.stringify(prefs))
       emit('configuration', structuredClone(config))
@@ -147,6 +153,14 @@ async function launch(page: Page, floating = false, empty = false) {
     })
     window.addEventListener('fixture-prefs', (e) => {
       Object.assign(prefs, (e as CustomEvent).detail)
+      emit('configuration', structuredClone(config))
+    })
+    window.addEventListener('fixture-checkin', (e) => {
+      const { id, ...receipt } = (e as CustomEvent).detail
+      const period = Math.floor((Date.now() + (id === 'qoder' ? -2 : 8) * 3600000) / 86400000)
+      Object.assign(accounts.find((a) => a.id === id)!, {
+        checkin: { period, auto_attempted: true, ...receipt },
+      })
       emit('configuration', structuredClone(config))
     })
     const activity = Array.from({ length: 34 }, (_, i) => ({
@@ -253,6 +267,15 @@ async function launch(page: Page, floating = false, empty = false) {
         if (id === 'openai') Object.assign(item, { currency: 'USD', balance: 15.6 })
         snapshots[id] = { revision: id, data: item }
       }
+      if (sessionStorage.getItem('overview-example')) {
+        for (const a of accounts) a.pinned = ['codex', 'deepseek', 'workbuddy', 'openai'].includes(a.id)
+        snapshots.codex.data.windows = [{ title: '7d', remaining: 24, reset: Date.now() / 1000 + 560000 }]
+        snapshots.deepseek.data.balance = 13.91
+        prefs.active = 'deepseek'
+        Object.assign(prefs, { provider_order: ['codex', 'deepseek', 'workbuddy', 'openai'] })
+        snapshots.workbuddy.data.balance = 9900.86
+        snapshots.openai.data.balance = 75.39
+      }
       emit('configuration', structuredClone(config))
       emit('notices', { peak: false })
       for (const a of accounts) emit('reading', [a.id, snapshots[a.id]])
@@ -261,7 +284,9 @@ async function launch(page: Page, floating = false, empty = false) {
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
       __TAURI_INTERNALS__: {
         metadata: {
-          currentWindow: { label: location.hash ? 'floating' : 'main' },
+          currentWindow: {
+            label: location.hash === '#task-dock' ? 'task-dock' : location.hash ? 'floating' : 'main',
+          },
           currentWebview: { label: 'main' },
         },
         transformCallback(fn: Function) {
@@ -273,7 +298,12 @@ async function launch(page: Page, floating = false, empty = false) {
           switch (cmd) {
             case 'plugin:event|emit_to':
               if (args.event === 'ring-ready') Object.assign(window, { ringReady: true })
+              if (args.event === 'rail-dock') Object.assign(window, { dock: args.payload })
+              if (args.event === 'dock-ready') Object.assign(window, { dockReady: true })
+              if (args.event === 'dock-target') Object.assign(window, { dockTarget: args.payload })
               return
+            case 'checkin_status':
+              return null
             case 'test_connection':
               Object.assign(window, { connectionSource: args.fields.ANTIGRAVITY_SOURCE })
               return
@@ -292,6 +322,8 @@ async function launch(page: Page, floating = false, empty = false) {
               return args.handler
             case 'notices':
               return {}
+            case 'tasks_available':
+              return tasksAvailable
             case 'configuration':
               return structuredClone(config)
             case 'snapshots':
@@ -305,7 +337,12 @@ async function launch(page: Page, floating = false, empty = false) {
               return
             case 'save_preferences':
               Object.assign(prefs, args.patch)
-              if (args.patch.task_monitor && !prefs.task_monitor.codex.enabled) tasks = []
+              if (args.patch.task_monitor) {
+                const { codex, sources } = prefs.task_monitor
+                tasks = tasks.filter(({ provider }) =>
+                  provider && provider !== 'codex' ? sources?.[provider]?.enabled : codex.enabled,
+                )
+              }
               sessionStorage.setItem('saved-prefs', JSON.stringify(prefs))
               emit('configuration', structuredClone(config))
               return
@@ -374,8 +411,43 @@ async function launch(page: Page, floating = false, empty = false) {
               return { current: 'C:/example/data', error: '' }
             case 'pet_state':
               return { roles: ['whale'], version: '0.3.2', active: false }
+            case 'task_platforms':
+              return [
+                { id: 'dsh', name: 'DeepSeek Harness', local: true },
+                { id: 'claude', name: 'Claude Code', local: false },
+                { id: 'cursor', name: 'Cursor', local: false },
+              ]
+            case 'agent_installed':
+              return sessionStorage.getItem('agent-' + args.provider) === 'true'
+            case 'change_agent': {
+              sessionStorage.setItem('agent-' + args.provider, String(args.install))
+              if (!args.install) {
+                const options = prefs.task_monitor.sources?.[args.provider]
+                if (options) options.enabled = false
+                tasks = tasks.filter((task) => task.provider !== args.provider)
+                sessionStorage.setItem('saved-prefs', JSON.stringify(prefs))
+                emit('configuration', structuredClone(config))
+                emit('task_snapshot', structuredClone(tasks))
+              }
+              return args.install
+            }
             case 'task_extension':
               return sessionStorage.getItem('task-extension') ?? 'missing'
+            case 'task_interactive':
+              return sessionStorage.getItem('task-interactive') === 'true'
+            case 'set_task_interactive':
+              sessionStorage.setItem('task-interactive', String(args.enabled))
+              return 'checking'
+            case 'task_approvals':
+              return {
+                id: args.id, task: 'first', directory: 'E:/github/TokenSpider',
+                command: 'npm.cmd test -- -g "Codex task extension"',
+                reason: '需要启动 Chrome，验证审批提醒能否正确显示。',
+                expires: Math.floor(Date.now()/1000) + 26,
+              }
+            case 'decide_task':
+              ;((window as any).decisions ??= []).push(args)
+              return
             case 'task_hook_positions':
               return [
                 ['UserPromptSubmit', 3],
@@ -392,7 +464,61 @@ async function launch(page: Page, floating = false, empty = false) {
             }
             case 'task_snapshot':
               return structuredClone(tasks)
+            case 'task_rail':
+              return { active: 2, approvals: 1 }
+            case 'open_task_thread':
+              Object.assign(window, { openedTaskId: args.id })
+              return
+            case 'open_dsh':
+              Object.assign(window, { openedDsh: true })
+              return
+            case 'usage_overview': {
+              // 近 1、7、30 日各使用不同占比，更早的记录保留整年热力图。
+              const dates = Object.keys(annual)
+              const day = (offset: number) => dates[dates.length - 1 - offset]
+              if (sessionStorage.getItem('overview-example')) {
+                  // 保持截图中的今日、7 日、30 日和全年量级，日分布仅用模拟数据。
+                  const byDay = [760, 170, 110, 50, 260, 170, 80]
+                  for (let i = 1; i <= 11; i++) byDay.push(i * 7, 100 - i * 7)
+                  byDay.push(0)
+                  for (let i = 1; i <= 34; i++) byDay.push(i % 4 * 15, 85 - i % 4 * 15, 0, 0)
+                  const series = (weight: number) => Object.fromEntries(byDay.map((n, i) => [day(i), n * weight]))
+                return {
+                  days: {
+                      codex: series(997000), deepseek: series(3000), dsh: { [day(1)]: 100000 },
+                    claude: { [day(31)]: 200 }, gemini: { [day(60)]: 300 }, zcode: { [day(90)]: 500 },
+                  },
+                  at: Math.floor(Date.now() / 1000),
+                    codex_billing: true,
+                    issues: 27,
+                }
+              }
+              return {
+                days: {
+                  codex: {
+                    ...Object.fromEntries(dates.slice(0, -30).map((d) => [d, annual[d].model.tokens])),
+                    [day(0)]: 1200, [day(1)]: 900, [day(7)]: 3000,
+                  },
+                  claude: { [day(0)]: 800, [day(1)]: 100, [day(7)]: 1000 },
+                  ...(snapshots.deepseek ? { deepseek: { [day(0)]: snapshots.deepseek.data.metrics.today_tokens } } : {}),
+                  ...(sessionStorage.getItem('overview-dsh') ? { dsh: { [day(0)]: 320, [day(1)]: 120 } } : {}),
+                  ...(allPlatforms ? {
+                    codex: { [day(0)]: 160000, [day(1)]: 5100000, [day(7)]: 80600000,
+                      ...Object.fromEntries(dates.slice(0,-30).map(d => [d, annual[d].model.tokens])) },
+                    claude: { [day(0)]: 180000, [day(1)]: 3000000, [day(7)]: 43510000 },
+                    cursor: { [day(1)]: 20390000 }, antigravity: { [day(0)]: 2300000, [day(1)]: 17590000 },
+                  } : {}),
+                },
+                at: Math.floor(Date.now() / 1000),
+                issues: 0,
+              }
+            }
             case 'apply_surface':
+              if (args.bounds) {
+                const [x, y, width, height] = args.bounds
+                Object.assign(bounds, { x, y, width, height })
+                emit('tauri://move', { x, y })
+              }
               return args.glass ? 'glass' : 'solid'
             case 'window_dragging':
               return false
@@ -423,10 +549,15 @@ async function launch(page: Page, floating = false, empty = false) {
             case 'panel_visible':
               return false
             case 'show_panel':
+              Object.assign(window, { panelTarget: args?.page })
               ;((window as any).opened ??= []).push(prefs.active)
               return
             case 'collapse_panel':
+              Object.assign(window, { collapsed: true })
+              return
             case 'prepare_details':
+              if (args?.tasks) emit('dock-ready', null)
+              return
             case 'compact_menu':
             case 'localize_tray':
             case 'start_login':
@@ -440,9 +571,20 @@ async function launch(page: Page, floating = false, empty = false) {
         },
       },
     })
-  }, empty)
+  }, { empty, tasksAvailable })
   await page.goto('/' + (floating ? '#floating' : ''), { waitUntil: 'domcontentloaded' })
   return issues
+}
+
+// WebView 根据内容高度异步改窗，等待布局和模拟窗口尺寸同步后再截图。
+async function waitPanelLayout(page: Page) {
+  await page.waitForFunction(async () => {
+    await document.fonts.ready
+    const size = () => [innerWidth, innerHeight, document.querySelector('main')?.scrollHeight].join('/')
+    const before = size()
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    return before === size() && innerHeight === (window as any).bounds.height
+  })
 }
 test('compact platform overview', async ({ page }, info) => {
   const issues = await launch(page)
@@ -542,7 +684,7 @@ test('platform list and header share a persistent order without changing the sel
   await expect(chips.nth(3)).toHaveCSS('opacity', '1')
   expect(issues).toEqual([])
 })
-test('unconnected shortcuts and ring-only order survive rearranging', async ({ page }) => {
+test('细环排序可用箭头和手柄，保留快捷入口且不改变主面板顺序', async ({ page }, info) => {
   const issues = await launch(page)
   await page.keyboard.press('Control+k')
   await page.getByRole('checkbox', { name: 'MiMo 显示' }).check()
@@ -561,6 +703,24 @@ test('unconnected shortcuts and ring-only order survive rearranging', async ({ p
     'MiMo',
   ])
   await page.keyboard.press('Escape')
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('fixture-navigate', { detail: 'ring-order' })),
+  )
+  const dialog = page.getByRole('dialog', { name: '细环排序' })
+  const rows = dialog.locator('[data-entry]')
+  await expect(rows).toHaveCount(7)
+  await expect(dialog.getByLabel('上移 Codex')).toBeDisabled()
+  await expect(dialog.getByLabel('下移 小米 MiMo')).toBeDisabled()
+  await dialog.getByLabel('下移 Codex').click()
+  await expect(rows.first()).toHaveAttribute('data-entry', 'claude')
+  await dialog.locator('[data-entry="add-openai"] .grip').dragTo(rows.nth(2))
+  await expect(rows.nth(2)).toHaveAttribute('data-entry', 'add-openai')
+  await dialog.screenshot({ path: info.outputPath('ring-order.png') })
+  await dialog.getByRole('button', { name: '完成' }).click()
+  await expect.poll(() => page.evaluate(() => (window as any).collapsed)).toBe(true)
+  await expect(chips.first()).toHaveText('Codex')
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('saved-prefs')!).ring_order))
+    .toEqual(['claude', 'codex', 'openai', 'cursor', 'antigravity', 'deepseek', 'mimo'])
   await page.setViewportSize({ width: 58, height: 526 })
   await page.goto('/#floating')
   await page.reload()
@@ -569,12 +729,8 @@ test('unconnected shortcuts and ring-only order survive rearranging', async ({ p
   )
   const buttons = page.locator('.rail button')
   await expect(buttons).toHaveCount(7)
-  await page.mouse.move(28, 45)
-  await page.mouse.down()
-  await expect(buttons.first()).toHaveClass(/moving/)
-  await page.mouse.move(28, 117, { steps: 6 })
-  await page.mouse.up()
   await expect(buttons.first().locator('img')).toHaveClass(/claude/)
+  await expect(buttons.nth(2).locator('img')).toHaveClass(/openai/)
   await page.goto('/')
   await page.reload()
   await expect(chips.first()).toHaveText('Codex')
@@ -774,20 +930,20 @@ test('title controls and vertical chip movement drag without accidental activati
   await expect(page.locator('.picker')).toBeVisible()
   expect(issues).toEqual([])
 })
-test('original compact quota typography and provider-supplied history only', async ({ page }) => {
-  const issues = await launch(page)
-  await page.setViewportSize({ width: 360, height: 240 })
+test('细环详情按周期分段，仅展示平台历史，过期不推算消耗进度', async ({ page }, info) => {
+  const issues = await launch(page, true)
+  await page.setViewportSize({ width: 360, height: 480 })
   await page.goto('/?fixture=details#ring-details')
   await page.waitForFunction(() => !!(window as any).ringReady)
   const card = page.locator('.hover-card')
-  async function display(history: number[]) {
-    await page.evaluate((h) => {
+  async function display(history: number[], seconds = 439200) {
+    await page.evaluate(({ history, seconds }) => {
       const q = {
         title: '7d',
         remaining: 59,
         minutes: 10080,
-        reset: Date.now() / 1000 + 439200,
-        remaining_history: h,
+        reset: Date.now() / 1000 + seconds,
+        remaining_history: history,
       }
       const data = { windows: [q], plan: 'prolite', at: Date.now() / 1000, metrics: {} }
       window.dispatchEvent(
@@ -806,21 +962,80 @@ test('original compact quota typography and provider-supplied history only', asy
         }),
       )
       window.dispatchEvent(new CustomEvent('fixture-hover', { detail: { id: 'codex', top: 22 } }))
-    }, history)
+    }, { history, seconds })
   }
   await display([])
   await expect(card).toContainText('接口数据')
   await expect(card.locator('.metric b')).toHaveText('剩余 59%')
-  await expect(card.locator('.metric b')).toHaveCSS('font-size', '18px')
-  await expect(card.locator('.gauge')).toHaveCSS('height', '6px')
+  await expect(card.locator('.metric b')).toHaveCSS('font-size', '16px')
+  await expect(card.locator('.gauge')).toHaveCSS('height', '9px')
+  await expect(card.locator('.segment')).toHaveCount(7)
+  expect(await card.locator('.segment i').evaluateAll((els) => els.map((e) => e.style.width)))
+    .toEqual(['100%', '100%', '100%', '100%', '13%', '0%', '0%'])
+  await expect(card.locator('.pace.fast')).toContainText('消耗偏快')
+  await expect(card.locator('.marker')).toHaveCount(1)
   await expect(card.locator('svg')).toHaveCount(0)
-  await expect(card).toHaveCSS('height', '145px')
+  const height = (await card.boundingBox())!.height
   await display([89, 75, 59])
   await expect(card.getByText('每周额度 · 剩余额度历史')).toBeVisible()
-  await expect(card.locator('svg')).toHaveCSS('height', '38px')
-  await expect(card).toHaveCSS('height', '220px')
+  await expect(card).toHaveCSS('width', '360px')
+  await expect(card.locator('svg')).toHaveCSS('height', '44px')
+  expect((await card.boundingBox())!.height).toBeGreaterThan(height)
+  await card.screenshot({ path: info.outputPath('ring-details.png') })
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { ring_segmented: false } })),
+  )
+  await expect(card.locator('.segment')).toHaveCount(1)
+  await display([], -60)
+  await expect(card.locator('.marker, .pace')).toHaveCount(0)
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('fixture-hover', { detail: { id: 'deepseek', top: 30 } })),
+  )
+  await expect(card.locator('.usage')).toContainText('¥1.34')
+  await expect(card.locator('.usage')).toContainText('¥23.89')
   expect(issues).toEqual([])
 })
+test('细环详情按模型保留独立额度，限高时可滚动，悬停隐藏邮箱用户名', async ({ page }, info) => {
+  const issues = await launch(page, true)
+  await page.setViewportSize({ width: 360, height: 600 })
+  await page.goto('/?fixture=details#ring-details')
+  await page.waitForFunction(() => !!(window as any).ringReady)
+  await page.evaluate(() => {
+    const at = Date.now() / 1000
+    const id = 'antigravity'
+    const windows = [
+      {
+        title: 'Gemini · 5h', minutes: 300, remaining: 24, reset: at + 1380,
+        remaining_history: [83, 79, 73, 66, 70, 58, 50, 38, 36, 27, 24],
+      },
+      { title: 'Gemini · 7d', minutes: 10080, remaining: 63, reset: at + 547200 },
+      { title: 'Claude/GPT · 7d', minutes: 10080, remaining: 44, reset: at + 259200 },
+    ]
+    window.dispatchEvent(new Event('fixture-all'))
+    window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { ring_colors: { [id]: 'auto' } } }))
+    window.dispatchEvent(new CustomEvent('fixture-reading', {
+      detail: [id, { revision: id, data: { at, plan: 'Google AI Pro', metrics: {}, windows } }],
+    }))
+    window.dispatchEvent(new CustomEvent('fixture-hover', { detail: { id, top: 22 } }))
+  })
+  const card = page.locator('.hover-card')
+  await expect(card).toContainText('d***@example.com')
+  await expect(card).not.toContainText('demo@example.com')
+  await expect(card.locator('.cycle strong')).toHaveText([
+    'Gemini · 5 小时额度', 'Gemini · 每周额度', 'Claude/GPT · 每周额度',
+  ])
+  await expect(card.locator('.cycle').first().locator('.segment')).toHaveCount(5)
+  await expect(card.locator('.cycle').nth(1).locator('.segment')).toHaveCount(7)
+  await expect(card.locator('.pace.slow')).toHaveCount(2)
+  await expect(card.locator('.pace.fast')).toHaveCount(1)
+  await card.screenshot({ path: info.outputPath('ring-multi.png') })
+  await page.setViewportSize({ width: 360, height: 220 })
+  await card.locator('.history').scrollIntoViewIfNeeded()
+  await expect(card.locator('.history')).toBeInViewport({ ratio: 1 })
+  expect(await page.locator('.details-scroll').evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  expect(issues).toEqual([])
+})
+
 test('Codex preview survives cache expiry until the deadline or a reset', async ({ page }, info) => {
   const issues = await launch(page, true)
   await page.setViewportSize({ width: 360, height: 500 })
@@ -1002,7 +1217,8 @@ test('all provider cards, direct platform navigation and account-specific units'
   const issues = await launch(page)
   await expect(page.locator('.hero strong')).toHaveText('82%')
   await page.evaluate(() => window.dispatchEvent(new Event('fixture-all')))
-  await expect(page.getByRole('button', { name: '总览', exact: true })).toHaveCount(0)
+  await expect(page.locator('.titlebar .summary-tab')).toBeVisible()
+  await expect(page.locator('.usage-overview')).toHaveCount(0)
   await page.evaluate(() =>
     window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { active: 'claude' } })),
   )
@@ -1123,6 +1339,145 @@ test('credit connections use masked fields and explicit verification', async ({ 
   await expect(page.getByText('验证通过', { exact: true })).toBeVisible()
   expect(issues).toEqual([])
 })
+test('automatic check-in defaults to daily and shares the selected time and days', async ({ page }, info) => {
+  const issues = await launch(page)
+  await page.getByTitle('设置', { exact: true }).click()
+  await page.locator('.home-link').filter({ hasText: '采集与提醒' }).click()
+  const schedule = page.locator('.checkin-schedule')
+  const toggle = schedule.getByRole('switch', { name: '自动签到' })
+  const time = schedule.getByLabel('签到时间', { exact: true })
+  const day = (name: string) => schedule.getByRole('button', { name, exact: true })
+  await expect(toggle).not.toBeChecked()
+  await expect(time).toHaveValue('10:05')
+  await expect(day('每天')).toHaveAttribute('aria-pressed', 'true')
+  await time.fill('08:35')
+  await time.blur()
+  await expect(schedule).toContainText('Qoder CN')
+  await day('周日').click()
+  await day('周二').click()
+  await expect(schedule.locator('[aria-pressed=true]')).toHaveText(['周二', '周日'])
+  await day('周二').click()
+  await toggle.check()
+  await expect(toggle).toBeChecked()
+  await page.screenshot({ path: info.outputPath('schedule-sunday.png') })
+  await page.reload()
+  await expect(page.locator('.hero strong')).toBeVisible()
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('fixture-all'))
+    window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { active: 'trae', theme: 'light' } }))
+  })
+  await expect(toggle).toBeChecked()
+  await expect(schedule.locator('.link')).toContainText('周日')
+  await expect(schedule.locator('.link')).toContainText('08:35')
+  await schedule.locator('.link').click()
+  await day('每天').click()
+  await time.fill('14:25')
+  await time.blur()
+  await expect(schedule.locator('.link')).toContainText('14:25')
+  const row = page.locator('.checkin[data-id="trae"]')
+  const receipt = (state: string) =>
+    page.evaluate((state) => {
+      window.dispatchEvent(
+        new CustomEvent('fixture-checkin', { detail: { id: 'trae', state, credits: 50 } }),
+      )
+    }, state)
+  await receipt('pending')
+  await expect(row).toContainText('签到中')
+  await expect(page.getByRole('button', { name: '全部签到' })).toBeDisabled()
+  await receipt('claimed')
+  await expect(row).toContainText('+50 积分')
+  await expect(row).toContainText('已签到')
+  await expect(page.getByRole('button', { name: '全部签到' })).toBeEnabled()
+  await page.screenshot({ path: info.outputPath('schedule-daily.png') })
+  await toggle.uncheck()
+  await expect(time).toHaveValue('14:25')
+  await expect(day('每天')).toHaveAttribute('aria-pressed', 'true')
+  expect(issues).toEqual([])
+})
+test('single WorkBuddy account syncs external check-in on refresh without claiming', async ({ page }, info) => {
+  const issues = await launch(page)
+  await expect(page.locator('.hero strong')).toBeVisible()
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__
+    const original = bridge.invoke
+    const calls: string[] = []
+    Object.assign(window, { checkins: calls })
+    bridge.invoke = async (cmd: string, args: any) => {
+      if (cmd === 'daily_checkin' || cmd === 'checkin_status') {
+        calls.push(cmd + '/' + args.id)
+        if (sessionStorage.getItem('external')) return { state: 'already' }
+        if (sessionStorage.getItem('offline')) throw 'NETWORK_ERROR'
+        return null
+      }
+      return original(cmd, args)
+    }
+    sessionStorage.setItem('overview-example', 'true')
+    window.dispatchEvent(new Event('fixture-all'))
+    window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { active: 'workbuddy' } }))
+  })
+  const card = page.locator('.checkins')
+  await expect(card.getByText('签到领积分')).toBeVisible()
+  await expect(card).not.toContainText('WorkBuddy')
+  await expect(card).not.toContainText('9,900.86')
+  await expect(card.locator('.info,.logo')).toHaveCount(0)
+  expect((await card.boundingBox())!.height).toBeLessThan(60)
+  await page.screenshot({ path: info.outputPath('workbuddy-ready.png') })
+  await page.evaluate(() => sessionStorage.setItem('offline', '1'))
+  await page.keyboard.press('F5')
+  await expect(card.getByText('重查状态')).toBeVisible()
+  await expect(card.getByText('已签到')).toHaveCount(0)
+  await page.evaluate(() => sessionStorage.setItem('external', '1'))
+  await page.keyboard.press('F5')
+  await expect(card.getByText('已签到')).toBeVisible()
+  await expect(card.getByText('签到领积分')).toHaveCount(0)
+  await expect(card.getByRole('switch', { name: '自动签到' })).not.toBeChecked()
+  await page.screenshot({ path: info.outputPath('workbuddy-checked.png') })
+  await card.locator('.checkin-schedule .link').click()
+  await expect(card.getByLabel('签到时间', { exact: true })).toBeVisible()
+  for (const language of ['en', 'ja', 'ko', 'zh-tw', 'zh-cn']) {
+    await page.evaluate((language) => {
+      window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { language } }))
+    }, language)
+    expect(await card.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  }
+  const calls: string[] = await page.evaluate(() => (window as any).checkins)
+  expect(calls.length).toBeGreaterThanOrEqual(3)
+  expect([...new Set(calls)]).toEqual(['checkin_status/workbuddy'])
+  expect(issues).toEqual([])
+})
+test('opening the panel recognizes platform receipts and only submits eligible accounts', async ({ page }) => {
+  const issues = await launch(page)
+  await expect(page.locator('.hero strong')).toBeVisible()
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__
+    const original = bridge.invoke
+    const claims: string[] = []
+    Object.assign(window, { claims })
+    bridge.invoke = async (cmd: string, args: any) => {
+      if (cmd === 'checkin_status') {
+        if (args.id === 'workbuddy') return { state: 'already' }
+        if (args.id === 'qoder') return { state: 'unavailable' }
+        return null
+      }
+      if (cmd === 'daily_checkin') {
+        claims.push(args.id)
+        return { state: 'claimed', credits: 50 }
+      }
+      return original(cmd, args)
+    }
+    window.dispatchEvent(new Event('fixture-all'))
+    window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { active: 'workbuddy' } }))
+  })
+  const row = (id: string) => page.locator('.checkin[data-id="' + id + '"]')
+  await expect(row('workbuddy')).toContainText('已签到')
+  await expect(row('workbuddy').locator('button')).toHaveCount(0)
+  await expect(row('qoder')).toContainText('暂无可领')
+  expect(await page.evaluate(() => (window as any).claims)).toEqual([])
+  await page.getByRole('button', { name: '全部签到' }).click()
+  await expect(row('trae')).toContainText('+50 积分')
+  expect(await page.evaluate(() => (window as any).claims)).toEqual(['trae'])
+  expect(issues).toEqual([])
+})
 test('manual check-in isolates accounts, handles partial failure and skips hidden accounts', async ({
   page,
 }, info) => {
@@ -1147,7 +1502,9 @@ test('manual check-in isolates accounts, handles partial failure and skips hidde
   const calls = () => page.evaluate(() => (window as any).checkins)
   const row = (id: string) => page.locator('.checkin[data-id="' + id + '"]')
   const all = page.getByRole('button', { name: '全部签到' })
-  await expect(row('trae')).toContainText('1,234.56 积分')
+  await expect(page.locator('.hero strong')).toHaveText('1,234.56')
+  await expect(row('trae')).not.toContainText('1,234.56 积分')
+  await expect(row('workbuddy')).toContainText('865 积分')
   await page.keyboard.press('F5')
   expect(await calls()).toEqual([])
   await row('trae').getByText('签到', { exact: true }).click()
@@ -1431,7 +1788,7 @@ test('usage history requires a valid inclusive range and explicit confirmation',
 test('Codex task extension works without an account and keeps notification preferences', async ({
   page,
 }, info) => {
-  const issues = await launch(page, false, true)
+  const issues = await launch(page, false, true, true)
   const monitor = page.getByLabel('启用任务监控', { exact: true })
   const approval = page.getByLabel('审批提醒', { exact: true })
   const completion = page.getByLabel('完成通知', { exact: true })
@@ -1480,6 +1837,16 @@ test('Codex task extension works without an account and keeps notification prefe
   await expect(monitor).toBeChecked()
   await expect(approval).not.toBeChecked()
   await approval.check()
+  const interactive = page.getByLabel('在顶部细环审批命令', { exact: true })
+  await expect(interactive).not.toBeChecked()
+  await interactive.check()
+  await expect(trust).toHaveText('正在检查')
+  await changeTrust('pending')
+  await expect(trust).toHaveText('等待授权')
+  await changeTrust('trusted')
+  await expect(interactive).toBeChecked()
+  await interactive.uncheck()
+  await changeTrust('trusted')
   await expect(completion).not.toBeChecked()
   await completion.check()
   await monitor.uncheck()
@@ -1521,16 +1888,18 @@ test('Codex task extension works without an account and keeps notification prefe
   await expect(rows.filter({ hasText: 'docs' })).toContainText('运行中')
   await page.screenshot({ path: info.outputPath('task-monitor.png') })
   await send('completed')
-  await expect(rows.filter({ hasText: 'notes' })).toContainText('已完成')
-  await expect(rows).toHaveCount(2)
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('docs')
   await page.locator('.back').click()
   await expect(page.getByText('连接账户', { exact: true })).toBeVisible()
   await openTasks()
-  await expect(rows.filter({ hasText: 'notes' })).toContainText('已完成')
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('docs')
+  await expect(page.getByText('最近记录', { exact: true })).toHaveCount(0)
   await monitor.uncheck()
   await expect(rows).toHaveCount(0)
   await monitor.check()
-  await expect(page.getByText('暂无进行中的任务')).toBeVisible()
+  await expect(monitor).toBeChecked()
   await expect(rows).toHaveCount(0)
   await page.getByRole('button', { name: '移除扩展' }).click()
   await expect(trust).toHaveText('未安装')
@@ -1542,13 +1911,523 @@ test('Codex task extension works without an account and keeps notification prefe
   await changeTrust('trusted', true)
   await expect(trust).toHaveText('已授权')
   await expect(monitor).toBeChecked()
-  await expect(page.getByText('暂无进行中的任务')).toBeVisible()
+  await expect(rows).toHaveCount(0)
   expect(issues).toEqual([])
 })
+test('多平台任务来源按平台安装、保存开关和过滤任务', async ({ page }, info) => {
+  const issues = await launch(page, false, true, true)
+  const open = async () => {
+    await page.getByTitle('切换视图').click()
+    await page.getByRole('menuitem', { name: '任务监控' }).click()
+  }
+  const platform = page.getByLabel('任务平台', { exact: true })
+  const enabled = page.getByLabel('启用任务监控', { exact: true })
+  const approval = page.getByLabel('审批提醒', { exact: true })
+  const completion = page.getByLabel('完成通知', { exact: true })
+  const install = page.getByRole('button', { name: '安装扩展', exact: true })
+  const rows = page.locator('.task-row')
+  await open()
+  await expect(platform).toHaveValue('codex')
+  await platform.selectOption('dsh')
+  await expect(install).toHaveCount(0)
+  await enabled.check()
+  await completion.check()
+  await expect(approval).not.toBeChecked()
+  await platform.selectOption('claude')
+  await expect(enabled).toBeDisabled()
+  await install.click()
+  await enabled.check()
+  await approval.check()
+  await expect(completion).not.toBeChecked()
+  await expect(page.getByText('在顶部细环审批命令', { exact: true })).toHaveCount(0)
+  await platform.selectOption('cursor')
+  await expect(install).toBeEnabled()
+  await expect(enabled).toBeDisabled()
+  await platform.selectOption('dsh')
+  await expect(enabled).toBeChecked()
+  await expect(completion).toBeChecked()
+  await expect(approval).not.toBeChecked()
+  // 切换后必须从完整快照重新筛选，不能沿用前一个来源的任务列表。
+  await page.evaluate(() => {
+    const updated = Math.floor(Date.now() / 1000)
+    const base = { project: 'TokenSpider', state: 'running', started: updated - 54, updated }
+    window.dispatchEvent(new CustomEvent('fixture-tasks', { detail: [
+      { ...base, id: 'harness', provider: 'dsh', platform: 'DeepSeek Harness', title: '核验账单去重' },
+      { ...base, id: 'claude', provider: 'claude', platform: 'Claude Code', title: '修复工具提示' },
+      { ...base, id: 'legacy', title: '旧版 Codex 任务' },
+    ] }))
+  })
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('核验账单去重')
+  await page.screenshot({ path: info.outputPath('task-sources-dsh.png') })
+  await platform.selectOption('claude')
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('修复工具提示')
+  await expect(approval).toBeChecked()
+  await page.getByRole('button', { name: '移除扩展', exact: true }).click()
+  await expect(enabled).toBeDisabled()
+  await expect(rows).toHaveCount(0)
+  await platform.selectOption('dsh')
+  await expect(rows).toContainText('核验账单去重')
+  await page.reload()
+  await open()
+  await platform.selectOption('dsh')
+  await expect(enabled).toBeChecked()
+  await expect(completion).toBeChecked()
+  await expect(approval).not.toBeChecked()
+  expect(issues).toEqual([])
+})
+
+test('十条 Harness 旧会话不进主面板、监控设置或顶部浮层，审批结束即移除', async ({ page }, info) => {
+  const issues = await launch(page, false, false, true)
+  const send = (event: string, detail: unknown) =>
+    page.evaluate(
+      ({ event, detail }) => window.dispatchEvent(new CustomEvent('fixture-' + event, { detail })),
+      { event, detail },
+    )
+  const options = { enabled: true, approval: true, completion: true }
+  const prefs = { task_monitor: { codex: { ...options, enabled: false }, sources: { dsh: options } } }
+  const updated = Math.floor(Date.now() / 1000)
+  const base = { provider: 'dsh', platform: 'DeepSeek Harness', project: '示例项目', updated }
+  const history = Array.from({ length: 10 }, (_, i) => ({
+    ...base, id: 'past-' + i, title: '已结束的会话 ' + i,
+    state: ['completed', 'failed', 'interrupted', 'stale'][i % 4],
+    started: updated - 300 - i, updated: updated - 60 - i,
+  }))
+  const pending = { ...base, id: 'pending', state: 'approval', title: '检查构建输出', started: updated - 18 }
+  const running = { ...base, id: 'running', state: 'running', title: '验证窗口位置', started: updated - 29 }
+  const rows = page.locator('.session-row')
+  await send('prefs', prefs)
+  await send('tasks', history)
+  await expect(page.locator('.session-link b')).toHaveCount(0)
+  await page.locator('.session-link').click()
+  await expect(page.locator('.dock-overview')).toBeVisible()
+  await expect(rows).toHaveCount(0)
+  await expect(page.locator('.history-toggle')).toHaveCount(0)
+  await waitPanelLayout(page)
+  await page.screenshot({ path: info.outputPath('harness-empty.png') })
+  await send('tasks', [pending, running, ...history])
+  await expect(rows).toHaveCount(2)
+  await expect(rows.first()).toContainText(pending.title)
+  await send('tasks', [{ ...pending, state: 'completed' }, running, ...history])
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText(running.title)
+  await send('navigate', 'tasks')
+  await page.getByLabel('任务平台', { exact: true }).selectOption('dsh')
+  await expect(page.locator('.task-row')).toHaveCount(1)
+  await send('tasks', history)
+  await expect(page.locator('.task-row,.history-toggle')).toHaveCount(0)
+  await expect(page.locator('main')).not.toContainText('最近记录')
+
+  await page.setViewportSize({ width: 492, height: 840 })
+  await page.goto('/?fixture=history#task-dock')
+  await page.waitForFunction(() => !!(window as any).dockReady)
+  await send('prefs', prefs)
+  await send('tasks', history)
+  await send('dock-target', { mode: 'click', centerX: 246 })
+  await expect(page.locator('.task-dock .dock-overview')).toBeVisible()
+  await expect(rows).toHaveCount(0)
+  await expect(page.locator('.history-toggle')).toHaveCount(0)
+  await send('tasks', [pending, ...history])
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('已请求审批')
+  await send('tasks', [{ ...pending, state: 'completed' }, ...history])
+  await expect(rows).toHaveCount(0)
+  await expect(page.locator('.task-dock')).not.toContainText('已结束的会话')
+  expect(issues).toEqual([])
+})
+
+test('顶部混合会话独立显示并限制非 Codex 操作', async ({ page }, info) => {
+  const issues = await launch(page, true, false, true)
+  await page.setViewportSize({ width: 492, height: 840 })
+  await page.goto('/?fixture=mixed#task-dock')
+  await page.waitForFunction(() => !!(window as any).dockReady)
+  const send = (event: string, detail: unknown) =>
+    page.evaluate(
+      ({ event, detail }) => window.dispatchEvent(new CustomEvent('fixture-' + event, { detail })),
+      { event, detail },
+    )
+  const options = { enabled: true, approval: true, completion: true }
+  const sources = { dsh: options, claude: options }
+  await send('prefs', { task_monitor: { codex: { ...options, enabled: false }, sources } })
+  const dock = page.locator('.task-dock')
+  const rows = dock.locator('.session-row')
+  const updated = Math.floor(Date.now() / 1000)
+  const base = { project: 'TokenSpider', started: updated - 132, updated, can_open: false }
+  const dsh = {
+    ...base, provider: 'dsh', platform: 'DeepSeek Harness', session_key: 'dsh-a', id: 'harness',
+    model: 'deepseek-v4', title: '核验同日账单计量', state: 'approval', tool: 'shell', total: 52100,
+  }
+  const claude = {
+    ...base, provider: 'claude', platform: 'Claude Code', session_key: 'claude-a', id: 'claude',
+    model: 'Sonnet', title: '优化工具提示位置', state: 'running', tool: 'edit',
+  }
+  const codex = {
+    ...base, session_key: 'codex-a', id: 'legacy', title: '修复细环贴边', state: 'reviewing',
+    model: 'gpt-5.4', total: 26300, can_open: true,
+  }
+  // 只开其他来源，也应显示任务；没有 provider 的老快照仍按 Codex 处理。
+  await send('tasks', [claude, dsh])
+  await send('dock-target', { mode: 'click', centerX: 246 })
+  await expect(rows).toHaveCount(2)
+  await send('prefs', { task_monitor: { codex: options, sources } })
+  await send('tasks', [claude, codex, dsh])
+  await expect(rows).toHaveCount(3)
+  await expect(rows.first()).toContainText(dsh.title)
+  await expect(rows.first()).toContainText('DeepSeek Harness')
+  await expect(rows.filter({ hasText: codex.title })).toContainText('自动审核中')
+  await expect(rows.filter({ hasText: claude.title })).toContainText('Claude Code')
+  const detail = dock.locator('.session-detail')
+  await expect(detail).toContainText('52,100 Token')
+  await expect(detail).not.toContainText('请回到 Codex')
+  await expect(dock.getByRole('button', { name: '允许一次' })).toHaveCount(0)
+  const jump = dock.getByRole('button', { name: '前往对话' })
+  await expect(jump).toHaveCount(0)
+  const openDsh = dock.getByRole('button', { name: '打开 DeepSeek Harness', exact: true })
+  await expect(openDsh).toBeVisible()
+  await dock.screenshot({ path: info.outputPath('task-dock-mixed.png'), omitBackground: true })
+  await openDsh.click()
+  await expect.poll(() => page.evaluate(() => (window as any).openedDsh)).toBe(true)
+  expect(await page.evaluate(() => (window as any).openedTaskId)).toBeUndefined()
+  await rows.filter({ hasText: claude.title }).click()
+  await expect(jump).toHaveCount(0)
+  await expect(openDsh).toHaveCount(0)
+  await rows.filter({ hasText: codex.title }).click()
+  await jump.click()
+  await expect.poll(() => page.evaluate(() => (window as any).openedTaskId)).toBe('legacy')
+  expect(issues).toEqual([])
+})
+
+test('DeepSeek 与 Harness 共用余额和平台入口，账单与本机日志按日去重', async ({ page }, info) => {
+  const issues = await launch(page)
+  await page.evaluate(() => sessionStorage.setItem('overview-dsh', 'true'))
+  await page.locator('.titlebar .summary-tab').click()
+  const overview = page.locator('.usage-overview')
+  const totals = overview.locator('.overview-totals b')
+  const tab = (name: string) => page.locator('.titlebar').getByRole('button', { name, exact: true })
+  // 今天已有 API 账单，Harness 的 320 不再相加。昨天无 API 账单，补入 Harness 的 120。
+  await expect(totals.first()).toHaveText('6,890')
+  await expect(totals.nth(1)).toHaveText('8,010')
+  await expect(tab('DeepSeek Harness')).toHaveCount(0)
+  await expect(overview.locator('[data-provider="dsh"]')).toHaveCount(0)
+  const deepseek = overview.locator('[data-provider="deepseek"]')
+  await expect(deepseek).toHaveCount(1)
+  await expect(deepseek).toContainText('99.92')
+  const share = overview.locator('.legend span').filter({ hasText: 'DeepSeek' })
+  await expect(share).toHaveAttribute('title', '5,010 Token')
+  await expect(overview.locator('.source-share')).not.toContainText('Harness')
+  await expect(deepseek).toHaveAttribute('title', /API 与 Harness 共用余额/)
+  await waitPanelLayout(page)
+  await page.screenshot({ path: info.outputPath('usage-dsh.png') })
+  await overview.getByRole('button', { name: '按日', exact: true }).click()
+  const cells = overview.locator('.usage-grid i:not(.padding)')
+  await cells.nth(363).hover()
+  await expect(overview.locator('.token-activity')).toContainText('1,120 Token')
+  await cells.last().hover()
+  await expect(overview.locator('.token-activity')).toContainText('6,890 Token')
+  await deepseek.click()
+  await expect(page.locator('.hero strong')).toHaveText('¥1.34')
+  await expect(overview).toHaveCount(0)
+  await tab('总览').click()
+  await expect(totals.nth(1)).toHaveText('8,010')
+  expect(issues).toEqual([])
+})
+
+test('仅有 Harness 本机记录时使用 DeepSeek 入口，不虚构余额', async ({ page }) => {
+  const issues = await launch(page, false, true)
+  await page.evaluate(() => sessionStorage.setItem('overview-dsh', 'true'))
+  await page.locator('.titlebar .summary-tab').click()
+  const overview = page.locator('.usage-overview')
+  const card = overview.locator('[data-provider="deepseek"]')
+  await expect(card).toContainText('440')
+  await expect(card).toHaveAttribute('title', /本机日志/)
+  await expect(card).not.toContainText('余额')
+  await expect(overview.locator('.legend span').filter({ hasText: 'DeepSeek' })).toHaveAttribute('title', '440 Token')
+  expect(issues).toEqual([])
+})
+
+test('顶部任务浮层按会话接收实时进展并切换用量总览', async ({ page }, info) => {
+  const issues = await launch(page, true, false, true)
+  const send = (event: string, detail: unknown) =>
+    page.evaluate(
+      ({ event, detail }) => window.dispatchEvent(new CustomEvent('fixture-' + event, { detail })),
+      { event, detail },
+    )
+  const prefs = {
+    floating: 'light_ring',
+    task_monitor: { codex: { enabled: true, approval: true, completion: true } },
+  }
+  await expect(page.locator('.ball')).toBeVisible()
+  await page.setViewportSize({ width: 320, height: 78 })
+  await send('prefs', prefs)
+  await expect(page.locator('.rail')).toBeVisible()
+  await send('dock', 'top')
+  const trigger = page.locator('.task-trigger')
+  await expect(trigger.locator('i')).toHaveText('1')
+  await trigger.click()
+  const open = { mode: 'click', centerX: 160 }
+  await expect.poll(() => page.evaluate(() => (window as any).dockTarget)).toEqual(open)
+  // 切换独立窗口需要重新加载页面，不能只改变当前悬浮窗的 hash。
+  await page.setViewportSize({ width: 492, height: 840 })
+  await page.goto('/?fixture=dock#task-dock')
+  await page.waitForFunction(() => !!(window as any).dockReady)
+  await send('prefs', prefs)
+  const dock = page.locator('.task-dock')
+  const rows = dock.locator('.session-row')
+  const updated = Math.floor(Date.now() / 1000)
+  const common = {
+    project: 'TokenSpider', model: 'gpt-5.4', effort: 'high', tool: 'shell', can_open: true,
+    started: updated - 120, updated,
+  }
+  const first = {
+    ...common, id: 'first', session_key: 'session-a', title: '验证任务监控和审批提醒',
+    state: 'approval', total: 125400, speed: 84, turn_total: 5200, plan: [1, 3],
+  }
+  const second = {
+    ...common, id: 'second', session_key: 'session-b', title: '修复细环贴顶位置',
+    state: 'running', total: 89200, speed: 65,
+  }
+  const old = { ...second, id: 'old', title: '同一会话上一轮', state: 'completed', started: updated - 220 }
+  await send('tasks', [old, first, second])
+  await send('dock-target', open)
+  await expect(rows).toHaveCount(2)
+  const target = rows.filter({ hasText: second.title })
+  await expect(target).toContainText('运行中')
+  await expect(rows.first()).toContainText('已请求审批')
+  await expect(rows.first()).toHaveAttribute('aria-expanded', 'true')
+  const detail = dock.locator('.session-detail')
+  await expect(detail).toContainText('请回到 Codex')
+  await expect(detail).toContainText('84.0 tok/s')
+  await expect(detail).toContainText('125,400 Token')
+  await expect(detail).toContainText('5,200 Token')
+  await expect(detail).toContainText('1 / 3')
+  await expect(detail.getByText('允许一次')).toHaveCount(0)
+  await dock.screenshot({ path: info.outputPath('task-dock.png'), omitBackground: true })
+  const completed = { ...common, id: 'third', session_key: 'session-c', state: 'completed', title: '合并重复的完成通知' }
+  await send('tasks', [{ ...first, request: 'offer-1' }, second, completed])
+  const allow = dock.getByRole('button', { name: '允许一次' })
+  await expect(allow).toBeVisible()
+  await expect(allow).toBeDisabled()
+  await expect(allow).toBeEnabled()
+  await dock.screenshot({ path: info.outputPath('task-approval.png'), omitBackground: true })
+  await allow.click()
+  await expect.poll(() => page.evaluate(() => (window as any).decisions)).toEqual([{ id:'offer-1', choice:'allow' }])
+  await send('tasks', [{ ...first, request: 'offer-2' }, second])
+  await expect(allow).toBeVisible()
+  await send('tasks', [first, second])
+  await expect(allow).toHaveCount(0)
+  await send('tasks', [{ ...first, request: 'offer-3' }, second])
+  await dock.getByRole('button', { name: /交给 Codex/ }).click()
+  await expect.poll(() => page.evaluate(() => (window as any).openedTaskId)).toBe('first')
+  await expect.poll(() => page.evaluate(() => (window as any).decisions)).toEqual([
+    { id: 'offer-1', choice: 'allow' }, { id: 'offer-3', choice: 'handoff' },
+  ])
+  await send('tasks', [first, second])
+  await target.click()
+  await expect(detail).toBeVisible()
+  await expect(target).toHaveAttribute('aria-expanded', 'true')
+  await detail.getByRole('button', { name: '前往对话' }).click()
+  await expect.poll(() => page.evaluate(() => (window as any).openedTaskId)).toBe('second')
+  // 用户正在阅读第二条会话时，新的审批只在顶部提醒，点击后才切换。
+  await send('dock-target', {mode:'approval', id:'first', centerX:160})
+  await expect(dock.locator('.task-alert')).toContainText(first.title)
+  await expect(target).toHaveAttribute('aria-expanded', 'true')
+  await dock.locator('.task-alert').click()
+  await expect(detail).toContainText('请回到 Codex')
+  await send('tasks', [first, { ...second, state: 'completed', updated: updated + 1 }])
+  await expect(rows).toHaveCount(1)
+  await expect(target).toHaveCount(0)
+  await send('tasks', [{ ...first, state: 'reviewing' }, second])
+  await expect(rows.filter({hasText:first.title})).toContainText('自动审核中')
+  await expect(allow).toHaveCount(0)
+  await dock.locator('.dock-overview').click()
+  await expect.poll(() => page.evaluate(() => (window as any).panelTarget)).toBe('summary')
+  await expect(dock.locator('.usage-overview,.overview-tabs,.dock-tasks')).toHaveCount(0)
+  await send('dock-target', null)
+  await expect(rows).toHaveCount(0)
+  await send('tasks', [completed, second, old])
+  await send('dock-target', { mode: 'completed', id: completed.id, platform: 'Codex', centerX: 160 })
+  const notice = dock.locator('.task-completed')
+  await expect(notice).toContainText('本轮任务已完成')
+  await expect(notice).toContainText('Codex')
+  await expect(rows).toHaveCount(1)
+  await expect(target).toContainText('运行中')
+  await expect(dock).not.toContainText(completed.title)
+  await dock.screenshot({ path: info.outputPath('task-completed.png'), omitBackground: true })
+  await expect(notice).toHaveCount(0, { timeout: 6000 })
+  expect(issues).toEqual([])
+})
+
+test('未连接额度账户时顶部仍可查看总览，切回细环保留入口', async ({ page }) => {
+  const issues = await launch(page, true, true, true)
+  await page.setViewportSize({width:100,height:78})
+  await expect(page.locator('.ball')).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-dock', {detail:'top'})))
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('tokenmeter.window.rail.edge'))).toBe('top')
+  const style = (detail:string) => page.evaluate(value => window.dispatchEvent(new CustomEvent('fixture-style',{detail:value})),detail)
+  await style('light_ring')
+  await expect(page.locator('.rail.top .task-trigger')).toHaveText('任务')
+  await expect(page.locator('.task-trigger i')).toHaveCount(0)
+  await style('ball')
+  await expect(page.locator('.task-trigger')).toHaveCount(0)
+  await style('light_ring')
+  await expect(page.locator('.rail.top .task-trigger')).toBeVisible()
+  expect(issues).toEqual([])
+})
+
+test('暂停任务后旧开关和旧通知不再显示任务，保留用量总览', async ({ page }) => {
+  const issues = await launch(page)
+  await page.evaluate(() => {
+    const codex = { enabled: true, approval: true, completion: true }
+    window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { task_monitor: { codex } } }))
+    window.dispatchEvent(new CustomEvent('fixture-navigate', { detail: 'sessions' }))
+  })
+  await expect(page.locator('.hero strong')).toHaveText('82%')
+  await expect(page.locator('.session-link')).toHaveCount(0)
+  await page.getByTitle('切换视图').click()
+  await expect(page.getByRole('menuitem', { name: '任务监控' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.locator('.summary-tab').click()
+  await expect(page.locator('.overview-totals b')).toHaveCount(4)
+  await expect(page.locator('.session-link')).toHaveCount(0)
+  expect(issues).toEqual([])
+})
+
+test('任务首屏直接看执行进展，从额度切回首位总览与原平台详情', async ({ page }, info) => {
+  const issues = await launch(page, false, false, true)
+  await expect(page.locator('.titlebar .chip').first()).toHaveText('总览')
+  await page.evaluate(() => {
+    const updated = Math.floor(Date.now() / 1000)
+    const options = { enabled: true, approval: true, completion: true }
+    window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { task_monitor: { codex: options, sources: { dsh: options } } } }))
+    window.dispatchEvent(new CustomEvent('fixture-tasks', { detail: [
+      { id: 'one', title: '核对平台账单与本机记录', project: 'TokenSpider', state: 'running', model: 'gpt-5.4', tool: 'read', updated, started: updated - 135, total: 26640, can_open: true },
+      { id: 'two', title: '修复顶部细环的位置偏移', project: 'TokenSpider', state: 'running', provider: 'dsh', platform: 'DeepSeek Harness', tool: 'edit', model: 'deepseek-v4', updated: updated - 3, started: updated - 30 },
+    ] }))
+  })
+  await expect(page.locator('.session-link b')).toHaveText('2')
+  await waitPanelLayout(page)
+  await page.screenshot({ path: info.outputPath('platform-entry.png') })
+  await page.locator('.session-link').click()
+  await expect(page.locator('.session-row')).toHaveCount(2)
+  await expect(page.locator('.session-detail')).toContainText('读取文件')
+  await waitPanelLayout(page)
+  await page.screenshot({ path: info.outputPath('active-tasks.png') })
+  await page.locator('.dock-overview').click()
+  await expect(page.locator('.hero strong')).toHaveText('82%')
+  await page.locator('.titlebar .summary-tab').click()
+  await expect(page.locator('.titlebar .chip.selected')).toHaveText('总览')
+  await expect(page.locator('.usage-overview .overview-tabs')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '返回任务' })).toHaveCount(0)
+  await expect(page.locator('.overview-totals b')).toHaveCount(4)
+  await waitPanelLayout(page)
+  await page.screenshot({ path: info.outputPath('summary-tab.png') })
+  await page.locator('.session-link').click()
+  await expect(page.locator('.session-row')).toHaveCount(2)
+  await page.locator('.dock-overview').click()
+  await expect(page.locator('.titlebar .summary-tab')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.usage-overview')).toBeVisible()
+  await page.locator('.titlebar .chip[data-entry="claude"]').click()
+  await expect(page.locator('.hero strong')).toHaveText('64%')
+  expect(issues).toEqual([])
+})
+
+test('用量总览四账户和七日柱状图，低占比来源仍可辨认', async ({ page }, info) => {
+  const issues = await launch(page)
+  await page.evaluate(() => {
+    sessionStorage.setItem('overview-example', 'true')
+    window.dispatchEvent(new Event('fixture-all'))
+  })
+  await page.locator('.titlebar .summary-tab').click()
+  const overview = page.locator('.usage-overview')
+  const card = (id: string) => overview.locator('.overview-card[data-provider="' + id + '"]')
+  await expect(card('codex')).toContainText('24%')
+  await expect(card('deepseek')).toContainText('¥13.91')
+  await expect(card('workbuddy')).toContainText(/9,?900\.86/)
+  await expect(card('openai')).toContainText('$75.39')
+  await expect(overview.locator('.overview-totals b')).toHaveCount(4)
+  await expect(overview.locator('.overview-week i')).toHaveCount(7)
+  await expect(overview.locator('.codex-source')).toContainText('账户日统计')
+  const scroll = overview.locator('.plot-scroll')
+  await expect.poll(() => scroll.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+  expect(await overview.locator('.usage-grid i').last().evaluate(el => el.getBoundingClientRect().width)).toBeGreaterThan(10)
+  await scroll.hover()
+  await page.mouse.wheel(0, -90)
+  await expect.poll(() => scroll.evaluate(el => el.scrollWidth - el.clientWidth - el.scrollLeft)).toBeGreaterThan(20)
+  await overview.getByRole('button', { name: '查看全年' }).click()
+  await expect.poll(() => scroll.evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true)
+  await overview.getByRole('button', { name: '放大' }).click()
+  await expect(overview.locator('.overview-totals b')).toHaveText(['7.6亿', '16亿', '27亿', '55.9亿'])
+  await expect(overview.locator('.overview-card')).toHaveCount(4)
+  await expect(overview.locator('.legend span').filter({ hasText: 'Codex' })).toContainText('99.7%')
+  await expect(overview.locator('.legend span').filter({ hasText: 'DeepSeek' })).toContainText('0.3%')
+  await expect(page.locator('.statusbar')).toContainText('27')
+  await expect(overview.locator('.usage-grid i')).toHaveCount(53 * 7)
+  await overview.locator('.usage-grid i').last().hover()
+  await expect(overview.getByRole('tooltip')).toContainText('起的一周')
+  await page.screenshot({ path: info.outputPath('weekly-tip.png') })
+  await page.mouse.move(1, 1)
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(
+      (theme) => window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { theme } })),
+      theme,
+    )
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await waitPanelLayout(page)
+    await page.screenshot({ path: info.outputPath('overview-example-' + theme + '.png') })
+  }
+  await card('deepseek').click()
+  await expect(page.locator('.titlebar .chip.selected')).toHaveText('DeepSeek')
+  await expect(overview).toHaveCount(0)
+  expect(issues).toEqual([])
+})
+
+test('主面板用量总览切换平台、占比周期和热力图维度', async ({ page }) => {
+  const issues = await launch(page)
+  await page.locator('.titlebar .summary-tab').click()
+  const overview = page.locator('.usage-overview')
+  const tabs = page.locator('.titlebar .platform-tabs')
+  const cards = overview.locator('.overview-card')
+  const totals = overview.locator('.overview-totals b')
+  const shares = overview.locator('.source-share')
+  const grid = overview.locator('.usage-grid')
+  await expect(cards).toHaveCount(5)
+  await expect(overview.locator('[data-provider="codex"]')).toContainText('82%')
+  await expect(overview.locator('[data-provider="deepseek"]')).toContainText('99.92')
+  await expect(totals).toHaveCount(4)
+  await expect(totals.nth(0)).toHaveText('6,890')
+  await expect(overview.locator('.codex-source')).toContainText('本机日志')
+  await expect(totals.nth(1)).toHaveText('7,890')
+  await expect(overview.locator('.overview-totals > div').nth(2)).toHaveAttribute('title', '11,890 Token')
+  const codex = shares.locator('.legend span').filter({ hasText: 'Codex' })
+  await expect(codex).toContainText('42.9%')
+  await shares.getByRole('button', { name: '7日', exact: true }).click()
+  await expect(codex).toContainText('26.6%')
+  await shares.getByRole('button', { name: '1日', exact: true }).click()
+  await expect(codex).toContainText('17.4%')
+  await overview.getByRole('button', { name: '按日', exact: true }).click()
+  await expect(grid.locator('i:not(.padding)')).toHaveCount(365)
+  await grid.locator('i:not(.padding)').last().hover()
+  await expect(overview.locator('.token-activity')).toContainText('6,890 Token')
+  for (const name of ['按周', '累计']) {
+    const button = overview.locator('.token-activity').getByRole('button', { name, exact: true })
+    await button.click()
+    await expect(button).toHaveAttribute('aria-pressed', 'true')
+    await expect(grid.locator('i:not(.padding)')).toHaveCount(53 * 7)
+  }
+  await tabs.getByRole('button', { name: 'Codex', exact: true }).click()
+  await expect(page.locator('.hero strong')).toHaveText('82%')
+  await expect(overview).toHaveCount(0)
+  await tabs.getByRole('button', { name: '总览', exact: true }).click()
+  await expect(cards).toHaveCount(5)
+  expect(issues).toEqual([])
+})
+
 test('original settings navigation', async ({ page }, info) => {
   const issues = await launch(page)
   await page.getByTitle('设置', { exact: true }).click()
-  await expect(page.locator('.home-link')).toHaveCount(5)
+  await expect(page.locator('.home-link')).toHaveCount(4)
+  await expect(page.getByText('任务监控', { exact: true })).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('settings.png') })
   for (const [key, name] of ['外观', '悬浮与桌宠', '采集与提醒', '系统与数据'].entries()) {
     await page.locator('.home-link').filter({ hasText: name }).click()
@@ -1600,6 +2479,24 @@ test('original settings navigation', async ({ page }, info) => {
   await page.keyboard.press('Escape')
   await expect(page.locator('.statistics')).toBeVisible()
   await page.screenshot({ path: info.outputPath('light-codex.png') })
+  expect(issues).toEqual([])
+})
+test('跨午夜时年历更新今日，已查询的趋势仍按原结束日期展示', async ({ page }) => {
+  await page.clock.install({ time: new Date(2024, 1, 28, 23, 59, 30) })
+  const issues = await launch(page)
+  const today = page.locator('.heatmap .today')
+  await expect(today).toHaveAttribute('aria-label', /^2024-02-28/)
+  await page.clock.fastForward(45000)
+  await expect(today).toHaveAttribute('aria-label', /^2024-02-29/)
+  await page.getByTitle('切换视图').click()
+  await page.getByText('本机统计').click()
+  const end = page.locator('.points button').last()
+  await expect(end).toHaveAttribute('title', /^2024-02-29/)
+  await page.clock.fastForward(86400000)
+  await page.getByPlaceholder('筛选项目').fill('notes')
+  await expect(end).toHaveAttribute('title', /^2024-02-29/)
+  await page.getByLabel('日期', { exact: true }).selectOption('1')
+  await expect(end).toHaveAttribute('title', /^2024-03-01/)
   expect(issues).toEqual([])
 })
 test('local statistics and export', async ({ page }, info) => {
@@ -1747,50 +2644,203 @@ test('floating views', async ({ page }, info) => {
   await expect.poll(box).toMatchObject({ x: 21, height: 148 })
   expect(issues).toEqual([])
 })
-test('细环拖到顶部横排，可长按排序，切换样式后仍贴顶，拖离恢复竖排', async ({ page }, info) => {
+test('细环设置可调整停靠、宽度、进度条和单个账户的颜色与显示', async ({ page }, info) => {
+  const issues = await launch(page)
+  await page.getByTitle('设置', { exact: true }).click()
+  await page.locator('.home-link').filter({ hasText: '悬浮与桌宠' }).click()
+  await page.getByLabel('悬浮样式').selectOption('light_ring')
+  const settings = page.locator('.settings-page')
+  await settings.getByRole('button', { name: '底部' }).click()
+  expect(await page.evaluate(() => (window as any).dock)).toBe('bottom')
+  await settings.getByRole('button', { name: '紧凑' }).click()
+  await expect(settings).toContainText('44 px')
+  await settings.getByRole('button', { name: '连续' }).click()
+  await expect(settings.getByRole('button', { name: '连续' })).toHaveAttribute('aria-pressed', 'true')
+  await page.screenshot({ path: info.outputPath('ring-settings.png') })
+  await settings.getByRole('button', { name: '账户一览' }).click()
+  const colors = settings.getByRole('group', { name: 'Codex 圆环颜色' })
+  await colors.getByRole('button', { name: '按额度' }).click()
+  await settings.getByRole('group', { name: 'Claude Code 圆环颜色' }).getByLabel('#AE80FF').click()
+  const saved = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('saved-prefs')!))
+  await expect.poll(saved).toMatchObject({
+    ring_width: 44,
+    ring_segmented: false,
+    ring_colors: { codex: 'auto', claude: '#AE80FF' },
+  })
+  await settings.getByLabel('Cursor 显示').uncheck()
+  await expect(settings).toContainText('已显示 4 个')
+  await page.screenshot({ path: info.outputPath('ring-accounts.png') })
+  await settings.getByRole('button', { name: '细环排序' }).click()
+  const order = page.getByRole('dialog', { name: '细环排序' })
+  await expect(order.locator('[data-entry]')).toHaveCount(4)
+  await expect(order.locator('[data-entry="cursor"]')).toHaveCount(0)
+  await order.getByLabel('上移 DeepSeek').click()
+  await expect(order.locator('[data-entry]').nth(2)).toHaveAttribute('data-entry', 'deepseek')
+  await page.keyboard.press('Escape')
+  await expect(order).toHaveCount(0)
+  await expect(settings.getByLabel('Cursor 显示')).toBeVisible()
+  await colors.getByRole('button', { name: '默认' }).click()
+  expect((await saved()).ring_colors).toEqual({ claude: '#AE80FF' })
+  for (const language of ['en', 'zh-tw', 'ja', 'ko', 'zh-cn']) {
+    await page.evaluate((language) => {
+      window.dispatchEvent(new CustomEvent('fixture-prefs', { detail: { language, theme: 'light' } }))
+    }, language)
+    await expect(page.locator('html')).toHaveAttribute('lang', language)
+    for (const i of [2, 0]) {
+      await settings.locator('.section-tabs button').nth(i).click()
+      expect(await settings.locator('.settings-content').evaluate((el) =>
+        el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('button')].every(
+          (button) => button.scrollWidth <= button.clientWidth + 1,
+        ),
+      )).toBe(true)
+    }
+  }
+  await page.goto('/#floating')
+  await page.reload()
+  await expect(page.locator('.rail button').nth(1).locator('circle[stroke]').first())
+    .toHaveAttribute('stroke', '#AE80FF')
+  expect(issues).toEqual([])
+})
+
+test('隐藏时设置底部停靠，重新显示后横排并可切换到自由悬浮', async ({ page }, info) => {
+  const issues = await launch(page, true)
+  const send = (type: string, detail: unknown) => page.evaluate(
+    ({ type, detail }) => window.dispatchEvent(new CustomEvent('fixture-' + type, { detail })),
+    { type, detail },
+  )
+  const box = () => page.evaluate(() => (window as any).bounds)
+  await expect(page.locator('.ball')).toBeVisible()
+  await send('expanded', true)
+  await send('style', 'light_ring')
+  await send('dock', 'bottom')
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('tokenmeter.window.rail.edge')))
+    .toBe('bottom')
+  await send('expanded', false)
+  await expect.poll(box).toMatchObject({ x: 787, y: 954, width: 346, height: 78 })
+  await page.setViewportSize({ width: 346, height: 78 })
+  await expect(page.locator('.rail.bottom button b').last()).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath('ring-bottom.png'), omitBackground: true })
+  await send('dock', '')
+  await expect.poll(box).toMatchObject({ x: 931, y: 337, width: 58, height: 358 })
+  expect(issues).toEqual([])
+})
+
+test('细环贴顶和拖离时，即使长按后拖动也只移动窗口', async ({ page }, info) => {
   await page.setViewportSize({ width: 58, height: 386 })
   const issues = await launch(page, true)
+  // 超过旧版长按阈值后再移动，确保不会把拖窗误判成排序。
+  const start = Date.now()
+  await page.clock.install({ time: start })
+  await page.clock.pauseAt(start + 60_000)
   const box = () => page.evaluate(() => (window as any).bounds)
-  const buttons = page.locator('.rail button')
+  const buttons = page.locator('.rail .float-items button')
   const style = (value: string) =>
     page.evaluate((detail) => window.dispatchEvent(new CustomEvent('fixture-style', { detail })), value)
-  async function dragTo(y: number) {
+  async function dragTo(y: number, hold = 0) {
     await page.evaluate((y) => {
       ;(window as any).dragEnd = { x: 700, y }
     }, y)
+    const next = (await buttons.nth(1).boundingBox())!
     await buttons.first().hover()
     await page.mouse.down()
-    await buttons.nth(1).hover()
+    if (hold) await page.clock.fastForward(hold)
+    await page.mouse.move(next.x + next.width / 2, next.y + next.height / 2)
     await page.mouse.up()
+    await page.clock.fastForward(100)
   }
   await expect(page.locator('.ball')).toBeVisible()
   await style('light_ring')
   await expect.poll(box).toMatchObject({ width: 58, height: 386 })
   await dragTo(18)
-  await expect(page.locator('.rail.top button')).toHaveCount(5)
+  await expect(page.locator('.rail.top .float-items button')).toHaveCount(5)
+  await expect(page.locator('.rail.top .task-trigger')).toHaveCount(0)
   await expect.poll(box).toMatchObject({ y: 0, width: 346, height: 78 })
   const pinned = await box()
   expect(pinned.x).toBeLessThanOrEqual(700)
   expect(pinned.x + pinned.width).toBeGreaterThan(700)
   await page.setViewportSize({ width: pinned.width, height: pinned.height })
+  const rings = await buttons.evaluateAll((buttons) =>
+    buttons.map((b) => {
+      const { top, left, right } = b.getBoundingClientRect()
+      return { top, left, right }
+    }),
+  )
+  for (const [i, ring] of rings.entries()) {
+    expect(ring.top).toBe(rings[0].top)
+    if (i) expect(ring.left).toBeGreaterThanOrEqual(rings[i - 1].right)
+  }
   await expect(buttons.last().locator('b')).toBeInViewport({ ratio: 1 })
+  await expect(page.locator('.task-trigger')).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('float-rings-top.png'), omitBackground: true })
-  await buttons.first().hover()
-  await page.mouse.down()
-  await expect(buttons.first()).toHaveClass(/moving/)
-  await buttons.nth(1).hover()
-  await page.mouse.up()
-  await expect(buttons.first().locator('img')).toHaveClass(/claude/)
   await style('ball')
   await expect.poll(box).toMatchObject({ width: 88, height: 88 })
   await style('light_ring')
   await expect.poll(box).toEqual(pinned)
-  await dragTo(180)
+  await dragTo(180, 1200)
   await expect.poll(box).toMatchObject({ y: 180, width: 58, height: 358 })
+  await expect(buttons.first().locator('img')).toHaveClass(/codex/)
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('saved-prefs') || '{}').ring_order))
+    .toBeUndefined()
   await page.setViewportSize({ width: 58, height: 358 })
   await expect(page.locator('.rail.top')).toHaveCount(0)
   await expect(buttons.last().locator('b')).toBeInViewport({ ratio: 1 })
   expect(await page.evaluate(() => (window as any).opened || [])).toEqual([])
+  expect(issues).toEqual([])
+})
+test('细环转向有连续中间态，打断后按最后位置落位，减少动态效果时直接吸附', async ({ page }) => {
+  const issues = await launch(page, true, false, true)
+  const box = () => page.evaluate(() => (window as any).bounds)
+  const move = (x: number, y: number) =>
+    page.evaluate((detail) => window.dispatchEvent(new CustomEvent('fixture-move', { detail })), { x, y })
+  await expect(page.locator('.ball')).toBeVisible()
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('fixture-style', { detail: 'light_ring' })),
+  )
+  await expect.poll(box).toMatchObject({ width: 58, height: 386 })
+  await page.setViewportSize({ width: 408, height: 396 })
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__
+    const invoke = bridge.invoke
+    const frames: number[][] = []
+    Object.assign(window, { framesApplied: frames })
+    bridge.invoke = (command: string, args: any) => {
+      if (command === 'apply_surface' && args.bounds) {
+        frames.push(args.bounds)
+        // 只在临时窗口就位后暂停，按真实 Web Animations 时间线取样，避免依赖机器速度。
+        if (!args.outline.length) requestAnimationFrame(() => {
+          for (const a of document.getAnimations()) {
+            if (a instanceof CSSTransition) continue
+            a.pause()
+            a.currentTime = Number(a.effect!.getTiming().duration) * 0.45
+          }
+        })
+      }
+      return invoke(command, args)
+    }
+  })
+  await move(700, 10)
+  await page.waitForFunction(() =>
+    document.getAnimations().some((a) => a.id === 'rail-dock' && a.playState === 'paused'),
+  )
+  const rail = page.locator('.rail')
+  const buttons = rail.locator('.float-items button')
+  const first = (await buttons.first().boundingBox())!
+  const last = (await buttons.last().boundingBox())!
+  expect(last.x - first.x).toBeGreaterThan(80)
+  expect(last.y - first.y).toBeGreaterThan(80)
+  expect(await buttons.first().evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).b)).toBe(0)
+  await expect(rail.locator('.task-slot')).toHaveCSS('opacity', '0')
+  expect(await page.evaluate(() => localStorage.getItem('tokenmeter.window.rail.edge'))).toBe('right')
+  await move(300, 230)
+  await expect.poll(box).toMatchObject({ y: 230, width: 58, height: 358 })
+  await expect(page.locator('.changing, .task-slot')).toHaveCount(0)
+  await expect(buttons.first()).toHaveCSS('transform', 'none')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await move(700, 8)
+  await expect.poll(box).toMatchObject({ y: 0, width: 408, height: 78 })
+  await expect(rail.locator('.task-slot')).toHaveCSS('opacity', '1')
+  // 转向时仅开始和结束各一次，关闭动效时只发最终定位。
+  expect(await page.evaluate(() => (window as any).framesApplied.length)).toBe(3)
   expect(issues).toEqual([])
 })
 test('rail outline, pinned width and scaled work area', () => {

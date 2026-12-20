@@ -5,18 +5,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) const EVENTS: [&str; 4] = [
-    "UserPromptSubmit",
-    "PermissionRequest",
-    "PostToolUse",
-    "Stop",
-];
+pub(super) const EVENTS: [&str; 4] = ["UserPromptSubmit", PERMISSION, "PostToolUse", "Stop"];
+const INTERACTIVE: &str = " --interactive";
+pub(super) const PERMISSION: &str = "PermissionRequest";
 const READ: &str = "无法读取 Codex hooks.json";
 const INVALID: &str = "Codex hooks.json 格式无效，未修改文件";
 const SAVE: &str = "无法保存 Codex hooks.json";
 const BAD_PATH: &str = "TokenMeter 程序路径不支持注册 Codex 扩展";
 
 pub(super) fn group(exe: &Path) -> Result<Value, String> {
+    command_group(exe, false)
+}
+
+pub(super) fn command_group(exe: &Path, interactive: bool) -> Result<Value, String> {
     // Windows 本地会话默认用 PowerShell。单引号内按字面值处理路径，拒绝智能引号和 cmd 回退时会被展开的字符。
     let path = exe.to_str().ok_or(BAD_PATH)?;
     if !exe.is_absolute()
@@ -25,18 +26,33 @@ pub(super) fn group(exe: &Path) -> Result<Value, String> {
     {
         return Err(BAD_PATH.into());
     }
-    let command = format!("& '{}' --codex-task-hook", path.replace('\'', "''"));
+    let (suffix, timeout) = if interactive {
+        (INTERACTIVE, 35)
+    } else {
+        ("", 5)
+    };
+    let command = format!("& '{}' --codex-task-hook{suffix}", path.replace('\'', "''"));
     Ok(
-        json!({"hooks":[{"type":"command","command":command,"timeout":5,"statusMessage":"TokenMeter"}]}),
+        json!({"hooks":[{"type":"command","command":command,"timeout":timeout,"statusMessage":"TokenMeter"}]}),
     )
 }
 
-fn owned_path(value: &Value, exe: &Path) -> Option<PathBuf> {
-    let handler = &value["hooks"][0];
-    let encoded = handler["command"]
-        .as_str()?
+fn command_target(value: &Value) -> Option<(&str, bool)> {
+    let command = value.as_str()?;
+    let short = command.strip_suffix(INTERACTIVE);
+    let encoded = short
+        .unwrap_or(command)
         .strip_prefix("& '")?
         .strip_suffix("' --codex-task-hook")?;
+    Some((encoded, short.is_some()))
+}
+
+fn owned_path(event: &str, value: &Value, exe: &Path) -> Option<(PathBuf, bool)> {
+    let handler = &value["hooks"][0];
+    let (encoded, interactive) = command_target(&handler["command"])?;
+    if interactive && event != PERMISSION {
+        return None;
+    }
     let path = PathBuf::from(encoded.replace("''", "'"));
     if path != exe
         && !path
@@ -46,14 +62,14 @@ fn owned_path(value: &Value, exe: &Path) -> Option<PathBuf> {
     {
         return None;
     }
-    // 按路径还原完整配置，只认本程序写过的两种独立组。混合组和用户定制过的字段都保留。
-    let mut expected = group(&path).ok()?;
-    if handler.get("statusMessage").is_none() {
+    // 只有早期只读组没有名称。交互组、混合组和用户定制字段均需完整核对。
+    let mut expected = command_group(&path, interactive).ok()?;
+    if !interactive && handler.get("statusMessage").is_none() {
         expected["hooks"][0]
             .as_object_mut()?
             .remove("statusMessage");
     }
-    (*value == expected).then_some(path)
+    (*value == expected).then_some((path, interactive))
 }
 
 // Windows 启动器可能改变路径大小写。保留已注册命令的原始拼写，避免无意义地重新审查。
@@ -62,14 +78,8 @@ pub(super) fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 pub(super) fn same_command(command: &Value, expected: &Value) -> bool {
-    let target = |value: &Value| {
-        let path = value
-            .as_str()?
-            .strip_prefix("& '")?
-            .strip_suffix("' --codex-task-hook")?;
-        Some(PathBuf::from(path))
-    };
-    matches!((target(command),target(expected)), (Some(a),Some(b)) if same_file(&a,&b))
+    matches!((command_target(command), command_target(expected)),
+        (Some((a, left)), Some((b, right))) if left == right && same_file(Path::new(a), Path::new(b)))
 }
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -109,28 +119,35 @@ fn parse(bytes: Option<&[u8]>) -> Result<Value, String> {
 pub(super) struct Installation {
     pub(super) installed: bool,
     pub(super) present: bool,
+    pub(super) interactive: bool,
     pub(super) positions: Vec<(&'static str, usize)>,
 }
 
 pub(super) fn inspect(home: &Path, exe: &Path) -> Result<Installation, String> {
     let doc = parse(read(&home.join("hooks.json"))?.as_deref())?;
+    inspect_doc(&doc, exe)
+}
+
+fn inspect_doc(doc: &Value, exe: &Path) -> Result<Installation, String> {
     group(exe)?;
     let mut result = Installation {
         installed: true,
         present: false,
+        interactive: false,
         positions: Vec::new(),
     };
     for event in EVENTS {
         let mut found = false;
         let mut position = 1;
         for item in doc["hooks"][event].as_array().into_iter().flatten() {
-            if let Some(path) = owned_path(item, exe) {
+            if let Some((path, interactive)) = owned_path(event, item, exe) {
                 result.present = true;
                 result.installed &= !found
                     && same_file(&path, exe)
                     && item["hooks"][0]["statusMessage"] == "TokenMeter";
                 found = true;
                 if same_file(&path, exe) {
+                    result.interactive |= interactive;
                     result.positions.push((event, position));
                 }
             }
@@ -139,6 +156,7 @@ pub(super) fn inspect(home: &Path, exe: &Path) -> Result<Installation, String> {
         }
         result.installed &= found;
     }
+    result.interactive &= result.installed;
     Ok(result)
 }
 
@@ -146,10 +164,33 @@ pub(super) fn installed(home: &Path, exe: &Path) -> Result<bool, String> {
     Ok(inspect(home, exe)?.installed)
 }
 
+pub(super) fn set_interactive(home: &Path, exe: &Path, enabled: bool) -> Result<(), String> {
+    let original = read(&home.join("hooks.json"))?;
+    let mut doc = parse(original.as_deref())?;
+    let info = inspect_doc(&doc, exe)?;
+    if !info.installed {
+        return Err("请先安装 Codex 任务监控扩展".into());
+    }
+    if info.interactive == enabled {
+        return Ok(());
+    }
+    // 只改已安装的这个处理器，沿用路径大小写；新版本的信任状态由 Codex 重新判断。
+    for item in doc["hooks"][PERMISSION].as_array_mut().ok_or(INVALID)? {
+        if let Some((path, _)) = owned_path(PERMISSION, item, exe) {
+            *item = command_group(&path, enabled)?;
+            return save(home, original, &doc);
+        }
+    }
+    Err(INVALID.into())
+}
+
 pub(super) fn change(home: &Path, exe: &Path, install: bool) -> Result<(), String> {
     let path = home.join("hooks.json");
     let original = read(&path)?;
     let mut doc = parse(original.as_deref())?;
+    if install && inspect_doc(&doc, exe)?.installed {
+        return Ok(());
+    }
     let hooks = doc["hooks"].as_object_mut().ok_or(INVALID)?;
     let ours = group(exe)?;
     let mut changed = false;
@@ -165,12 +206,16 @@ pub(super) fn change(home: &Path, exe: &Path, install: bool) -> Result<(), Strin
         // 信任记录包含组序号。原位更新首个自有组，只有缺失时才在末尾新增。
         let mut found = false;
         groups.retain_mut(|item| {
-            let Some(path) = owned_path(item, exe) else {
+            let Some((path, interactive)) = owned_path(event, item, exe) else {
                 return true;
             };
             let keep = install && !found;
             found = true;
-            if !keep || !same_file(&path, exe) || item["hooks"][0]["statusMessage"] != "TokenMeter"
+            // 修复不完整配置或迁移到新程序时，不能从旧路径继承审批能力。
+            if !keep
+                || interactive
+                || !same_file(&path, exe)
+                || item["hooks"][0]["statusMessage"] != "TokenMeter"
             {
                 changed = true;
                 if keep {
@@ -189,10 +234,14 @@ pub(super) fn change(home: &Path, exe: &Path, install: bool) -> Result<(), Strin
     if !changed {
         return Ok(());
     }
+    save(home, original, &doc)
+}
 
+fn save(home: &Path, original: Option<Vec<u8>>, doc: &Value) -> Result<(), String> {
+    let path = home.join("hooks.json");
     fs::create_dir_all(home).map_err(|_| SAVE)?;
     let mut tmp = tempfile::NamedTempFile::new_in(home).map_err(|_| SAVE)?;
-    serde_json::to_writer_pretty(&mut tmp, &doc).map_err(|_| SAVE)?;
+    serde_json::to_writer_pretty(&mut tmp, doc).map_err(|_| SAVE)?;
     tmp.write_all(b"\n")
         .and_then(|_| tmp.as_file().sync_all())
         .map_err(|_| SAVE)?;
@@ -211,6 +260,79 @@ pub(super) fn change(home: &Path, exe: &Path, install: bool) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_opt_in_changes_the_one_installed_permission_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let file = home.join("hooks.json");
+        let exe = Path::new(r"C:\O'Brien 软件\TokenMeter.exe");
+        let lower = Path::new(r"c:\o'brien 软件\tokenmeter.exe");
+        assert!(set_interactive(home, exe, true).is_err());
+        assert!(!file.exists());
+
+        let interactive = command_group(exe, true).unwrap();
+        let mut custom = interactive.clone();
+        custom["hooks"][0]["timeout"] = json!(5);
+        let mut mixed = interactive.clone();
+        mixed["matcher"] = json!("Bash");
+        // 交互命令出现在其它事件中、带有自定义配置、或来自其他工具，均不属于本程序。
+        let users = json!({"hooks":{
+            "Stop":[interactive],
+            "PermissionRequest":[custom,mixed,{"hooks":[{"type":"command","command":"other --interactive"}]}]
+        }});
+        fs::write(&file, users.to_string()).unwrap();
+        change(home, exe, true).unwrap();
+        let original = fs::read(&file).unwrap();
+        let info = inspect(home, exe).unwrap();
+        assert!(info.installed && !info.interactive);
+        let mut expected: Value = serde_json::from_slice(&original).unwrap();
+        expected["hooks"][PERMISSION][3] = json!({"hooks":[{
+            "type":"command","command":r"& 'C:\O''Brien 软件\TokenMeter.exe' --codex-task-hook --interactive",
+            "timeout":35,"statusMessage":"TokenMeter"
+        }]});
+        set_interactive(home, lower, true).unwrap();
+        let after = inspect(home, exe).unwrap();
+        assert!(after.installed && after.interactive);
+        assert_eq!(after.positions, info.positions);
+        let enabled = fs::read(&file).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&enabled).unwrap(), expected);
+        set_interactive(home, exe, true).unwrap();
+        change(home, exe, true).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), enabled);
+        set_interactive(home, lower, false).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), original);
+        set_interactive(home, exe, true).unwrap();
+        change(home, exe, false).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(file).unwrap()).unwrap(),
+            users
+        );
+    }
+
+    #[test]
+    fn interactive_mode_cannot_be_inherited_by_a_repair_or_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let file = home.join("hooks.json");
+        let old = Path::new(r"C:\Old\TokenMeter.exe");
+        let new = Path::new(r"D:\New\TokenMeter.exe");
+        change(home, old, true).unwrap();
+        set_interactive(home, old, true).unwrap();
+        assert!(set_interactive(home, new, true).is_err());
+        change(home, new, true).unwrap();
+        assert!(!inspect(home, new).unwrap().interactive);
+        set_interactive(home, new, true).unwrap();
+        let mut partial: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        partial["hooks"].as_object_mut().unwrap().remove("Stop");
+        let partial = partial.to_string();
+        fs::write(&file, &partial).unwrap();
+        assert!(set_interactive(home, new, true).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), partial);
+        change(home, new, true).unwrap();
+        let info = inspect(home, new).unwrap();
+        assert!(info.installed && !info.interactive);
+    }
 
     #[test]
     fn launcher_case_does_not_change_the_command_or_inbox() {

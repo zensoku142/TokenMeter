@@ -203,6 +203,8 @@ impl Filter {
         scanner: &'a Scanner,
     ) -> impl Iterator<Item = (usize, &'a Row, DateTime<Local>, String)> + 'a {
         let project = self.project.trim().to_lowercase();
+        let mut previous = None;
+        let mut day = String::new();
         self.candidates(&scanner.rows).filter_map(move |index| {
             let row = &scanner.rows[index];
             if (!self.provider.is_empty() && row.provider != self.provider)
@@ -212,13 +214,14 @@ impl Filter {
                 return None;
             }
             let stamp = DateTime::from_timestamp_millis(row.at)?.with_timezone(&Local);
-            let day = stamp.date_naive().to_string();
-            (day >= self.start && (self.end.is_empty() || day <= self.end)).then_some((
-                index,
-                row.as_ref(),
-                stamp,
-                day,
-            ))
+            // 相邻请求通常在同一天。仍逐条转换时区，避免在夏令时切换时假设一天固定 24 小时。
+            let date = stamp.date_naive();
+            if previous != Some(date) {
+                previous = Some(date);
+                day = date.to_string();
+            }
+            (day >= self.start && (self.end.is_empty() || day <= self.end))
+                .then(|| (index, row.as_ref(), stamp, day.clone()))
         })
     }
 }
@@ -352,12 +355,161 @@ fn aggregate(scanner: &Scanner, filter: &Filter, mut indices: Option<&mut Vec<us
     report
 }
 
-fn scan_roots(scanner: &mut Scanner, mut roots: BTreeMap<String, PathBuf>) {
+fn scan_roots(scanner: &mut Scanner, mut roots: BTreeMap<String, PathBuf>, force: bool) {
     if let Some(root) = roots.get("antigravity").cloned() {
         roots.insert("gemini".into(), root);
     }
     roots.retain(|_, v| v.is_absolute());
+    // 连续悬停总览时复用刚完成的同一批全平台扫描，手动刷新和切换来源则立即重扫。
+    if !force
+        && scanner.scanned_roots == roots
+        && (0..30).contains(&(Utc::now().timestamp() - scanner.last_scan))
+        && DateTime::from_timestamp(scanner.last_scan, 0)
+            .is_some_and(|t| t.with_timezone(&Local).date_naive() == Local::now().date_naive())
+    {
+        return;
+    }
     scanner.scan(&roots);
+}
+
+#[derive(Serialize)]
+pub struct UsageOverview {
+    days: BTreeMap<String, BTreeMap<String, u64>>,
+    issues: usize,
+    at: i64,
+    codex_billing: bool,
+}
+
+fn overview_range(today: chrono::NaiveDate) -> Filter {
+    Filter {
+        start: (today - chrono::Duration::days(364)).to_string(),
+        end: today.to_string(),
+        ..Default::default()
+    }
+}
+
+pub(super) struct DailyUsage {
+    filter: Filter,
+    offset: chrono::FixedOffset,
+    providers: BTreeMap<String, BTreeMap<String, (u64, u64)>>,
+}
+
+// 只保留最近一次本机汇总。总览限定近一年，平台面板需要该平台的完整历史。
+fn daily_usage<'a>(scanner: &'a mut Scanner, filter: &Filter) -> &'a DailyUsage {
+    let offset = *Local::now().offset();
+    if scanner
+        .daily
+        .as_ref()
+        .is_none_or(|d| d.filter != *filter || d.offset != offset)
+    {
+        let mut providers = BTreeMap::<&str, BTreeMap<String, (u64, u64)>>::new();
+        for (_, row, _, day) in filter.matching(scanner) {
+            let days = providers.entry(&row.provider).or_default();
+            let (tokens, calls) = days.entry(day).or_default();
+            *tokens += row.total;
+            *calls += 1;
+        }
+        scanner.daily = Some(DailyUsage {
+            filter: filter.clone(),
+            offset,
+            providers: providers
+                .into_iter()
+                .map(|(p, days)| (p.into(), days))
+                .collect(),
+        });
+    }
+    scanner.daily.as_ref().unwrap()
+}
+
+fn local_overview(scanner: &mut Scanner, range: &Filter) -> UsageOverview {
+    // 账单和账户状态每次重新合并，不能写回本机日志的缓存。
+    let days = daily_usage(scanner, range)
+        .providers
+        .iter()
+        .map(|(p, days)| {
+            let totals = days.iter().map(|(d, &(n, _))| (d.clone(), n)).collect();
+            (p.clone(), totals)
+        })
+        .collect();
+    UsageOverview {
+        days,
+        issues: scanner.errors,
+        at: scanner.last_scan,
+        codex_billing: false,
+    }
+}
+
+#[tauri::command]
+pub async fn usage_overview(
+    scanner: State<'_, SharedScanner>,
+    store: State<'_, crate::settings::Shared>,
+    monitor: State<'_, crate::monitor::SharedMonitor>,
+    force: Option<bool>,
+) -> Result<UsageOverview, String> {
+    use crate::providers::billing::{add_cached_tokens, overview_accounts};
+    let scanner = scanner.inner().clone();
+    let store = store.inner().clone();
+    let monitor = monitor.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = store.snapshot();
+        let (mut summary, range, dsh) = {
+            let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
+            scan_roots(
+                &mut state,
+                config.prefs.roots.clone(),
+                force.unwrap_or_default(),
+            );
+            let range = overview_range(Local::now().date_naive());
+            (local_overview(&mut state, &range), range, state.dsh.clone())
+        };
+        let (issues, codex_billing) = add_cached_tokens(
+            &store.dir,
+            &config,
+            &range.start,
+            &range.end,
+            &mut summary.days,
+            |account| {
+                let current = monitor.status(&account.id)?;
+                if current.revision != account.revision {
+                    return None;
+                }
+                let data = current.data?;
+                let tokens = *data.metrics.get("today_tokens")?;
+                let day = DateTime::from_timestamp(data.at, 0)?
+                    .with_timezone(&Local)
+                    .date_naive();
+                (day.to_string() == range.end
+                    && (0.0..(1u64 << 53) as f64).contains(&tokens)
+                    && tokens.fract() == 0.)
+                    .then_some((data.at, tokens as u64))
+            },
+        );
+        summary.issues += issues;
+        summary.codex_billing = codex_billing;
+        // 桌面端和 CLI 共用 DSH 目录。保留来源标识，供总览补齐 DeepSeek 缺少日账单的日期。
+        if let Some(home) =
+            crate::tasks::sources::dsh_home().filter(|p| p.join("sessions").is_dir())
+        {
+            let (days, errors) =
+                dsh.lock()
+                    .map_err(|_| "扫描器不可用")?
+                    .usage(&home, &range.start, &range.end);
+            summary.issues += errors;
+            if !days.is_empty() {
+                summary.days.insert("dsh".into(), days);
+            }
+        }
+        // 扫描期间切换了目录、隐藏了账户或替换了凭据时，不把旧来源汇总送回面板。
+        let latest = store.snapshot();
+        if latest.prefs.roots != config.prefs.roots
+            || overview_accounts(&config).any(|a| !latest.enabled_revision(&a.id, &a.revision))
+        {
+            return Err("设置已变更，请刷新".into());
+        }
+        Ok(summary)
+    })
+    .await
+    .map_err(|_| "汇总失败")?
 }
 
 // 平台面板只持久化按日合计，本机统计和导出仍以原始日志为准。
@@ -378,13 +530,11 @@ pub(crate) fn panel_usage(
         provider: provider.into(),
         ..Default::default()
     };
-    let mut days = BTreeMap::new();
-    for (_, row, _, day) in filter.matching(scanner) {
-        let (tokens, calls) = days.entry(day).or_insert((0, 0));
-        *tokens += row.total;
-        *calls += 1;
-    }
-    days
+    daily_usage(scanner, &filter)
+        .providers
+        .get(provider)
+        .cloned()
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -395,7 +545,7 @@ pub async fn scan_usage(
     let scanner = scanner.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
-        scan_roots(&mut state, roots);
+        scan_roots(&mut state, roots, true);
         Ok(())
     })
     .await
@@ -547,6 +697,66 @@ pub async fn export_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_uses_365_local_dates_and_only_exposes_provider_totals() {
+        let range = overview_range("2024-12-31".parse().unwrap());
+        assert_eq!(range.start, "2024-01-02");
+        let mut scan = Scanner {
+            errors: 2,
+            last_scan: 1234,
+            ..Default::default()
+        };
+        for (day, provider, total) in [
+            ("2024-01-01", "codex", 700),
+            ("2024-01-02", "codex", 5),
+            ("2024-02-29", "gemini", 13),
+            ("2024-12-31", "codex", 7),
+            ("2024-12-31", "codex", 19),
+            ("2024-12-31", "claude", 1),
+            ("2025-01-01", "codex", 900),
+        ] {
+            let at = day
+                .parse::<chrono::NaiveDate>()
+                .unwrap()
+                .and_hms_opt(12, 0, 0)
+                .unwrap()
+                .and_local_timezone(Local)
+                .earliest()
+                .unwrap()
+                .timestamp_millis();
+            scan.rows.push(Arc::new(Row {
+                at,
+                provider: provider.into(),
+                total,
+                model: "private model".into(),
+                project: "private project".into(),
+                ..Default::default()
+            }));
+        }
+        let mut overview = local_overview(&mut scan, &range);
+        assert_eq!(
+            serde_json::to_value(&overview).unwrap(),
+            serde_json::json!({
+                "issues":2,"at":1234,"codex_billing":false,"days":{
+                    "codex":{"2024-01-02":5,"2024-12-31":26},
+                    "gemini":{"2024-02-29":13},
+                    "claude":{"2024-12-31":1}
+                }
+            })
+        );
+        // 模拟账户账单覆盖本机统计，下一次请求仍应从原始本机合计出发。
+        overview.days.remove("codex");
+        assert_eq!(
+            local_overview(&mut scan, &range).days["codex"]["2024-12-31"],
+            26
+        );
+        let tomorrow = overview_range("2025-01-01".parse().unwrap());
+        let next = local_overview(&mut scan, &tomorrow);
+        assert!(!next.days["codex"].contains_key("2024-01-02"));
+        assert_eq!(next.days["codex"]["2025-01-01"], 900);
+    }
+
     #[test]
     #[ignore = "比较同一批 365 天合成记录的报表延迟，不计日志解析和 IPC"]
     fn report_performance() {
@@ -568,7 +778,11 @@ mod tests {
                 ..Default::default()
             }));
         }
+        scan.last_scan = 1;
+        let range = overview_range("2025-12-31".parse().unwrap());
         for (name, start, end) in [
+            ("overview", "", ""),
+            ("panel", "", ""),
             ("day", "2025-07-15", "2025-07-15"),
             ("week", "2025-07-09", "2025-07-15"),
             ("all", "", ""),
@@ -588,6 +802,20 @@ mod tests {
                     f.record_page = Some(i * 300);
                 }
                 let begin = Instant::now();
+                if name == "overview" {
+                    let r = black_box(local_overview(&mut scan, &range));
+                    times.push(begin.elapsed().as_micros());
+                    assert_eq!(r.days["codex"].len(), 365);
+                    assert_eq!(r.days["codex"]["2025-07-15"], 40000);
+                    continue;
+                }
+                if name == "panel" {
+                    let r = black_box(panel_usage(&mut scan, BTreeMap::new(), "codex", false));
+                    times.push(begin.elapsed().as_micros());
+                    assert_eq!(r.values().map(|v| v.0).sum::<u64>(), 14_600_000);
+                    assert_eq!(r.values().map(|v| v.1).sum::<u64>(), 146_000);
+                    continue;
+                }
                 let r = black_box(summarize(&mut scan, black_box(&f)));
                 times.push(begin.elapsed().as_micros());
                 assert_eq!(r.totals.total, r.totals.calls as u64 * 100);
@@ -673,6 +901,21 @@ mod tests {
                     })
                     .cloned()
                     .collect();
+                let mut daily = BTreeMap::<String, BTreeMap<String, (u64, u64)>>::new();
+                for row in &expected {
+                    let day = DateTime::from_timestamp_millis(row.at)
+                        .unwrap()
+                        .with_timezone(&Local)
+                        .date_naive()
+                        .to_string();
+                    let days = daily.entry(row.provider.clone()).or_default();
+                    let point = days.entry(day).or_default();
+                    point.0 += row.total;
+                    point.1 += 1;
+                }
+                for _ in 0..2 {
+                    assert_eq!(daily_usage(&mut scan, &f).providers, daily);
+                }
                 for page in [0, 1, 2, 14, usize::MAX, 0] {
                     f.record_page = Some(page);
                     let r = summarize(&mut scan, &f);
@@ -710,10 +953,28 @@ mod tests {
         )
         .unwrap();
         let mut scanner = Scanner::default();
-        let days = panel_usage(&mut scanner, roots, "codex", false);
+        let days = panel_usage(&mut scanner, roots.clone(), "codex", false);
         assert_eq!(days.values().next().unwrap().1, 1);
         assert_eq!(scanner.scanned_roots.len(), 1);
         assert!(scanner.scanned_roots.contains_key("codex"));
+        let cached = scanner.daily.as_mut().unwrap();
+        cached.offset = chrono::FixedOffset::east_opt(1).unwrap();
+        cached.providers.clear();
+        assert_eq!(
+            panel_usage(&mut scanner, roots.clone(), "codex", false),
+            days
+        );
+        fs::write(
+            folder.join("b.jsonl"),
+            format!("{}\n", super::super::tests::codex(2, 80)),
+        )
+        .unwrap();
+        assert_eq!(
+            panel_usage(&mut scanner, roots.clone(), "codex", false),
+            days
+        );
+        let refreshed = panel_usage(&mut scanner, roots, "codex", true);
+        assert_eq!(refreshed.values().next(), Some(&(180, 2)));
         let other = tempfile::tempdir().unwrap();
         let roots = BTreeMap::from([("codex".into(), other.path().into())]);
         assert!(panel_usage(&mut scanner, roots, "codex", false).is_empty());

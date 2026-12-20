@@ -51,7 +51,7 @@
   "logs_desc": "Filter local logs from Codex, Claude Code, ZCode, Gemini CLI and Antigravity by date, project or model. Export results to Excel. Logs may include multiple accounts.",
   "speed_desc": "Codex and NayutoAI show estimated output speed, including time to first token.",
   "desktop_title": "Keep your quota in sight",
-  "desktop_desc": "Use the floating ball for one quota or a column of rings for several platforms. Each stays put when you move the panel. Hold and drag a ring to reorder it, or use Ctrl + scroll to resize.",
+  "desktop_desc": "Use the floating ball for one quota or rings for several platforms. Both stay put when you move the panel. Drag the rings to any screen edge or hold Ctrl and scroll to resize. Right-click to reorder rings using the arrows or drag handles.",
   "pet_title": "Optional desktop pets",
   "pet_desc": "Install Loris, Whale Girl or Xiaolong from Settings. Double-click a quota bubble to open the panel. Pets only receive display data.",
   "license_note": "Character credits and licenses · Whale Girl is for non-commercial use only",
@@ -73,5 +73,5 @@
   "panel_deepseek_src": "./assets/panel-deepseek-en.webp",
   "panel_analytics_src": "./assets/panel-analytics-en.webp",
   "panel_token_speed_src": "./assets/panel-token-speed-en.webp",
-  "preview_version": "v2.0.3 Stable"
+  "preview_version": "v2.1.0 Stable"
 }

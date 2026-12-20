@@ -2,10 +2,11 @@
 import { prefs } from '../state'
 import type { Quota } from '../types'
 import { computed, ref, onUnmounted, watch } from 'vue'
-import { tone, compactQuotas } from '../metrics'
+import { tone, compactQuotas, ringTint } from '../metrics'
 const props = defineProps<{
   windows: Quota[]
   kind: 'rail' | 'ball'
+  accountId?: string
   awake?: boolean
   api?: boolean
   stale?: boolean
@@ -67,9 +68,10 @@ const ink = (q: Quota) =>
     low: 'var(--warn)',
     'empty-quota': 'var(--red)',
     normal:
-      props.kind === 'rail' && prefs.value.ring_follow_theme === false
+      ringTint(props.accountId, q) ||
+      (props.kind === 'rail' && prefs.value.ring_follow_theme === false
         ? prefs.value.ring_color
-        : 'var(--accent)',
+        : 'var(--accent)'),
   })[tone(q, props.stale)]
 </script>
 <template>
@@ -125,6 +127,7 @@ const ink = (q: Quota) =>
       cy="22"
       r="20"
       class="track"
+      :style="{ stroke: stale ? undefined : ringTint(accountId) }"
       :stroke-width="api ? 1.6 : 3.2"
       :stroke-dasharray="api ? '106 20' : undefined"
       transform="rotate(119 22 22)"
