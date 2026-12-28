@@ -17,6 +17,7 @@ import {
   dark,
   error,
   icon,
+  nativeMaterial,
   providers,
   notices,
   now,
@@ -176,6 +177,8 @@ let shownId: string | undefined
 let measuredHeight = 0
 let motion: Animation | undefined
 let exiting = false
+// Win10 或远程桌面回退到基础背景时，直接显示正文，避免隐藏窗口的淡入停在透明首帧。
+const animateCard = computed(() => nativeMaterial.value !== 'basic' && !reducedMotion.value)
 function stopMotion() {
   if (motion) {
     motion.onfinish = null
@@ -223,12 +226,15 @@ function hide(immediate = false) {
     postError.value = false
     void invoke('set_ring_details', { mode: 'hidden' })
   }
-  if (immediate || !shownId || reducedMotion.value || !card.value?.animate) return finish()
-  const fade = edgeFade(card.value, false)
+  if (immediate || !shownId || !animateCard.value || !card.value?.animate) return finish()
   stopMotion()
-  exiting = true
-  motion = fade
-  fade.onfinish = finish
+  try {
+    motion = edgeFade(card.value, false)
+    exiting = true
+    motion.onfinish = finish
+  } catch {
+    finish()
+  }
 }
 function enter() {
   if (exiting) {
@@ -266,8 +272,8 @@ async function place() {
     top: target.value.top,
     centerX: target.value.centerX,
     height: measuredHeight,
-    animate: !!shownId && shownId !== target.value.id && !pinned.value && !reducedMotion.value,
-  })
+    animate: !!shownId && shownId !== target.value.id && !pinned.value && animateCard.value,
+  }).catch(() => undefined)
   if (current !== revision) return
   if (!placement) return hide(true)
   bubble.value = placement
@@ -276,14 +282,19 @@ async function place() {
   const id = target.value.id
   // 原版 edge-dock-card-in 只在换账户时播放，刷新额度和重复定位不重播。
   let incoming: Animation | undefined
-  if (shownId !== id && !reducedMotion.value && card.value.animate) {
+  if (shownId !== id && animateCard.value && card.value.animate) {
     stopMotion()
-    incoming = shownId
-      ? card.value.animate([{ opacity: 0, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }],
-        { id: 'edge-card-switch', duration: 160, easing: 'ease-out', fill: 'backwards' })
-      : edgeFade(card.value, true)
-    motion = incoming
-    incoming.pause()
+    try {
+      incoming = shownId
+        ? card.value.animate([{ opacity: 0, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }],
+          { id: 'edge-card-switch', duration: 160, easing: 'ease-out', fill: 'backwards' })
+        : edgeFade(card.value, true)
+      motion = incoming
+      incoming.pause()
+    } catch {
+      // 动效异常不能阻断后面的原生显窗命令。
+      stopMotion()
+    }
   }
   try {
     await invoke('set_ring_details', { mode: 'preview', velocity: !!rateSink.onRate })
@@ -297,11 +308,12 @@ async function place() {
     return
   }
   shownId = id
+  void emitTo('floating', 'ring-shown', id)
   if (incoming && motion === incoming) {
     incoming.onfinish = () => {
       if (motion === incoming) motion = undefined
     }
-    incoming.play()
+    try { incoming.play() } catch { stopMotion() }
   }
 }
 onMounted(async () => {
@@ -310,7 +322,11 @@ onMounted(async () => {
   // 首次创建和快速划过多个图标时，只显示最后仍指向的那一项。
   await listen<RingTarget | null>('ring-target', ({ payload }) => {
     if (!payload) return hide(true)
-    if (pinned.value) return
+    if (pinned.value) {
+      // 固定时保留原卡，不让细环误认为预览丢失而再次唤醒。
+      if (payload.id) void emitTo('floating', 'ring-shown', payload.id)
+      return
+    }
     if (!payload.id) return leave()
     keep()
     if (exiting || target.value?.id !== payload.id) stopMotion()

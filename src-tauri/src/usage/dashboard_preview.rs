@@ -11,7 +11,7 @@ const MAX_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Summary {
     days: BTreeMap<String, BTreeMap<String, (Parts, pricing::Charge)>>,
-    activity: Arc<BTreeMap<String, (usize, Option<u64>)>>,
+    activity: Arc<DailyActivity>,
     partial_activity: bool,
 }
 
@@ -145,32 +145,54 @@ pub(super) async fn load(store: crate::settings::Shared) -> Option<Snapshot> {
     .flatten()
 }
 
-pub(super) fn prepare(
-    store: &crate::settings::Store,
-    state: &Scanner,
-    data: Snapshot,
-    panel: bool,
-) -> Snapshot {
-    // 小窗与预览写盘只汇总一次。实时响应保留本次扫描状态，即使关闭了预览缓存。
-    let summary = panel.then(|| Summary::from_snapshot(&data));
-    save(store, state, &data, summary.as_ref());
-    match summary {
-        Some(summary) => Snapshot {
-            issues: data.issues,
-            revalidate: data.revalidate,
-            verify_after_ms: data.verify_after_ms,
-            ..summary.into_snapshot(data.last_scan)
-        },
-        None => data,
+// 小窗不展示项目和会话。直接累加日汇总，避免复制整批分组和读取会话标题、状态。
+pub(super) fn build_panel(state: &Scanner) -> Snapshot {
+    let (activity, partial_activity) = daily_activity(state);
+    let mut summary = Summary {
+        activity,
+        partial_activity,
+        ..Default::default()
+    };
+    let prices = &state.collected.prices;
+    for (provider, source) in &state.collected.sources {
+        for g in &source.groups {
+            let charge = pricing::charge(prices, provider, &g.model, &g.day, &g.stats, g.cli_cost);
+            update_cell(&mut summary.days, &g.day, provider, |(parts, cost)| {
+                parts.add(true, &g.stats);
+                cost.merge(charge);
+            });
+        }
+    }
+    for (_, row, _, day) in Filter::default().matching(state) {
+        let totals = Totals::priced(row, prices, &day);
+        update_cell(&mut summary.days, &day, &row.provider, |(parts, cost)| {
+            parts.add(row.provider != "zcode", &totals);
+            cost.merge(totals.charge);
+        });
+    }
+    Snapshot {
+        issues: state.errors,
+        revalidate: false,
+        ..summary.into_snapshot(state.last_scan)
     }
 }
 
-fn save(
-    store: &crate::settings::Store,
-    state: &Scanner,
-    data: &Snapshot,
-    summary: Option<&Summary>,
-) {
+pub(super) fn cached_panel(source: &Snapshot) -> Option<Snapshot> {
+    if source.revalidate || source.issues != 0 {
+        return None;
+    }
+    // 只有大窗或预读留下的完整快照才需要再次合并。日汇总直接共享原来的数组。
+    let mut panel = if source.summary_only {
+        source.clone()
+    } else {
+        Summary::from_snapshot(source).into_snapshot(source.last_scan)
+    };
+    panel.revalidate = false;
+    panel.verify_after_ms = None;
+    Some(panel)
+}
+
+pub(super) fn save(store: &crate::settings::Store, state: &Scanner, data: &Snapshot) {
     if data.issues != 0 || !state.collected.fallback.is_empty() {
         return;
     }
@@ -185,9 +207,7 @@ fn save(
     };
     let at = data.last_scan;
     let dir = store.dir.clone();
-    let summary = summary
-        .cloned()
-        .unwrap_or_else(|| Summary::from_snapshot(data));
+    let summary = Summary::from_snapshot(data);
     tauri::async_runtime::spawn_blocking(move || {
         let _ = write(&dir, &key, at, summary);
     });
@@ -263,14 +283,10 @@ mod tests {
         Arc::make_mut(&mut data.groups).extend([previous, other]);
         Arc::make_mut(&mut data.activity).insert(yesterday.clone(), (1, None));
         data.partial_activity = true;
-        data.issues = 2;
-        data.verify_after_ms = Some(12_000);
-
-        let panel = prepare(&store, &scanner, data.clone(), true);
+        let panel = cached_panel(&data).unwrap();
         assert!(panel.summary_only && !panel.revalidate && panel.partial_activity);
         assert_eq!(panel.last_scan, data.last_scan);
-        assert_eq!(panel.verify_after_ms, data.verify_after_ms);
-        assert_eq!(panel.issues, data.issues);
+        assert!(panel.verify_after_ms.is_none());
         assert_eq!(panel.activity, data.activity);
         assert!(!serde_json::to_string(&panel).unwrap().contains("private"));
         assert_eq!(panel.groups.len(), 3);
@@ -289,11 +305,9 @@ mod tests {
             assert_eq!(g.usage.cost.unpriced_tokens, n);
             assert_eq!(g.usage.cost.free_tokens, free);
         }
-        let full = prepare(&store, &scanner, data.clone(), false);
-        assert_eq!(
-            serde_json::to_value(full).unwrap(),
-            serde_json::to_value(data).unwrap()
-        );
+        data.issues = 2;
+        assert!(cached_panel(&data).is_none());
+        save(&store, &scanner, &data);
         assert!(!store.dir.join("monitor-v2.db").exists());
     }
 
@@ -312,12 +326,19 @@ mod tests {
         // 同一线程持有重扫描锁，展示路径仍须立即取得上一份数据。
         let pending = cache.get(&scanner, &cfg).unwrap();
         assert!(pending.revalidate && !pending.summary_only);
+        assert!(cached_panel(&pending).is_none());
         assert_eq!(pending.titles, data.titles);
         assert_eq!(pending.groups.as_ptr(), data.groups.as_ptr());
         drop(state);
         let fresh = cache.get(&scanner, &cfg).unwrap();
         assert!(!fresh.revalidate && fresh.verify_after_ms.is_some());
         assert_eq!(fresh.groups.as_ptr(), data.groups.as_ptr());
+        let panel = cached_panel(&fresh).unwrap();
+        assert!(panel.summary_only && !panel.revalidate);
+        assert_eq!(panel.groups.len(), 1);
+        assert_eq!(panel.groups[0].usage.parts.input, 3);
+        assert_eq!(panel.last_scan, data.last_scan);
+        assert!(!serde_json::to_string(&panel).unwrap().contains("private"));
         cfg.prefs.disabled_clients.push("codex".into());
         assert!(cache.get(&scanner, &cfg).is_none());
         cfg.prefs.disabled_clients.clear();

@@ -178,6 +178,8 @@ pub struct DashboardState {
 
 #[derive(Serialize)]
 struct Account {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     key: String,
     provider: String,
     alias: String,
@@ -288,7 +290,9 @@ fn snapshot(
                 d
             });
             Account {
-                // 名称和排序会变化。用稳定的本机标记区分同平台连接，不向大窗提供账户 ID。
+                // 主窗已有原始账户 ID，直接复用这里的匿名键，避免依赖 WebView 的 Web Crypto。
+                // 独立仪表盘仍然只接收匿名键。
+                id: (label == "main").then(|| a.id.clone()),
                 key: format!("{:x}", Sha256::digest(a.id.as_bytes())),
                 provider: a.provider.clone(),
                 alias,
@@ -906,6 +910,7 @@ mod tests {
                 ..Default::default()
             });
         }
+        let main = snapshot(config.clone(), "main", true, |_| None);
         let result = snapshot(config, LABEL, true, |id| {
             Some(monitor::Status {
                 revision: if id == "current" { "new" } else { "prior" }.into(),
@@ -917,6 +922,12 @@ mod tests {
             })
         });
         assert_eq!(result.accounts.len(), 2);
+        assert_eq!(main.accounts[0].id.as_deref(), Some("current"));
+        assert_eq!(main.accounts[0].key, result.accounts[0].key);
+        assert!(serde_json::to_value(&result.accounts[0])
+            .unwrap()
+            .get("id")
+            .is_none());
         assert_ne!(result.accounts[0].alias, result.accounts[1].alias);
         assert_eq!(result.accounts[0].data.as_ref().unwrap().balance, Some(0.));
         assert!(result.accounts[1].data.is_none());

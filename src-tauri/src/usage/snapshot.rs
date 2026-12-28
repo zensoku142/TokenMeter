@@ -26,6 +26,8 @@ struct Group {
     usage: Bucket,
 }
 
+type DailyActivity = BTreeMap<String, (usize, Option<u64>)>;
+
 #[derive(Clone, Serialize)]
 pub struct Snapshot {
     last_scan: i64,
@@ -36,27 +38,17 @@ pub struct Snapshot {
     issues: usize,
     // 缓存和 IPC 同时持有同一批不可变数据。刷新状态和一次性会话跳转仍属于单次响应。
     groups: Arc<Vec<Group>>,
-    activity: Arc<BTreeMap<String, (usize, Option<u64>)>>,
+    activity: Arc<DailyActivity>,
     partial_activity: bool,
     titles: Arc<BTreeMap<String, String>>,
     live: Arc<BTreeMap<String, SessionStatus>>,
     recent: Option<recent::Selection>,
 }
 
-pub(super) fn build(state: &Scanner, recent: Option<recent::Selection>) -> Snapshot {
-    let prices = &state.collected.prices;
+fn daily_activity(state: &Scanner) -> (Arc<DailyActivity>, bool) {
     let mut activity = BTreeMap::new();
-    let mut groups = Vec::with_capacity(
-        state
-            .collected
-            .sources
-            .values()
-            .map(|s| s.groups.len())
-            .sum(),
-    );
     let mut partial_activity = !state.rows.is_empty();
-    let mut calendar = Calendar::default();
-    for (provider, source) in &state.collected.sources {
+    for source in state.collected.sources.values() {
         for (day, &(messages, ms)) in &source.activity {
             let entry = activity.entry(day.clone()).or_insert((0, None::<u64>));
             entry.0 += messages;
@@ -66,6 +58,23 @@ pub(super) fn build(state: &Scanner, recent: Option<recent::Selection>) -> Snaps
                 partial_activity = true;
             }
         }
+    }
+    (Arc::new(activity), partial_activity)
+}
+
+pub(super) fn build(state: &Scanner, recent: Option<recent::Selection>) -> Snapshot {
+    let prices = &state.collected.prices;
+    let (activity, partial_activity) = daily_activity(state);
+    let mut groups = Vec::with_capacity(
+        state
+            .collected
+            .sources
+            .values()
+            .map(|s| s.groups.len())
+            .sum(),
+    );
+    let mut calendar = Calendar::default();
+    for (provider, source) in &state.collected.sources {
         for g in &source.groups {
             let t = &g.stats;
             let mut parts = Parts::default();
@@ -151,7 +160,7 @@ pub(super) fn build(state: &Scanner, recent: Option<recent::Selection>) -> Snaps
         summary_only: false,
         issues: state.errors,
         groups: Arc::new(groups),
-        activity: Arc::new(activity),
+        activity,
         partial_activity,
         titles: Arc::new(titles),
         live: Arc::new(live),
@@ -739,9 +748,12 @@ pub async fn dashboard_snapshot(
     prefer_cached: Option<bool>,
 ) -> Result<Snapshot, String> {
     let dashboard = window.label() == crate::dashboard::LABEL;
-    if dashboard && prefer_cached == Some(true) && !force {
-        if let Some(snapshot) = cache.get(&scanner, &store.snapshot()) {
-            return Ok(snapshot);
+    if prefer_cached == Some(true) && !force {
+        // 大窗可用小窗的日汇总先显示数字。小窗只取匿名摘要，不接收会话和项目明细。
+        if dashboard {
+            if let Some(snapshot) = cache.get(&scanner, &store.snapshot()) {
+                return Ok(snapshot);
+            }
         }
         // 刚启动还没有内存快照时，先读当天上次完成的匿名统计。细环跳转始终走实时交接。
         let cold = cache.0.lock().is_ok_and(|slot| slot.is_none())
@@ -774,12 +786,26 @@ async fn collect(
 ) -> Result<Snapshot, String> {
     let take_recent = label == Some(crate::dashboard::LABEL);
     let panel = label == Some("main");
+    // 快速收起再展开沿用同一轮的 30 秒有效期。强制刷新、扫描中或配置变化仍走正常采集。
+    if panel && !force {
+        if let Some(summary) = cache
+            .get(&scanner, &store.snapshot())
+            .as_ref()
+            .and_then(preview::cached_panel)
+        {
+            return Ok(summary);
+        }
+    }
     let local = store.clone();
     with_dashboard(scanner, store, force, take_recent, move |state, recent| {
-        let data = build(state, recent);
-        // 大窗始终缓存完整明细，只精简发给小窗的响应。启动预读没有窗口。
+        let data = if panel {
+            preview::build_panel(state)
+        } else {
+            build(state, recent)
+        };
         cache.remember(state, &data);
-        preview::prepare(&local, state, data, panel)
+        preview::save(&local, state, &data);
+        data
     })
     .await
 }
@@ -901,6 +927,84 @@ mod tests {
     }
 
     #[test]
+    fn panel_matches_dashboard_for_grouped_usage_and_fallback_rows() {
+        let mut state = collector_tests::grouped_scanner(3, 12);
+        let source = state.collected.sources.get_mut("codex").unwrap();
+        let first = &mut source.groups[0];
+        first.cli_cost = Some(1.25);
+        source.activity.insert(first.day.clone(), (3, Some(1500)));
+        for provider in ["zcode", "claude", "codex"] {
+            state.rows.push(Arc::new(Row {
+                at: first.last_active_ms,
+                provider: provider.into(),
+                session_key: "private-session".into(),
+                model: "private-model".into(),
+                input: 60,
+                read: 20,
+                write: 10,
+                output: 10,
+                total: 70,
+                ..Default::default()
+            }));
+        }
+        let full = build(&state, None);
+        let panel = preview::build_panel(&state);
+        assert_eq!(panel.groups.len(), 5);
+        assert!(panel.partial_activity);
+        assert_eq!(
+            serde_json::to_value(&panel).unwrap(),
+            serde_json::to_value(preview::cached_panel(&full).unwrap()).unwrap()
+        );
+        let cached = preview::cached_panel(&panel).unwrap();
+        assert!(Arc::ptr_eq(&panel.groups, &cached.groups));
+        state.errors = 2;
+        assert_eq!(preview::build_panel(&state).issues, 2);
+    }
+
+    #[test]
+    #[ignore = "用独立的中文目录和定制版 CLI 验证小窗与仪表盘复用同一轮采集"]
+    fn pinned_cli_panel_then_dashboard_reuses_scan_and_keeps_session_details() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("迁移目录 Codex");
+        collector_tests::sample(&root, 1, 3);
+        let mut config = crate::settings::Config::default();
+        config.prefs.roots = BTreeMap::from([("codex".into(), root.clone())]);
+        config.prefs.codex_archive = false;
+        let store = Arc::new(crate::settings::Store {
+            dir: dir.path().to_owned(),
+            config: Mutex::new(config),
+        });
+        let scanner = SharedScanner::default();
+        let cache = Arc::new(Cache::default());
+        let read = |label, force| {
+            tauri::async_runtime::block_on(collect(
+                scanner.clone(),
+                store.clone(),
+                cache.clone(),
+                force,
+                Some(label),
+            ))
+            .unwrap()
+        };
+        let panel = read("main", false);
+        let scan = scanner.lock().unwrap().collected.finished.unwrap();
+        assert_eq!(
+            scanner.lock().unwrap().collected.status()["codex"],
+            "tokscale"
+        );
+        assert!(panel.summary_only && panel.groups.iter().all(|g| g.session.is_empty()));
+        assert!(Arc::ptr_eq(&panel.groups, &read("main", false).groups));
+        let full = read(crate::dashboard::LABEL, false);
+        assert_eq!(scanner.lock().unwrap().collected.finished, Some(scan));
+        assert!(!full.summary_only && full.groups.iter().any(|g| !g.session.is_empty()));
+        let total = |s: &Snapshot| s.groups.iter().map(|g| g.usage.parts.output).sum::<u64>();
+        assert_eq!(total(&panel), 60);
+        assert_eq!(total(&full), total(&panel));
+        collector_tests::sample(&root, 2, 1);
+        assert_eq!(total(&read("main", true)), 80);
+    }
+
+    #[test]
     #[ignore = "36,500 个合成会话分组，测量大窗、小窗、缓存及序列化，不访问用户目录"]
     fn dashboard_performance() {
         use std::hint::black_box;
@@ -920,7 +1024,7 @@ mod tests {
         state.full_scan = true;
         state.collected.finished = Some(Instant::now());
         state.collected.zone = iana_time_zone::get_timezone().unwrap_or_default();
-        let mut times = [const { Vec::new() }; 7];
+        let mut times = [const { Vec::new() }; 8];
         for _ in 0..9 {
             let start = Instant::now();
             let data = black_box(build(&state, None));
@@ -938,10 +1042,18 @@ mod tests {
             times[3].push(start.elapsed().as_nanos());
             assert!(bytes.len() > 36_500 * 100);
             let start = Instant::now();
-            let panel = black_box(preview::prepare(&store, &state, data, true));
+            let panel = black_box(preview::cached_panel(&data).unwrap());
             times[4].push(start.elapsed().as_nanos());
             assert_eq!(panel.groups.len(), 365);
             assert_eq!(panel.groups[0].usage.parts.output, 8000);
+            let start = Instant::now();
+            let direct = black_box(preview::build_panel(&state));
+            preview::save(&store, &state, &direct);
+            times[7].push(start.elapsed().as_nanos());
+            assert_eq!(
+                serde_json::to_vec(&panel).unwrap(),
+                serde_json::to_vec(&direct).unwrap()
+            );
             for (index, group) in [(5, "cost"), (6, "daily_model")] {
                 let f = Filter {
                     group: group.into(),
@@ -965,6 +1077,7 @@ mod tests {
             "panel_summary",
             "cost",
             "trend",
+            "panel_direct",
         ]
         .into_iter()
         .zip(times)

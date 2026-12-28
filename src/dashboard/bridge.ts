@@ -263,18 +263,21 @@ export function createBridge() {
       document.documentElement.toggleAttribute('data-summary-only', !!result.summary_only)
       latest = monitorSnapshot(result, current, ticket)
       cachedStamp = ''
-      if (result.revalidate) {
+      // 小窗已有新鲜的日汇总时，先显示数字，再用同一轮扫描补全项目和会话。
+      const fillDetails = !!result.summary_only && !result.revalidate
+      if (result.revalidate || fillDetails) {
         const stamp = new Date(result.last_scan * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
         cachedStamp = t('更新于') + ' ' + stamp
         status(cachedStamp + ' · ' + t('刷新中'))
       } else status('')
-      if (result.revalidate || result.verify_after_ms != null) {
+      if (result.revalidate || fillDetails || result.verify_after_ms != null) {
         // 先交付上一次完整统计。校验仍通过原来的刷新队列，不能覆盖后来的手动刷新。
         verifyTimer = window.setTimeout(() => {
           if (stopped || ticket !== revision) return
-          dirty = logsChanged = true
+          dirty = true
+          if (!fillDetails) logsChanged = true
           if (current.visible) refresh?.()
-        }, result.verify_after_ms ?? 0)
+        }, fillDetails ? 0 : result.verify_after_ms ?? 0)
       }
       document.querySelector<HTMLElement>('.dash-hero-activity')!.title = result.partial_activity
         ? t('消息数和活跃时间仅统计有对应记录的来源') : ''

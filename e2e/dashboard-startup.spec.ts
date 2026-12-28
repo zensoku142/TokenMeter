@@ -20,7 +20,11 @@ function startupFixture(mode: string) {
       if (mode === 'failure') throw new Error('unavailable')
       data.revalidate = mode !== 'fresh'
       if (mode === 'fresh') data.verify_after_ms = 30000
-      if (mode === 'summary') {
+      if (mode === 'summary' || mode === 'panel') {
+        if (mode === 'panel') {
+          data.revalidate = false
+          data.verify_after_ms = 30000
+        }
         data.summary_only = true
         data.titles = {}
         data.live = {}
@@ -86,6 +90,20 @@ test('dashboard can show a same-day numeric preview and replace it with full det
   await expect(page.locator('#dashTopology')).toContainText('TokenSpider')
   await expect(page.locator('#dashTopology')).toBeVisible()
   await expect(page.locator('#meterFlowPending')).toBeHidden()
+})
+
+test('dashboard immediately fills fresh panel totals without forcing a second log scan',async({page})=>{
+  await page.addInitScript(() => {
+    for (const key of ['popover','showPopover','hidePopover','togglePopover']) Reflect.deleteProperty(HTMLElement.prototype, key)
+  })
+  await boot(page,'panel')
+  await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
+  await expect(page.locator('#meterFlowPending')).toBeVisible()
+  await expect.poll(()=>scans(page)).toEqual([{force:false,preferCached:true},{force:false,preferCached:false}])
+  await resume(page,1,12)
+  await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,576')
+  await expect(page.locator('#meterFlowPending')).toBeHidden()
+  await expect(page.locator('#dashTopology')).toContainText('TokenSpider')
 })
 
 test('late native window activation still verifies cached usage and manual refresh takes precedence',async({page})=>{

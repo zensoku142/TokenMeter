@@ -98,6 +98,19 @@ fn place_panel(main: &tauri::WebviewWindow, compact: &tauri::WebviewWindow) {
 #[cfg(test)]
 mod panel_tests {
     use super::*;
+
+    fn assert_webview_visible(window: &tauri::WebviewWindow, expected: bool) {
+        let (send, recv) = std::sync::mpsc::channel();
+        window
+            .with_webview(move |view| unsafe {
+                let mut visible = windows_core::BOOL::default();
+                view.controller().IsVisible(&mut visible).unwrap();
+                send.send(visible.as_bool()).unwrap();
+            })
+            .unwrap();
+        assert_eq!(recv.try_recv().unwrap(), expected);
+    }
+
     #[test]
     #[ignore = "需要 Windows 桌面和 WebView2，使用临时空白窗口验证真实坐标"]
     fn dragging_main_preserves_floating_position() {
@@ -136,12 +149,16 @@ mod panel_tests {
                 // 较慢的悬浮窗定位在展开后完成，也不能把它显示到面板上。
                 set_floating_visible(compact.clone(), true).unwrap();
                 assert!(!compact.is_visible().unwrap());
+                assert_webview_visible(&compact, false);
+                assert_webview_visible(&main, true);
                 main.set_position(PhysicalPosition::new(saved.x + dx, saved.y + 75))
                     .unwrap();
                 assert_ne!(main.outer_position().unwrap(), saved);
                 collapse_panel(app.handle().clone());
                 set_floating_visible(compact.clone(), true).unwrap();
                 assert!(compact.is_visible().unwrap());
+                assert_webview_visible(&main, false);
+                assert_webview_visible(&compact, true);
                 assert_eq!(
                     compact.outer_position().unwrap(),
                     saved,
@@ -265,11 +282,19 @@ fn panel_visible(app: AppHandle) -> bool {
         .is_some_and(|w| w.is_visible().unwrap_or(false))
 }
 
+// 仅隐藏宿主 HWND 时，WebView2 仍可能持续绘制。保留脚本处理托盘、读数和唤醒事件。
+fn webview_visible(window: &tauri::WebviewWindow, visible: bool) {
+    let _ = window.with_webview(move |view| unsafe {
+        let _ = view.controller().SetIsVisible(visible);
+    });
+}
+
 // 常驻悬浮窗和悬停预览都不能抢走用户刚点击的窗口焦点。
 // Tao 的 focused(false) 只管首次创建，后续 show() 使用 SW_SHOW，故显隐成对走 Win32。
-fn set_inactive_visible(hwnd: HWND, visible: bool) {
+fn set_inactive_visible(window: &tauri::WebviewWindow, hwnd: HWND, visible: bool) {
     unsafe {
         if visible != (IsWindowVisible(hwnd) != 0) {
+            webview_visible(window, visible);
             ShowWindow(hwnd, if visible { SW_SHOWNA } else { SW_HIDE });
         }
     }
@@ -282,7 +307,7 @@ fn set_floating_visible(window: tauri::WebviewWindow, visible: bool) -> Result<(
         return Ok(());
     }
     let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
-    set_inactive_visible(hwnd, visible);
+    set_inactive_visible(&window, hwnd, visible);
     Ok(())
 }
 
@@ -299,7 +324,7 @@ fn hide_panel(main: &tauri::WebviewWindow) -> bool {
     if main.hide().is_err() {
         return false;
     }
-    // WebView2 在宿主隐藏后仍可能报告页面可见，避免在后台消耗下一次入场动画。
+    webview_visible(main, false);
     usage::rate::stop(main.app_handle(), "main");
     let _ = main.emit_to("main", "panel-hidden", ());
     true
@@ -326,13 +351,14 @@ fn show_panel(app: AppHandle, page: Option<String>) {
             }
         }
         if let Some(card) = app.get_webview_window("ring-details") {
-            let _ = set_ring_details(card, RingMode::Hidden, None);
+            close_ring_details(card);
         }
         if let Some(dock) = app.get_webview_window("task-dock") {
             let _ = dock.hide();
         }
         let _ = app.emit_to("floating", "panel-visibility", true);
         let _ = window.unminimize();
+        webview_visible(&window, true);
         let _ = window.show();
         let _ = window.emit_to("main", "panel-shown", ());
         let _ = window.set_focus();
@@ -443,7 +469,17 @@ async fn prepare_details(app: AppHandle, tasks: Option<bool>) -> Result<(), Stri
         return Err("任务监控暂未开放".into());
     }
     let label = if board { "task-dock" } else { "ring-details" };
-    if app.get_webview_window(label).is_none() {
+    if let Some(existing) = app.get_webview_window(label) {
+        // 部分 WebView2 在隐藏时会延迟事件。先恢复页面处理能力，待正文测量完再显窗。
+        if !board && !existing.is_visible().unwrap_or(false) {
+            webview_visible(&existing, true);
+        }
+        let _ = app.emit_to(
+            "floating",
+            if board { "dock-ready" } else { "ring-ready" },
+            (),
+        );
+    } else {
         tauri::WebviewWindowBuilder::new(
             &app,
             label,
@@ -467,13 +503,6 @@ async fn prepare_details(app: AppHandle, tasks: Option<bool>) -> Result<(), Stri
         .resizable(false)
         .build()
         .map_err(|e| e.to_string())?;
-    } else {
-        // 悬浮窗重载后，已有详情页不会再次触发 mounted。
-        let _ = app.emit_to(
-            "floating",
-            if board { "dock-ready" } else { "ring-ready" },
-            (),
-        );
     }
     Ok(())
 }
@@ -562,13 +591,13 @@ fn position_details(
     if !rail.is_visible().unwrap_or(false) {
         return None;
     }
-    let (Ok(pos), Ok(size), Ok(Some(monitor))) = (
-        rail.outer_position(),
-        rail.outer_size(),
-        rail.current_monitor(),
-    ) else {
-        return None;
-    };
+    let pos = rail.outer_position().ok()?;
+    let size = rail.outer_size().ok()?;
+    let monitor = rail
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| rail.primary_monitor().ok().flatten())?;
     let area = monitor.work_area();
     let px = |value: f64| (value * monitor.scale_factor()).round() as i32;
     let gap = px(4.);
@@ -711,6 +740,12 @@ enum RingMode {
     Hidden,
 }
 
+fn close_ring_details(card: tauri::WebviewWindow) {
+    // 主窗接管或 Alt+F4 时先解除页面的固定状态，不能等已隐藏的细环再转发关闭事件。
+    let _ = card.emit_to("ring-details", "ring-target", ());
+    let _ = set_ring_details(card, RingMode::Hidden, None);
+}
+
 #[tauri::command]
 fn set_ring_details(
     window: tauri::WebviewWindow,
@@ -721,6 +756,15 @@ fn set_ring_details(
     if window.label() == "ring-details" {
         let pinned = matches!(mode, RingMode::Pinned);
         let hidden = matches!(mode, RingMode::Hidden);
+        // 定位和实际显窗之间还要等一次材质调用，期间主窗可能已经展开。
+        if !hidden
+            && !pinned
+            && !window
+                .get_webview_window("floating")
+                .is_some_and(|rail| rail.is_visible().unwrap_or(false))
+        {
+            return Err("细环已收起".into());
+        }
         // 只在显示可测速的账户时复用速率采样。主窗强制收起详情时也必须退订。
         if !hidden && velocity == Some(true) {
             let store = window.state::<settings::Shared>();
@@ -738,8 +782,11 @@ fn set_ring_details(
             .map_err(|e| e.to_string())?;
     }
     match mode {
-        RingMode::Hidden => set_inactive_visible(hwnd, false),
-        RingMode::Preview => set_inactive_visible(hwnd, true),
+        RingMode::Hidden => {
+            set_inactive_visible(&window, hwnd, false);
+            let _ = window.emit_to("floating", "ring-closed", ());
+        }
+        RingMode::Preview => set_inactive_visible(&window, hwnd, true),
         RingMode::Pinned => unsafe {
             // 只在用户明确固定时激活宿主及 WebView2 子窗口，使 Esc 能送达。
             if IsWindowVisible(hwnd) != 0 {
@@ -838,6 +885,13 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
 struct Smoke(std::sync::atomic::AtomicU8);
 #[tauri::command]
 fn rendered(app: AppHandle, window: tauri::WebviewWindow, ok: bool, echoed: bool) -> bool {
+    // 等页面挂载后再停绘，避免初始化依赖的首帧被阻塞。托盘可能已提前打开主窗。
+    if !echoed
+        && matches!(window.label(), "main" | "floating")
+        && matches!(window.is_visible(), Ok(false))
+    {
+        webview_visible(&window, false);
+    }
     let Some(smoke) = app.try_state::<Smoke>() else {
         return false;
     };
@@ -1179,6 +1233,7 @@ fn main() {
                 surface::bubble::clear(window.label());
                 if window.label() == "ring-details" {
                     usage::rate::stop(window.app_handle(), "ring-details");
+                    let _ = window.emit_to("floating", "ring-closed", ());
                 }
             }
             // 仪表盘走原生关闭，销毁 WebView 和订阅。小面板与悬浮窗仍保留。
@@ -1198,15 +1253,13 @@ fn main() {
                 if window.label() == "main" {
                     collapse_panel(window.app_handle().clone());
                 } else if window.label() == "floating" {
-                    if let Ok(hwnd) = window.hwnd() {
-                        set_inactive_visible(hwnd.0, false);
+                    if let Some(compact) = window.get_webview_window("floating") {
+                        let _ = set_floating_visible(compact, false);
                     }
                 } else if window.label() == "ring-details" {
-                    // Alt+F4 同时解除前端的固定状态，允许下次悬停。
                     if let Some(card) = window.get_webview_window("ring-details") {
-                        let _ = set_ring_details(card, RingMode::Hidden, None);
+                        close_ring_details(card);
                     }
-                    let _ = window.emit_to("ring-details", "ring-target", ());
                 } else {
                     let _ = window.hide();
                 }

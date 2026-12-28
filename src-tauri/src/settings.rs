@@ -353,6 +353,23 @@ pub struct Config {
     pub dashboard: crate::dashboard::Options,
 }
 impl Config {
+    fn restore_codex_home(&mut self, default: &Path, home: &Path) {
+        // 仅旧的默认目录已经失效时跟随 CODEX_HOME，不覆盖用户单独配置的采集目录。
+        let Some(root) = self.prefs.roots.get_mut("codex") else {
+            return;
+        };
+        let has_logs =
+            |p: &Path| p.join("sessions").is_dir() || p.join("archived_sessions").is_dir();
+        if root == default
+            && home.is_absolute()
+            && home != default
+            && !has_logs(root)
+            && has_logs(home)
+        {
+            *root = home.to_owned();
+        }
+    }
+
     // 只补齐原默认采集范围，保留显式隔离的目录和停采选择。
     fn add_default_sources(&mut self, keys: &[&str]) {
         let defaults = Prefs::default();
@@ -408,6 +425,23 @@ impl Config {
             .any(|a| a.id == id && a.revision == revision && self.enabled(a))
     }
     fn normalize(&mut self) {
+        // 文件选择器也允许选中会话子目录，采集、归档和监听统一使用它的上级目录。
+        if let Some(root) = self.prefs.roots.get_mut("codex") {
+            if root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.eq_ignore_ascii_case("sessions")
+                        || name.eq_ignore_ascii_case("archived_sessions")
+                })
+                && root.is_absolute()
+                && root.is_dir()
+                && !root.join("sessions").is_dir()
+                && !root.join("archived_sessions").is_dir()
+            {
+                root.pop();
+            }
+        }
         // 旧版可能停在已移除的页面。只重置小窗入口，保留其余设置。
         if !self.prefs.valid_widget_view() {
             self.prefs.widget_view = "limits".into();
@@ -768,6 +802,9 @@ impl Store {
         } else {
             legacy(&dir)
         };
+        if let (Some(user), Some(home)) = (dirs::home_dir(), std::env::var_os("CODEX_HOME")) {
+            config.restore_codex_home(&user.join(".codex"), Path::new(&home));
+        }
         // 已存的当前账户可能处于隐藏状态，启动时也要选取可见账户。
         config.normalize();
         for account in &mut config.accounts {
@@ -1186,6 +1223,37 @@ mod tests {
             config.normalize();
             assert_eq!(config.prefs.widget_view, view);
         }
+    }
+
+    #[test]
+    fn codex_home_follows_a_move_without_replacing_a_custom_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let default = dir.path().join("old/.codex");
+        let moved = dir.path().join("新位置/Codex");
+        let custom = dir.path().join("custom");
+        let mut cfg = Config::default();
+        let set = |cfg: &mut Config, path: &Path| {
+            cfg.prefs.roots.insert("codex".into(), path.to_owned());
+            cfg.restore_codex_home(&default, &moved);
+            cfg.normalize();
+        };
+        set(&mut cfg, &default);
+        assert_eq!(cfg.prefs.roots["codex"], default);
+        for name in ["sessions", "archived_sessions"] {
+            fs::create_dir_all(moved.join(name)).unwrap();
+            set(&mut cfg, &moved.join(name));
+            assert_eq!(cfg.prefs.usage_roots()["codex"], moved);
+        }
+        set(&mut cfg, &default);
+        assert_eq!(cfg.prefs.roots["codex"], moved);
+        set(&mut cfg, &custom);
+        assert_eq!(cfg.prefs.roots["codex"], custom);
+        fs::create_dir_all(default.join("sessions")).unwrap();
+        set(&mut cfg, &default);
+        assert_eq!(cfg.prefs.roots["codex"], default);
+        fs::create_dir_all(custom.join("sessions/sessions")).unwrap();
+        set(&mut cfg, &custom.join("sessions"));
+        assert_eq!(cfg.prefs.roots["codex"], custom.join("sessions"));
     }
 
     #[test]

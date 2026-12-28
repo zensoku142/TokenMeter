@@ -25,6 +25,7 @@ import {
   refresh,
   railItems,
   applySurface,
+  nativeMaterial,
   prefs,
   rendered,
   save,
@@ -214,7 +215,7 @@ async function resize() {
       finishMotion()
       if (hidden.value) {
         // 主面板和桌宠切换必须立即让位。仅托盘主动收起常驻细环时播放退场。
-        if (railShown && rail.value && hiddenByTray.value && !expanded.value &&
+        if (railShown && rail.value && hiddenByTray.value && !expanded.value && nativeMaterial.value !== 'basic' &&
             !reducedMotion.value && surface.value?.animate) {
           motion = edgeFade(surface.value, false)
           await motion.finished.catch(() => {})
@@ -316,7 +317,8 @@ async function resize() {
         if (!hidden.value && !pending) await applySurface(shape.value)
       }
       if (hidden.value || pending) continue
-      if (rail.value && !railShown && !reducedMotion.value && surface.value?.animate) {
+      // 基础背景不依赖遮罩动画，先保证细环能显示并接收悬停。
+      if (rail.value && !railShown && nativeMaterial.value !== 'basic' && !reducedMotion.value && surface.value?.animate) {
         await nextTick()
         if (surface.value && rail.value && !hidden.value && !pending && !reducedMotion.value)
           revealRuns = prepareRailReveal(surface.value, edge.value)
@@ -459,19 +461,40 @@ function hint(a?: Account) {
   ].join('\n')
 }
 let previewTimer = 0
+let retryTimer = 0
 let preparing = false
 let ready = false
 let target: RingTarget | undefined
 function dismiss(immediate = true) {
   clearTimeout(previewTimer)
+  clearTimeout(retryTimer)
   target = undefined
   if (ready) void emitTo('ring-details', 'ring-target', immediate ? null : { id: '', top: 0 })
 }
+function deliverPreview() {
+  if (!target || hidden.value) return
+  void emitTo('ring-details', 'ring-target', target).catch(() => { ready = false })
+}
+async function preparePreview() {
+  if (preparing || !target || hidden.value) return
+  preparing = true
+  try {
+    await invoke('prepare_details')
+  } catch {
+    ready = false
+  } finally {
+    // 窗口创建完成不代表页面已挂载。就绪通知丢失时，下次仍应能重新唤醒。
+    preparing = false
+  }
+}
 function hover(event: PointerEvent, a?: Account) {
+  // 窗口转向或刚显示时可能错过 pointerenter，下一次移动补上，同一账户不重复发请求。
+  if (!rail.value || (event.type === 'pointermove' && target?.id === a?.id)) return
   if (changing.value || tasks.value?.locked) return
   tasks.value?.dismiss()
-  if (!a || !rail.value || origin || event.buttons || hidden.value) return
+  if (!a || origin || event.buttons || hidden.value) return
   clearTimeout(previewTimer)
+  clearTimeout(retryTimer)
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   target = {
     id: a.id,
@@ -479,17 +502,12 @@ function hover(event: PointerEvent, a?: Account) {
     top: rect.top + rect.height / 2,
     centerX: horizontalRail(edge.value) ? rect.left + rect.width / 2 : undefined,
   }
-  previewTimer = window.setTimeout(async () => {
+  previewTimer = window.setTimeout(() => {
     if (!target || hidden.value) return
-    if (ready) await emitTo('ring-details', 'ring-target', target)
-    else if (!preparing) {
-      preparing = true
-      try {
-        await invoke('prepare_details')
-      } catch {
-        preparing = false
-      }
-    }
+    // 已显示或已离开就取消。冷启动慢、窗口被回收或消息丢失时只补发一次。
+    retryTimer = window.setTimeout(preparePreview, 900)
+    if (ready) deliverPreview()
+    else void preparePreview()
   }, 0)
 }
 function contextMenu() {
@@ -606,8 +624,12 @@ onMounted(async () => {
   if (await rendered('.float')) return
   await listen('ring-ready', () => {
     ready = true
-    if (target && !hidden.value) void emitTo('ring-details', 'ring-target', target)
+    deliverPreview()
   })
+  await listen<string>('ring-shown', ({ payload }) => {
+    if (target?.id === payload) clearTimeout(retryTimer)
+  })
+  await listen('ring-closed', () => { ready = false })
   watch([hidden, rail, width, edge], () => dismiss())
   await listen<Edge>('rail-dock', async ({ payload }) => {
     // 设置面板打开时悬浮窗处于隐藏状态，先保存停靠点，收起后再应用。
@@ -723,6 +745,8 @@ onMounted(async () => {
 })
 onUnmounted(() => {
   clearTimeout(settleTimer)
+  clearTimeout(previewTimer)
+  clearTimeout(retryTimer)
   finishMotion()
 })
 </script>
@@ -773,6 +797,7 @@ onUnmounted(() => {
           :title="rail ? undefined : hint(a)"
           :aria-label="hint(a)"
           @pointerenter="hover($event, a)"
+          @pointermove="hover($event, a)"
           :class="rail && a ? ringState(a) : ''"
           @pointerdown.left="down"
           @pointerup.left="up(a)"

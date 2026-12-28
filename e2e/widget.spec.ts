@@ -61,12 +61,12 @@ function widgetFixture() {
     if (account.provider==='codex') data.windows.push(quota('codex-spark · 5h',8,300,7200))
     return [account.id,{revision:account.revision,data,loading:false,error:'',history:[]}]
   }))
-  // 原生快照提供匿名 key，不能按账号显示名或行号关联账单。
+  // 主窗同时拿到 ID 与匿名键。故意在排序之前分配标记，不能按显示名或行号关联账单。
   const quotaAccounts = accounts.slice()
-  const keysReady = Promise.all(quotaAccounts.map(async(a:any,i:number)=>{
-    const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(config.accounts[i].id))
-    a.key=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('')
-  }))
+  quotaAccounts.forEach((a:any,i:number)=>{
+    a.id=config.accounts[i].id
+    a.key=(i+1).toString(16).padStart(64,'0')
+  })
   const hiddenAccounts = new Set<string>(JSON.parse(sessionStorage.getItem('hidden-accounts') ?? '[]'))
   function syncAccounts() {
     config.accounts.forEach((a:any) => { if(hiddenAccounts.has(a.id)) a.pinned=false })
@@ -103,11 +103,13 @@ function widgetFixture() {
   backend.metadata={currentWindow:{label:'main'},currentWebview:{label:'main'}}
   let panelSize = {width:360,height:650}
   backend.invoke=async (command:string,args:any)=>{
+    if (w.limitedHost && ['plugin:webview|set_webview_zoom','plugin:window|current_monitor'].includes(command))
+      throw new Error('window option unavailable')
     switch(command) {
       case 'tasks_available':case 'rendered':return false
       case 'configuration':return structuredClone(config)
       case 'dashboard_state': {
-        await keysReady
+        if (w.holdPanel) await new Promise<void>(resolve=>{w.releasePanel=()=>{w.holdPanel=false;resolve()}})
         const state=await run(command,args)
         const key=(a:any)=>config.accounts[quotaAccounts.findIndex((x:any)=>x.key===a.key)]
         const rank=(a:any)=>{
@@ -153,10 +155,12 @@ function widgetFixture() {
         w.send('configuration',structuredClone(config))
         if(args.patch.disabled_clients) w.send('dashboard-usage')
         return
-      case 'plugin:webview|set_webview_zoom':case 'tray_reading':case 'localize_tray':return
+      case 'plugin:webview|set_webview_zoom':w.calls.push({command,args});return
+      case 'tray_reading':case 'localize_tray':return
       case 'apply_surface':
         w.calls.push({command,args})
         if (!args.glass) return args.backdrop.transparent ? 'transparent' : 'solid'
+        if (w.material === 'basic') return 'basic'
         if (args.backdrop.style==='frosted') return w.material ?? 'glass'
         return args.backdrop.style==='acrylic' ? 'glass' : args.backdrop.style
       case 'save_background':
@@ -164,9 +168,14 @@ function widgetFixture() {
         return
       case 'clear_background':w.background = null;return
       case 'plugin:event|emit_to':w.calls.push({command,args});return
-      case 'check_update':
+      case 'check_update': {
         w.calls.push({command,args})
-        return {version:'9.8.7',hash:'a'.repeat(64),notes:'Example release',size:8192,newer:true}
+        if (w.updateOffline) throw '无法获取 GitHub 版本信息'
+        if (w.pauseUpdate) await new Promise(resolve => { w.resumeUpdate = resolve })
+        const checked = Date.now() - (w.cachedAge ?? 0)
+        return {version:args.preview?'9.9.0-beta.1':'9.8.7',hash:w.updateHash ?? 'a'.repeat(64),notes:'Example release',size:8192,newer:w.newer ?? true,
+          checked_at:checked,next_check_at:checked + 3600000}
+      }
       case 'data_location':return {current:'C:/example'}
       case 'widget_sources':return {sources:[{id:'sessions',exists:true}]}
       case 'plugin:app|version':return '2.1.0'
@@ -179,6 +188,10 @@ function widgetFixture() {
       case 'open_dashboard':case 'collapse_panel':case 'widget_watch':case 'refresh':w.calls.push({command,args});return
       case 'dashboard_snapshot': {
         const snapshot = await run(command,args)
+        if (w.holdUsage) {
+          if (args.preferCached && w.previewUsage) snapshot.revalidate = true
+          else await new Promise(resolve => { w.finishUsage = () => { snapshot.groups[0].input += 120; resolve(true) } })
+        }
         snapshot.groups = snapshot.groups.filter((row:any)=>!p.disabled_clients.includes(row.provider))
         return snapshot
       }
@@ -215,6 +228,73 @@ async function expectNoDetailCalls(page: Page) {
     .filter(name=>name in (window as any).tokenMonitor))).toEqual([])
   await expect(page.locator('#session-detail,#breakdown,#trendsPanel,#subscriptionsPanel,#subscriptionEditorHost,#trendCollectionInput,#modelAliasesAccountGroup,#resetClientDisplayOrderButton')).toHaveCount(0)
 }
+
+test('widget queues an early settings click until the localized preferences are available', async ({page})=>{
+  await page.addInitScript(()=>{(window as any).holdPanel=true})
+  const errors=await start(page)
+  await page.waitForFunction(()=>!!(window as any).releasePanel)
+  await page.locator('#settingsButton').click()
+  await expect(page.locator('#settingsPanel')).toBeHidden()
+  await page.evaluate(()=>(window as any).releasePanel())
+  await page.locator('[data-settings-section=general]').click()
+  await expect(page.locator('#settingsPageTitle')).toHaveText('常规')
+  await expect(page.locator('#appUpdateInstalled')).toHaveText(/^v\d+\./)
+  expect(errors).toEqual([])
+})
+
+test('widget works without Web Crypto, popovers, monitor details or zoom during a long first scan', async ({page})=>{
+  await page.addInitScript(()=>{
+    const w=window as any
+    w.limitedHost=w.holdUsage=true
+    w.material='basic'
+    Object.defineProperty(crypto,'subtle',{value:undefined})
+    for (const key of ['popover','showPopover','hidePopover','togglePopover']) Reflect.deleteProperty(HTMLElement.prototype,key)
+  })
+  const errors=await start(page,{appearance:{windows_build:'19045',reduce_motion:'on'}})
+  await expect(page.locator('#meterUsageStatus')).toHaveText('正在读取本机用量…')
+  await expect(page.locator('#totalTokens')).toHaveText('—')
+  await expect(page.locator('#homeLimits')).toContainText('95%')
+  await page.locator('#settingsButton').click()
+  await page.locator('[data-settings-section=general]').click()
+  await expect(page.locator('#settingsPageTitle')).toHaveText('常规')
+  await expect(page.locator('#appUpdateInstalled')).toHaveText(/^v\d+\./)
+  await page.locator('#settingsPageBack').click()
+  await page.locator('#settingsButton').click()
+  await page.evaluate(()=> (window as any).finishUsage())
+  await expect(page.locator('#totalTokens')).toHaveText('108,649,684')
+  await expect(page.locator('#meterUsageStatus')).toHaveCount(0)
+  await expandAccount(page)
+  expect(errors).toEqual([])
+})
+
+test('widget delivers a slow first scan before combining ongoing log changes',async({page})=>{
+  await page.addInitScript(()=>{(window as any).holdUsage=true})
+  const errors=await start(page,{appearance:{reduce_motion:'on'}})
+  await page.waitForFunction(()=>!!(window as any).finishUsage)
+  const count=()=>page.evaluate(()=>(window as any).calls.filter((x:any)=>x.command==='dashboard_snapshot').length)
+  await page.evaluate(()=>{for(let i=0;i<6;i++) (window as any).send('dashboard-logs')})
+  await page.waitForTimeout(1400)
+  expect(await count()).toBe(1)
+  await page.evaluate(()=>{const w=window as any;w.holdUsage=false;w.finishUsage()})
+  await expect(page.locator('#totalTokens')).toHaveText('108,649,684')
+  await expect.poll(count).toBe(2)
+  await expect(page.locator('#totalTokens')).toHaveText('108,649,564')
+  expect(errors).toEqual([])
+})
+
+test('widget replaces a same-day startup preview once and keeps live totals',async({page})=>{
+  await page.addInitScript(()=>{const w=window as any;w.holdUsage=w.previewUsage=true})
+  const errors=await start(page,{appearance:{reduce_motion:'on'}})
+  await expect(page.locator('#meterUsageStatus')).toHaveText('缓存数据 · 刷新中')
+  await expect(page.locator('#totalTokens')).toHaveText('108,649,564')
+  await page.waitForFunction(()=>!!(window as any).finishUsage)
+  await page.evaluate(()=>(window as any).finishUsage())
+  await expect(page.locator('#totalTokens')).toHaveText('108,649,684')
+  await expect(page.locator('#meterUsageStatus')).toHaveCount(0)
+  expect(await page.evaluate(()=>(window as any).calls.filter((x:any)=>x.command==='dashboard_snapshot').map((x:any)=>x.args)))
+    .toEqual([{force:false,preferCached:true},{force:false,preferCached:false}])
+  expect(errors).toEqual([])
+})
 
 test('widget daily summaries and the full dashboard agree for every period', async ({page}) => {
   await page.clock.setFixedTime(new Date('2026-12-26T08:00:00Z'))
@@ -375,7 +455,7 @@ test('widget keeps Codex, OpenAI API and DeepSeek icons and full labels visible 
   const rows=page.locator('#homeLimits .home-limit-account')
   await expect(rows).toHaveCount(3)
   await expect(page.locator('.app-title-mark:visible, .app-title-text:visible')).toHaveCount(0)
-  await expect(page.locator('#liveDot')).toBeVisible()
+  await expect(page.locator('#liveDot, #liveDotInput, #tokenRateReveal')).toHaveCount(0)
   const actions = page.locator('.titlebar .window-actions')
   await expect(actions).toHaveCSS('opacity','1')
   const buttons = (await actions.boundingBox())!
@@ -992,6 +1072,76 @@ test('widget frosted glass keeps light and dark levels separate and restores the
   expect(errors).toEqual([])
 })
 
+test.describe('Win10 旧版 WebView2 布局', () => {
+  test.use({deviceScaleFactor:1.25})
+  test('缺少 :has 时标题栏、首页和各级设置仍相互独立',async({page},info)=>{
+    await page.addInitScript(()=>{(window as any).material='basic'})
+    const errors=await start(page,{appearance:{windows_build:'19045'}})
+    await showHome(page)
+    // 模拟旧内核丢弃含有未知选择器的整组规则，包括按需加载的管理页样式。
+    const dropUnsupported = () => page.evaluate(()=>{
+      for (const sheet of document.styleSheets) {
+        for (let i=sheet.cssRules.length-1;i>=0;i--) {
+          const rule = sheet.cssRules[i]
+          if (rule instanceof CSSStyleRule && rule.selectorText.includes(':has(')) sheet.deleteRule(i)
+        }
+      }
+    })
+    await dropUnsupported()
+    await expect(page.locator('.app-title-mark')).toBeHidden()
+    const buttons = (await page.locator('.titlebar .window-actions').boundingBox())!
+    expect((await page.locator('#periodTabs').boundingBox())!.y).toBeGreaterThanOrEqual(buttons.y + buttons.height)
+    await page.locator('#settingsButton').click()
+    await page.locator('[data-settings-section=general]').click()
+    await expect(page.locator('#settingsPageBack')).toBeVisible()
+    await expect(page.locator('#settingsPageTitle')).toHaveText('常规')
+    await expect(page.locator('#totalPanel:visible,#homePanel:visible,.footer:visible,#automaticAppUpdatesRow:visible')).toHaveCount(0)
+    await page.screenshot({path:info.outputPath('general-125.png'),animations:'disabled'})
+    await page.locator('#generalSettingsDetails [data-manage=system]').click()
+    await expect(page.locator('#meter-title')).toHaveText('系统与数据')
+    await dropUnsupported()
+    await expect(page.locator('#settingsPanel:visible,#settingsPageBack:visible,#totalPanel:visible,.footer:visible')).toHaveCount(0)
+    await page.locator('.meter-heading .main-view-back').click()
+    await page.locator('#settingsPageBack').click()
+    await page.locator('#settingsButton').click()
+    await expect(page.locator('#totalTokens')).toBeVisible()
+    await expect(page.locator('.footer')).toBeVisible()
+    expect(errors).toEqual([])
+  })
+})
+
+test('widget falls back to a readable basic surface without rebuilding hidden settings or blurring menus',async({page})=>{
+  await page.emulateMedia({colorScheme:'light'})
+  await page.addInitScript(()=>{(window as any).material='basic'})
+  const errors = await start(page,{appearance:{windows_build:'19045',glass_strength:35}})
+  const shell = page.locator('.shell')
+  await expect(shell).toHaveCSS('background-color','rgba(255, 255, 255, 0.88)')
+  await page.locator('#settingsButton').click()
+  await page.locator('[data-settings-section=general]').click()
+  await expect(page.locator('#startAtLoginInput')).toBeVisible()
+  await expect(page.locator('#clientDisplayList > *, #mainViewInspector > *, #themePresetChips > *')).toHaveCount(0)
+  await page.locator('#settingsPageBack').click()
+  await page.locator('[data-settings-section=appearance]').click()
+  await expect(page.locator('#glassInput')).toBeHidden()
+  await expect(page.locator('#blurInput')).toBeHidden()
+  await expect(page.locator('#frostedControls [role=status]')).toContainText('系统磨砂不可用')
+  await page.locator('#windowsBackdropInput + .select-control-trigger').click()
+  await expect(page.getByRole('option',{name:'磨砂玻璃',exact:true})).toBeVisible()
+  await expect(page.locator('.content-blur-source')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.locator('#frostedLevelInput').press('Home')
+  await expect(shell).toHaveCSS('background-color','rgb(255, 255, 255)')
+  await page.emulateMedia({colorScheme:'dark'})
+  await expect(page.locator('#frostedLevelInput')).toHaveValue('16')
+  await page.locator('input[name=systemGlassOption][value=off]').locator('..').click()
+  await expect(page.locator('html')).toHaveAttribute('data-backdrop','transparent')
+  await expect(page.locator('#glassInput')).toHaveValue('35')
+  expect(await page.evaluate(()=>(window as any).sample)).toMatchObject({
+    light_transparency:0,dark_transparency:16,windows_backdrop:'accent',glass_strength:35,
+  })
+  expect(errors).toEqual([])
+})
+
 test('widget frosted glass uses separate fallback transparency and turns off with system glass',async({page})=>{
   await page.emulateMedia({colorScheme:'light'})
   const errors = await start(page,{appearance:{light_opacity:84,dark_opacity:92}})
@@ -1094,6 +1244,10 @@ test('widget themes and sliders save through native preferences',async({page},in
   await chip('dark').click()
   await expect(chip('dark')).toHaveAttribute('aria-pressed','true')
   await expect(page.locator('.shell')).toHaveCSS('background-color','rgba(18, 18, 18, 0.35)')
+  const nativeCalls = () => page.evaluate(()=>(window as any).calls.filter((c:any)=>
+    ['plugin:webview|set_webview_zoom','apply_surface'].includes(c.command)).length)
+  const before = await nativeCalls()
+  await expect(page.locator('#themeColorGrid > *,#vendorColorList > *')).toHaveCount(0)
   for (const [id, field, initial] of [['glassInput', 'glass_strength', 35], ['blurInput', 'glass_depth', 0]] as const) {
     const slider = page.locator('#' + id)
     for (const [key, value] of [['ArrowRight', initial + 1], ['End', 100], ['ArrowLeft', 99], ['Home', 0], ['ArrowRight', 1]] as const) {
@@ -1104,6 +1258,12 @@ test('widget themes and sliders save through native preferences',async({page},in
   }
   await page.locator('#glassInput').fill('36')
   await expect.poll(() => page.evaluate(() => (window as any).sample.glass_strength)).toBe(36)
+  expect(await nativeCalls()).toBe(before)
+  await page.locator('#themeVendorToggle').click()
+  await expect(page.locator('#vendorColorList .color-picker-swatch').first()).toBeVisible()
+  await page.locator('#themeVendorToggle').click()
+  await page.locator('#zoomInput').press('ArrowRight')
+  await expect.poll(nativeCalls).toBeGreaterThan(before)
   await page.screenshot({path:info.outputPath('dark.png')})
   await chip('system').click()
   await expect(chip('system')).toHaveAttribute('aria-pressed','true')
@@ -1505,6 +1665,79 @@ test('widget retires saved status views and their settings while keeping the sel
   expect(errors).toEqual([])
 })
 
+test('自动更新按上次成功时间补查，关闭后只允许手动检查', async ({page}) => {
+  await page.clock.install()
+  await page.addInitScript(() => { Object.assign(window,{cachedAge:55*60000,newer:false}) })
+  const errors = await start(page,{appearance:{updates:true,preview:false}})
+  const checks = () => page.evaluate(() => (window as any).calls.filter((c:any)=>c.command==='check_update').map((c:any)=>c.args.auto))
+  await expect.poll(checks).toEqual([true])
+  await expect(page.locator('#appUpdatePill')).toBeHidden()
+  await page.locator('#settingsButton').click()
+  await page.locator('[data-settings-section=general]').click()
+  await expect(page.locator('#appUpdateCheckedAt')).toBeVisible()
+  await expect(page.locator('#appUpdateCheckedAt')).toContainText('55')
+  await expect(page.locator('#appUpdateLatest')).toContainText('已是最新')
+  await page.locator('#settingsPageBack').click()
+  await page.evaluate(() => { Object.assign(window,{cachedAge:0,newer:true}) })
+  await page.clock.fastForward(4*60000)
+  expect(await checks()).toEqual([true])
+  await page.clock.fastForward(60001)
+  await expect(page.locator('#appUpdatePillAction')).toBeVisible()
+  expect(await checks()).toEqual([true,true])
+  await page.locator('[data-settings-section=general]').click()
+  await page.getByLabel('自动检查更新（每小时）').uncheck()
+  await page.clock.fastForward(3600001)
+  expect(await checks()).toEqual([true,true])
+  await page.locator('#appUpdateCheckButton').click()
+  await expect.poll(checks).toEqual([true,true,false])
+  expect(errors).toEqual([])
+})
+
+test('自动检查失败后重试，联网时补查并尊重已跳过的安装包', async ({page}) => {
+  await page.clock.install()
+  await page.addInitScript(() => { (window as any).updateOffline = true })
+  const errors = await start(page,{appearance:{updates:true,skipped:'a'.repeat(64)}})
+  const count = () => page.evaluate(() => (window as any).calls.filter((c:any)=>c.command==='check_update').length)
+  await expect(page.locator('#appUpdateMessage')).toHaveClass(/error/)
+  expect(await count()).toBe(1)
+  await page.clock.fastForward(5*60000+1)
+  await expect.poll(count).toBe(2)
+  await page.evaluate(() => {
+    ;(window as any).updateOffline = false
+    window.dispatchEvent(new Event('online'))
+  })
+  await expect.poll(count).toBe(3)
+  await expect(page.locator('#appUpdateMessage')).toHaveText('')
+  await expect(page.locator('#appUpdatePill')).toBeHidden()
+  await page.clock.fastForward(5*60000+1)
+  expect(await count()).toBe(3)
+  expect(errors).toEqual([])
+})
+
+test('更新通道切换后不采用旧请求，同版本新包需重新确认', async ({page}) => {
+  await page.clock.install()
+  await page.addInitScript(() => { (window as any).pauseUpdate = true })
+  const errors = await start(page,{appearance:{updates:true,preview:false}})
+  await page.locator('#settingsButton').click()
+  await page.locator('[data-settings-section=general]').click()
+  await expect(page.locator('#appUpdateCheckButton')).toBeDisabled()
+  await page.locator('#meterUpdateChannel').selectOption('preview',{force:true})
+  await expect(page.locator('#meterUpdateChannel')).toHaveValue('preview')
+  await page.evaluate(() => {
+    const w = window as any
+    w.pauseUpdate = false
+    w.resumeUpdate()
+  })
+  await expect(page.locator('#appUpdateLatest')).toContainText('9.9.0-beta.1')
+  await page.locator('#appUpdateViewReleaseButton').click()
+  await page.getByRole('button',{name:'下载并安装',exact:true}).click()
+  await expect(page.getByRole('button',{name:'确认退出并安装'})).toBeVisible()
+  await page.evaluate(() => { (window as any).updateHash = 'b'.repeat(64) })
+  await page.clock.fastForward(3600001)
+  await expect(page.getByRole('button',{name:'下载并安装',exact:true})).toBeVisible()
+  expect(errors).toEqual([])
+})
+
 test('widget only shows the download reminder when an update is available',async({page},info) => {
   const errors = await start(page)
   await showHome(page)
@@ -1675,6 +1908,11 @@ test('widget defers tray-hidden changes until the visible digit roll and quota t
   const quota = page.locator('#homePanel .home-limit-account').filter({hasText:'Codex'})
   await expect(total).toHaveText('108,649,564')
   await expect(quota).toContainText('95%')
+  const requests = () => page.evaluate(() => {
+    const calls = (window as any).calls
+    return ['dashboard_state','apply_surface'].map(command => calls.filter((c:any) => c.command === command).length)
+  })
+  const [reads, surfaces] = await requests()
   // 隐藏 HWND 时 WebView2 仍可能报告 document.hidden=false，模拟宿主事件即可。
   await page.evaluate(async () => {
     const w = window as any
@@ -1684,12 +1922,16 @@ test('widget defers tray-hidden changes until the visible digit roll and quota t
     data.windows[0].remaining = 41
     data.at += 60
     w.snapshot.groups[0].input += 1200
-    w.send('reading',['codex',{revision:'sample',data}])
+    for (let i = 0; i < 4; i++) {
+      w.send('reading',['codex',{revision:'sample',data}])
+      await Promise.resolve()
+    }
     w.send('dashboard-usage')
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   })
   await expect(total).toHaveText('108,649,564')
   await expect(quota).toContainText('95%')
+  expect(await requests()).toEqual([reads,surfaces])
   await page.evaluate(() => {
     const w = window as any
     w.sample.visible = true
@@ -1708,6 +1950,7 @@ test('widget defers tray-hidden changes until the visible digit roll and quota t
   }, undefined, {timeout:2500})
   await expect(total).toHaveText('108,650,764')
   await expect(quota).toContainText('41%')
+  expect(await requests()).toEqual([reads+1,surfaces])
   expect(errors).toEqual([])
 })
 

@@ -1,3 +1,38 @@
+/* 旧版 WebView2 无法继承父网格时，每一行单独给重置时间、进度和读数留位。 */
+@supports not (grid-template-columns: subgrid) {
+  .home-module-limits:not(.home-module-limits-classic) :is(.home-module-body, .home-limit-account, .home-limit-toggle, .home-limit-windows) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .home-module-limits:not(.home-module-limits-classic) .home-limit-window {
+    grid-template-columns: 10px minmax(0, 1fr) fit-content(26%) 32% minmax(34px, auto);
+    column-gap: 8px;
+  }
+}
+@supports not (color: light-dark(black, white)) {
+  :root[data-backdrop] {
+    --dash-card-bg: rgba(var(--overlay-rgb), .02);
+    --dash-card-border: rgba(var(--line-rgb), .085);
+  }
+  :root .home-limit-fill { background: var(--home-limit-bar); opacity: .85; }
+  :root[data-frosted][data-backdrop] {
+    --frosted-edge: var(--line-strong);
+    --frosted-line: var(--line);
+    --frosted-card: rgba(var(--overlay-rgb), .045);
+    --frosted-selected: rgba(var(--overlay-rgb), .15);
+  }
+}
+
+/* 基础背景下，弹层用实色隔开内容，避免滚动和切换设置时反复采样整窗。 */
+:root[data-backdrop="basic"] body * {
+  backdrop-filter: none !important;
+}
+:root[data-backdrop="basic"] .content-blur-surface {
+  --popup-surface-alpha: 1;
+}
+:root[data-backdrop="basic"]:not([data-frosted]) .shell {
+  background-color: rgba(var(--glass-rgb), var(--frosted-preview, var(--glass-alpha)));
+}
+
 /* TokenMeter v2.1.0 的材质。只给底层加染色和颗粒，文字、图表和背景图各自合成。 */
 :root[data-frosted] {
   --frosted-base: rgba(var(--glass-rgb), var(--frosted-preview, var(--surface-alpha)));

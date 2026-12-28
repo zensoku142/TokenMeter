@@ -111,6 +111,9 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
       (handlers[event] || []).forEach((id) => callbacks[id]({ event, payload }))
     window.addEventListener('fixture-notice', (e) => emit('notice-account', (e as CustomEvent).detail))
     window.addEventListener('fixture-hover', (e) => emit('ring-target', (e as CustomEvent).detail))
+    window.addEventListener('fixture-ring-ready', () => emit('ring-ready', null))
+    window.addEventListener('fixture-ring-closed', () => emit('ring-closed', null))
+    window.addEventListener('fixture-ring-shown', (e) => emit('ring-shown', (e as CustomEvent).detail))
     window.addEventListener('fixture-rate', (e) => emit('dashboard-rate', (e as CustomEvent).detail))
     window.addEventListener('fixture-pet-active', (e) => emit('pet_active', (e as CustomEvent).detail))
     window.addEventListener('fixture-toggle-float', () => emit('toggle_float', null))
@@ -345,7 +348,7 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
                   .map(async a => {
                     const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(a.id))
                     const key = Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('')
-                    return { key, alias: a.name, provider: a.provider, interval: prefs.interval, ...snapshots[a.id] }
+                    return { id: a.id, key, alias: a.name, provider: a.provider, interval: prefs.interval, ...snapshots[a.id] }
                   })),
               })
             }
@@ -502,6 +505,9 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
             case 'prepare_details':
               if (args?.tasks) emit('dock-ready', null)
               return
+            case 'check_update':
+              return {version:'2.2.0',hash:'a'.repeat(64),notes:'',size:8192,newer:false,
+                checked_at:Date.now(),next_check_at:Date.now()+3600000}
             case 'tray_reading':
               Object.assign(window, { trayReading: args })
               return
@@ -886,13 +892,13 @@ test('常规页统一更新偏好，管理页内没有第二套版本设置', as
   const saved = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('saved-prefs')!))
   await openSettingsSection(page, 'general')
   const install = page.locator('#generalSettingsDetails .app-update-settings')
-  await install.getByLabel('启动后自动检查').check()
+  await install.getByLabel('自动检查更新（每小时）').check()
   await widgetSelect(page, 'meterUpdateChannel', 'preview')
   await expect.poll(saved).toMatchObject({ updates: true, preview: true })
   await page.locator('[data-manage=system]').click()
   await page.locator('.meter-page').getByText('更新与关于').click()
   await expect(page.locator('.meter-page')).toContainText('GitHub')
-  await expect(page.locator('.meter-page')).not.toContainText('启动后自动检查')
+  await expect(page.locator('.meter-page')).not.toContainText('自动检查更新（每小时）')
   await expect(page.locator('.meter-page')).not.toContainText('更新通道')
   await page.keyboard.press('Escape')
   await expect(page.locator('#meterUpdateChannel')).toHaveValue('preview')
@@ -3554,6 +3560,85 @@ test('侧栏动效：中心展开、弧线波次、托盘打断及减少动画',
   expect(await runs()).not.toContain('rail-unfurl')
   await send('style', 'ball')
   await expect(page.locator('.water')).toBeVisible()
+  expect(issues).toEqual([])
+})
+
+test('细环丢失首次就绪通知后补发当前目标，已显示和已离开的目标不再重试', async ({page}) => {
+  await page.setViewportSize({width:58,height:422})
+  const issues = await launch(page, true)
+  await expect(page.locator('.ball')).toBeVisible()
+  await page.evaluate(() => {
+    const w = window as any
+    const bridge = w.__TAURI_INTERNALS__
+    const invoke = bridge.invoke
+    w.opens = 0
+    w.previews = []
+    bridge.invoke = (cmd:string,args:any) => {
+      if (cmd === 'prepare_details' && ++w.opens === 2) window.dispatchEvent(new Event('fixture-ring-ready'))
+      if (cmd === 'plugin:event|emit_to' && args.event === 'ring-target' && args.payload?.id) {
+        w.previews.push(args.payload.id)
+        window.dispatchEvent(new CustomEvent('fixture-ring-shown',{detail:args.payload.id}))
+      }
+      return invoke(cmd,args)
+    }
+    window.dispatchEvent(new CustomEvent('fixture-prefs',{detail:{floating:'light_ring',reduce_motion:'on'}}))
+  })
+  const buttons = page.locator('.rail.right .float-items button')
+  const calls = () => page.evaluate(() => [(window as any).opens,(window as any).previews])
+  await expect(buttons).toHaveCount(5)
+  await buttons.first().hover()
+  await expect.poll(calls).toEqual([1,[]])
+  await expect.poll(calls).toEqual([2,['codex']])
+  await buttons.nth(1).hover()
+  await expect.poll(calls).toEqual([2,['codex','claude']])
+  await page.waitForTimeout(1050)
+  expect(await calls()).toEqual([2,['codex','claude']])
+  await page.mouse.move(0,0)
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-ring-closed')))
+  await buttons.nth(2).hover()
+  await expect.poll(calls).toEqual([3,['codex','claude']])
+  await page.mouse.move(0,0)
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-ring-ready')))
+  await page.waitForTimeout(1050)
+  expect(await calls()).toEqual([3,['codex','claude']])
+  // 转向中错过最初的进入事件，鼠标在同一按钮上继续移动也只补发一次。
+  for (let i=0; i<3; i++) await buttons.nth(2).dispatchEvent('pointermove',{buttons:0})
+  await expect.poll(calls).toEqual([3,['codex','claude','cursor']])
+  expect(issues).toEqual([])
+})
+
+test('详情卡基础背景直接显示，动画不可用时也能切换账户和收起', async ({page}) => {
+  const issues = await launch(page,true)
+  await page.setViewportSize({width:detailsWidth,height:500})
+  await page.goto('/?fixture=basic#ring-details')
+  await page.waitForFunction(() => !!(window as any).ringReady)
+  await page.evaluate(() => {
+    sessionStorage.setItem('basic-surface','1')
+    const element = document.querySelector<HTMLElement>('.hover-card')!
+    element.animate = () => {
+      ;(window as any).triedAnimation = true
+      throw new Error('animation unavailable')
+    }
+  })
+  const target = (id:string) => page.evaluate(id => window.dispatchEvent(
+    new CustomEvent('fixture-hover',{detail:id ? {id,top:70} : null})),id)
+  const card = page.locator('.hover-card')
+  await target('codex')
+  await expect(page.locator('html')).toHaveAttribute('data-backdrop','basic')
+  await expect.poll(()=>page.evaluate(()=>(window as any).cardVisible)).toBe(true)
+  await expect(card.locator('.heading')).toContainText('Codex')
+  await expect(card).toHaveCSS('opacity','1')
+  await target('claude')
+  await expect(card.locator('.heading')).toContainText('Claude')
+  expect(await page.evaluate(()=>(window as any).triedAnimation)).toBeUndefined()
+  await target('')
+  await expect.poll(()=>page.evaluate(()=>(window as any).cardVisible)).toBe(false)
+  await page.evaluate(()=>sessionStorage.removeItem('basic-surface'))
+  await target('codex')
+  await expect.poll(()=>page.evaluate(()=>(window as any).triedAnimation)).toBe(true)
+  await expect.poll(()=>page.evaluate(()=>(window as any).cardVisible)).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect.poll(()=>page.evaluate(()=>(window as any).cardVisible)).toBe(false)
   expect(issues).toEqual([])
 })
 

@@ -74,8 +74,11 @@ watch(page, async target => {
   await nextTick()
   if (target !== 'platforms' && target !== 'add') backButton.value?.focus({ preventScroll: true })
 }, { immediate: true })
+const shell = document.querySelector('.shell')!
+shell.classList.add('meter-open')
 window.addEventListener('keydown', onKey)
 onBeforeUnmount(() => {
+  shell.classList.remove('meter-open')
   window.removeEventListener('keydown', onKey)
   if (origin instanceof HTMLElement) void nextTick(() => origin.focus({ preventScroll: true }))
 })

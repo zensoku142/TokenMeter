@@ -77,8 +77,9 @@ function skip() {
 }
 async function install() {
   if (!update.value) return
-  if (confirm.value !== 'app') {
-    confirm.value = 'app'
+  // 自动检查可能在两次点击之间发现同版本的新安装包。
+  if (confirm.value !== update.value.hash) {
+    confirm.value = update.value.hash
     return
   }
   confirm.value = ''
@@ -185,7 +186,7 @@ async function install() {
       <div class="row end">
         <button class="tm-ui-button" :disabled="downloading" @click="skip">{{ t('跳过此版本') }}</button>
         <button class="primary" :disabled="downloading" @click="install">
-          {{ t(confirm === 'app' ? '确认退出并安装' : '下载并安装') }}
+          {{ t(confirm === update.hash ? '确认退出并安装' : '下载并安装') }}
         </button>
       </div>
     </section>

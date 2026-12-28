@@ -463,97 +463,6 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   display: inline;
   position: relative;
 }
-.live-dot {
-  display: inline-block;
-  position: relative;
-  width: 4px;
-  height: 4px;
-  margin-left: 5px;
-  vertical-align: baseline;
-  border-radius: 50%;
-  background: #5b6471;
-  transition: background 200ms ease;
-}
-.live-dot.live {
-  background: var(--accent);
-}
-/* The reveal only exists in the two collapsed title states, so its no-drag island and the
-   enlarged hover targets are scoped to them. Unscoped, the live dot — which is shown in
-   every state — would punch a permanent ~16px no-drag hole into the frameless window's
-   drag region right beside the title, for users who can never see the reveal. */
-.shell.title-collapsed .app-title-mark,
-.shell.title-collapsed .live-dot,
-.shell.title-icon-only .app-title-mark,
-.shell.title-icon-only .live-dot { -webkit-app-region: no-drag; }
-/* Both toggle the reveal between the speed and burn readings, so both get a pointer: the
-   hover target and the click target must be the same surface, and an area of the titlebar
-   that refuses to drag reads as broken unless it visibly announces itself as a control. */
-.shell.title-collapsed .app-title-mark,
-.shell.title-collapsed .live-dot,
-.shell.title-icon-only .app-title-mark,
-.shell.title-icon-only .live-dot { cursor: pointer; }
-/* Scoped to the states that can actually show the reveal. Left on the base rule it would take
-   6px of the flex row in the expanded state too, where updateTitleFit() does not account for
-   it — so "Token Monitor" would start clipping ~6px before the collapse to Σ triggers, leaving
-   a truncated title and no hover target. Constant rather than animated within these states:
-   at rest the element is zero-wide and the gap sits after the live dot, the last thing in the
-   collapsed title, so animating it would add a second layout property for no visual gain. */
-.shell.title-collapsed .token-rate-reveal,
-.shell.title-icon-only .token-rate-reveal { margin-left: 6px; }
-.shell.title-collapsed .app-title-mark::before,
-.shell.title-collapsed .live-dot::before,
-.shell.title-icon-only .app-title-mark::before,
-.shell.title-icon-only .live-dot::before {
-  content: '';
-  position: absolute;
-  inset: -6px;
-  -webkit-app-region: no-drag;
-}
-.shell.title-collapsed .app-title-mark::before,
-.shell.title-icon-only .app-title-mark::before { inset: -6px -7px; }
-.token-rate-reveal {
-  display: inline-block;
-  max-width: 0;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 0.625rem;
-  font-weight: 500;
-  line-height: 1;
-  opacity: 0;
-  pointer-events: none;
-  white-space: nowrap;
-  transition: max-width 180ms ease, color 180ms ease, opacity 180ms ease;
-  vertical-align: baseline;
-}
-.shell.title-icon-only .app-title-mark:hover ~ .token-rate-reveal.has-value,
-.shell.title-icon-only .live-dot:hover ~ .token-rate-reveal.has-value,
-.shell.title-collapsed .app-title-mark:hover ~ .token-rate-reveal.has-value,
-.shell.title-collapsed .live-dot:hover ~ .token-rate-reveal.has-value {
-  /* ch rather than a px constant so the cap follows the font size. Sized off the widest
-     measured reading rather than a typical one: the burn framing peaks at a 5-significant-
-     digit compact value ("≈ 999.9K tok/min"), which renders at 96px here — 16ch cleared it
-     by a third of a pixel, which is luck, not headroom. */
-  max-width: 18ch;
-  color: var(--text);
-  opacity: 0.82;
-}
-.shell.title-collapsed .token-rate-reveal.boosting,
-.shell.title-icon-only .token-rate-reveal.boosting {
-  max-width: 18ch;
-  color: var(--accent);
-  opacity: 0.96;
-  text-shadow: 0 0 8px rgba(var(--accent-rgb), 0.35);
-}
-.shell.title-collapsed .token-rate-reveal.settling,
-.shell.title-icon-only .token-rate-reveal.settling {
-  max-width: 18ch;
-  color: var(--text);
-  opacity: 0.82;
-  text-shadow: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .token-rate-reveal { transition: none; }
-}
 .status { display: none; margin-top: 4px; color: var(--muted); font-size: 0.6875rem; }
 .status.error { display: block; }
 .title-controls {
@@ -5281,6 +5190,9 @@ input.tm-ui-input:focus,
   min-width: 0;
   grid-column: 1 / -1;
   grid-template-columns: 10px minmax(0, 1fr);
+  /* 小窗和仪表盘共用：有套餐才生成第三列，旧 WebView2 也不会换行挤掉账户名。 */
+  grid-auto-flow: column;
+  grid-auto-columns: fit-content(42%);
   gap: 8px;
   align-items: center;
 }
@@ -5312,9 +5224,6 @@ input.tm-ui-input:focus,
   background: currentColor;
   -webkit-mask: url("icons/actions/rotate-cw.svg") center / contain no-repeat;
   mask: url("icons/actions/rotate-cw.svg") center / contain no-repeat;
-}
-.home-limit-account-head:has(> .home-limit-plan) {
-  grid-template-columns: 10px minmax(0, 1fr) fit-content(42%);
 }
 .home-limit-plan {
   min-width: 0;
@@ -11165,7 +11074,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .plugin-main-panel { flex: 1; min-height: 0; overflow: hidden; }
 .plugin-main-page:focus { outline: none; }
 .plugin-main-page { height: 100%; display: flex; flex-direction: column; gap: 8px; }
-.shell.plugin-page-mode .app-title-text, .shell.plugin-page-mode #tokenRateReveal { display: none; }
+.shell.plugin-page-mode .app-title-text { display: none; }
 .shell.plugin-page-mode .app-title { align-items: baseline; }
 .shell.plugin-page-mode .plugin-page-heading { margin-left: 8px; }
 .shell.plugin-page-mode .app-title-mark { display: inline; flex-shrink: 0; }

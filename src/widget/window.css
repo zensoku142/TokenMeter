@@ -1,7 +1,7 @@
 @import '../brand.css';
 
 /* 窗口按钮常驻右上角。设置页没有页签，保留单行标题栏。 */
-.shell:not(.settings-open):not(:has(.meter-heading)) .titlebar {
+.shell:not(.settings-open):not(.meter-open) .titlebar {
   flex: none;
   padding-top: 36px;
 }
@@ -64,11 +64,11 @@
 }
 .settings-page-heading { display: none; }
 .shell.settings-open > section:not(.settings-panel, .meter-page),
-.shell.settings-open:has(#settingsPanel[data-page]) > .footer,
-.shell.settings-open:has(#settingsPanel[data-page]) .titlebar > :not(.settings-page-heading, .meter-heading, .window-actions) {
+.shell.settings-open.settings-subpage > .footer,
+.shell.settings-open.settings-subpage .titlebar > :not(.settings-page-heading, .meter-heading, .window-actions) {
   display: none !important;
 }
-.shell.settings-open:has(#settingsPanel[data-page]) .settings-page-heading { display: flex; }
+.shell.settings-open.settings-subpage .settings-page-heading { display: flex; }
 .shell.settings-open .titlebar { flex: none; }
 .shell.settings-open .settings-panel { flex: 1; min-height: 0; }
 .settings-section-toggle .settings-section-disclosure { transform: rotate(-90deg); }
@@ -111,9 +111,8 @@
 .meter-tasks svg { width: 15px; height: 15px; }
 .shell.settings-open .meter-tasks { display: none; }
 
-/* 隐藏上游图标和文字标题，保留采集状态灯及其速率交互。 */
+/* 主窗不显示上游图标和文字标题。 */
 .app-title-mark, .app-title-text,
-#appearanceLegacyDetails .settings-item:has(#titleIconInput),
 .settings-sync-group, .settings-plugins-group,
 #generalSettingsDetails .settings-subgroup:not(.settings-general-preferences, .app-update-settings, .meter-management),
 #automaticAppUpdatesRow,
@@ -122,6 +121,16 @@
 #toolsSettingsDetails .usage-collection-settings > :not(.settings-group-header, .full-usage-scan-setting),
 #limitsSettingsDetails {
   display: none !important;
+}
+@supports not selector(:has(*)) {
+  .settings-panel .inline-option input:checked + span {
+    padding: 4px 10px;
+    margin: -4px -10px;
+    border-radius: 999px;
+    background: rgba(var(--overlay-rgb), .12);
+    color: var(--text);
+  }
+  .settings-panel .inline-option input:focus-visible + span { outline: 1px solid var(--accent); }
 }
 /* 折叠时按标题的实际高度排布，避免每组下方多出点不到的空白。 */
 .settings-panel { align-content: start; }

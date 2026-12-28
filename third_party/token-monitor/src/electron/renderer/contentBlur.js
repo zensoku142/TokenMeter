@@ -36,6 +36,7 @@
     const isVisible = surface => surface.isConnected && (surface.matches(':popover-open, :modal')
       || window.getComputedStyle(surface).overlay === 'auto');
     const enabled = () => !document.hidden
+      && document.documentElement.dataset.backdrop !== 'basic'
       && !document.documentElement.classList.contains('native-reduced-transparency')
       && !document.documentElement.classList.contains('native-material-opaque');
     const layoutEvents = ['scroll', 'input', 'change', 'load', 'transitionrun', 'transitionend',
@@ -175,7 +176,7 @@
     for (const event of layoutEvents) document.addEventListener(event, layoutChanged, true);
     window.addEventListener('resize', layoutChanged);
     const appearanceObserver = new window.MutationObserver(schedule);
-    appearanceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    appearanceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-backdrop'] });
     function dispose() {
       disposed = true;
       if (frame !== null) window.cancelAnimationFrame(frame);

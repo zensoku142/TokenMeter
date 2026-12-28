@@ -1,7 +1,7 @@
 <main class="shell title-icon-only" tabindex="-1">
       <header class="titlebar">
         <div>
-          <div class="app-title"><span class="app-title-text">Token Monitor</span><span class="app-title-mark" aria-hidden="true">Σ</span><span id="liveDot" class="live-dot" aria-label="Stream offline"></span><span id="tokenRateReveal" class="token-rate-reveal" aria-hidden="true"></span><div id="pluginPageHeading" class="plugin-page-heading hidden"></div><span class="app-title-measure" aria-hidden="true">Token Monitor</span></div>
+          <div class="app-title"><span class="app-title-text">Token Monitor</span><span class="app-title-mark" aria-hidden="true">Σ</span><div id="pluginPageHeading" class="plugin-page-heading hidden"></div><span class="app-title-measure" aria-hidden="true">Token Monitor</span></div>
           <div id="status" class="status">Starting</div>
         </div>
         <div id="settingsPageHeading" class="settings-page-heading">
@@ -656,9 +656,8 @@
               </button>
               <div id="appearanceLegacyDetails" class="cursor-settings-details hidden" inert>
                 <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="settingsInTitlebar"><label for="swapSettingsRefreshInput" class="settings-item-title" data-i18n="settings.appearance.swapSettingsRefresh">Swap Settings and Refresh buttons</label></span><input id="swapSettingsRefreshInput" type="checkbox" /></div>
-                <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="showLiveDot"><label for="liveDotInput" class="settings-item-title" data-i18n="settings.appearance.liveIndicator">Live Indicator</label></span><input id="liveDotInput" type="checkbox" /></div>
                 <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="showToolIcons"><label for="toolIconsInput" class="settings-item-title" data-i18n="settings.appearance.toolIcons">Tool Icons</label></span><input id="toolIconsInput" type="checkbox" /></div>
-                <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="titleIconOnly"><label for="titleIconInput" class="settings-item-title" data-i18n="settings.appearance.titleIcon">Use Title Icon</label></span><input id="titleIconInput" type="checkbox" /></div>
+                <div class="checkbox-label settings-item hidden"><span class="settings-item-text" data-reset-setting="titleIconOnly"><label for="titleIconInput" class="settings-item-title" data-i18n="settings.appearance.titleIcon">Use Title Icon</label></span><input id="titleIconInput" type="checkbox" /></div>
               </div>
             </div>
           </div>
@@ -1389,9 +1388,9 @@
 
       <section id="totalPanel" class="total-panel">
         <div class="label-row"><span>TOTAL TOKENS</span></div>
-        <div class="total-number-row"><div id="totalTokens" class="total-number">0</div><div id="totalTokensCompact" class="total-compact hidden" aria-hidden="true"></div></div>
+        <div class="total-number-row"><div id="totalTokens" class="total-number">—</div><div id="totalTokensCompact" class="total-compact hidden" aria-hidden="true"></div></div>
         <div class="total-cost-row">
-          <div id="cost" class="cost">$0.00</div>
+          <div id="cost" class="cost"></div>
         </div>
       </section>
 

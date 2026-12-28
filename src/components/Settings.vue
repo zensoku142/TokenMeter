@@ -7,6 +7,7 @@ import iconsNotes from '../../assets/providers/README.md?raw'
 import petNotes from '../../pet_host/THIRD_PARTY_NOTICES.md?raw'
 import appLicense from '../../LICENSE?raw'
 import themeLicense from '../../third_party/token-monitor/LICENSE?raw'
+import popoverLicense from '../../node_modules/@oddbird/popover-polyfill/LICENSE?raw'
 import { onMounted, ref, computed } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -347,7 +348,7 @@ const inactiveProfiles = computed(() => config.value?.accounts.filter(a => a.pro
           <Extensions :pets="false" />
           <details class="settings-page-card">
             <summary class="main-view-link">{{ t('来源与许可') }}</summary>
-            <pre>{{ [appLicense, 'Token Monitor v0.111.0', themeLicense, iconsNotes, iconsLicense, petNotes].join('\n') }}</pre>
+            <pre>{{ [appLicense, 'Token Monitor v0.111.0', themeLicense, '@oddbird/popover-polyfill', popoverLicense, iconsNotes, iconsLicense, petNotes].join('\n') }}</pre>
           </details>
         </template>
       </div>

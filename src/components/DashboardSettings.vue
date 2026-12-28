@@ -181,7 +181,7 @@ svg { width: 14px; height: 14px; }
   font-size: calc(11px * var(--ui-scale));
   line-height: 1.5;
 }
-.dash-settings:popover-open { display: grid; gap: 10px; }
+.dash-settings:is(:popover-open, .\:popover-open) { display: grid; gap: 10px; }
 .dash-settings h2 { font-size: calc(14px * var(--ui-scale)); margin: 0; }
 .reset { width: 24px; height: 24px; padding: 0; color: var(--muted); }
 .dash-settings-group + .dash-settings-group {
