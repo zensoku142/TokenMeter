@@ -102,9 +102,10 @@ const positionKey = computed(() => (rail.value ? railKey : 'tokenmeter.window.fl
 let hideTimer: number
 let settleTimer: number
 let dock: PhysicalPosition | undefined
-let origin: number[] | undefined
+let origin: PointerEvent | undefined
 let drag: { x: number; y: number; fromHorizontal: boolean } | undefined
-let moving = false
+let dragStart: Promise<PhysicalPosition> | undefined
+let lastMove: Promise<void> | undefined
 let restorePending = false
 let applying = false
 let pending = false
@@ -229,6 +230,7 @@ async function resize() {
         restorePending = false
         await restore()
       }
+      if (rail.value && lastMove) continue
       if (rail.value && (await invoke<boolean>('window_dragging'))) {
         settle()
         continue
@@ -507,7 +509,7 @@ function leave() {
   // 细环只吸附，不跟随悬浮球的移出隐藏设置。
   if (rail.value || !prefs.value.edge_hide) return
   hideTimer = window.setTimeout(async () => {
-    if (rail.value || hidden.value || !prefs.value.edge_hide || moving || dock) return
+    if (rail.value || hidden.value || !prefs.value.edge_hide || dragStart || dock) return
     const screen = await currentMonitor()
     if (!screen) return
     const pos = await win.outerPosition()
@@ -526,33 +528,48 @@ function leave() {
     }
   }, 850)
 }
-function cancel() {
+async function cancel(e: PointerEvent) {
+  if (origin?.pointerId !== e.pointerId) return
   origin = undefined
+  dragStart = undefined
+  // 快速松手时读取窗口坐标的 IPC 可能尚未返回，提前吸附会把窗口拉回原位。
+  const applied = lastMove
+  if (!applied) return
+  try {
+    await applied
+  } finally {
+    if (lastMove === applied) {
+      lastMove = undefined
+      if (rail.value) settle()
+    }
+  }
 }
 function down(e: PointerEvent) {
   tasks.value?.dismiss(true)
   dismiss()
-  origin = [e.screenX, e.screenY]
+  // 窄细环上快速横拖时，第一帧就可能离开窗口。
+  const target = e.currentTarget as HTMLElement
+  target.setPointerCapture(e.pointerId)
+  origin = e
 }
-async function move(e: PointerEvent) {
-  if (
-    !origin ||
-    !(e.buttons & 1) ||
-    Math.hypot(e.screenX - origin[0], e.screenY - origin[1]) < 4
-  )
-    return
-  origin = undefined
-  if (rail.value) drag = { x: e.clientX, y: e.clientY, fromHorizontal: horizontalRail(edge.value) }
-  moving = true
-  try {
-    await win.startDragging()
-  } finally {
-    moving = false
-    if (rail.value) settle()
+function move(e: PointerEvent) {
+  if (!origin || origin.pointerId !== e.pointerId || !(e.buttons & 1)) return
+  const dx = e.screenX - origin.screenX
+  const dy = e.screenY - origin.screenY
+  if (!dragStart) {
+    if (Math.hypot(dx, dy) < 4) return
+    // 系统拖动从收到 IPC 时的鼠标位置起算，短拖可能已经松手。始终从按下位置计算位移。
+    dragStart = win.outerPosition()
+    if (rail.value) drag = { x: origin.clientX, y: origin.clientY, fromHorizontal: horizontalRail(edge.value) }
   }
+  const scale = window.devicePixelRatio
+  lastMove = dragStart.then(start =>
+    win.setPosition(new PhysicalPosition(start.x + Math.round(dx * scale), start.y + Math.round(dy * scale))),
+  )
+  return lastMove
 }
 async function up(a?: Account) {
-  if (!origin) return
+  if (!origin || dragStart) return
   origin = undefined
   if (rail.value && a?.profile) {
     await invoke('show_panel', { page: 'profile:' + a.id })
@@ -673,7 +690,7 @@ onMounted(async () => {
         return
       }
       // 不为程序自己发出的定位消息再触发一次吸附。
-      if (p.x === lastPosition?.x && p.y === lastPosition?.y) return
+      if (lastMove || (p.x === lastPosition?.x && p.y === lastPosition?.y)) return
       settle()
     } else localStorage.setItem(positionKey.value, JSON.stringify([p.x, p.y]))
   })
@@ -717,7 +734,8 @@ onUnmounted(() => {
     :style="rail ? railStyle : undefined"
     @pointerdown.capture="finishMotion"
     @pointerdown.left.self="down($event)"
-    @pointerup.left.self="cancel"
+    @pointerup.left="cancel"
+    @lostpointercapture="cancel"
     @wheel="wheel"
     @pointerenter="enter"
     @pointerleave="leave"
@@ -747,9 +765,8 @@ onUnmounted(() => {
       class="float-scroll"
       ref="scroll"
       @pointerdown.left.self="down($event)"
-      @pointerup.left.self="cancel"
     >
-      <div class="float-items" @pointerdown.left.self="down($event)" @pointerup.left.self="cancel">
+      <div class="float-items" @pointerdown.left.self="down($event)">
         <button
           v-for="a in items"
           :key="a?.id || 'empty'"

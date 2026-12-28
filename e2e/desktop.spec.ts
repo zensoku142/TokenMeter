@@ -453,12 +453,6 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
               return args.glass ? 'glass' : args.backdrop?.transparent ? 'transparent' : 'solid'
             case 'window_dragging':
               return false
-            case 'plugin:window|start_dragging': {
-              // 只模拟系统拖动的落点，默认距右侧 18px，由组件负责实际吸附。
-              const detail = (window as any).dragEnd ?? { x: 1844, y: 230 }
-              window.dispatchEvent(new CustomEvent('fixture-move', { detail }))
-              return
-            }
             case 'set_floating_visible':
               if (location.hash !== '#floating') throw new Error('unexpected floating visibility request')
               ;(window as any).petHidden = !args.visible
@@ -471,6 +465,11 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
             case 'plugin:window|current_monitor':
               return monitor
             case 'plugin:window|outer_position':
+              if ((window as any).delayPosition) {
+                ;(window as any).delayPosition = false
+                await new Promise(resolve => setTimeout(resolve, 100))
+              }
+              return { ...bounds }
             case 'plugin:window|outer_size':
               return { ...bounds }
             case 'plugin:window|set_position':
@@ -2888,6 +2887,26 @@ test('M15 桌宠显示时遵守共存开关，恢复后保留细环位置', asyn
   expect(issues).toEqual([])
 })
 
+test('悬浮球短拖保留首帧位移，轻点仍打开主面板', async ({ page }) => {
+  await page.setViewportSize({ width: 88, height: 88 })
+  const issues = await launch(page, true)
+  const box = () => page.evaluate(() => (window as any).bounds)
+  const opened = () => page.evaluate(() => (window as any).opened || [])
+  await expect.poll(box).toMatchObject({ x: 1796, width: 88 })
+  const start = await box()
+  await page.mouse.move(44, 44)
+  await page.mouse.down()
+  await page.mouse.move(26, 52)
+  await page.mouse.up()
+  await expect.poll(box).toMatchObject({ x: start.x - 18, y: start.y + 8 })
+  expect(await opened()).toEqual([])
+  await page.mouse.down()
+  await page.mouse.move(28, 52)
+  await page.mouse.up()
+  await expect.poll(opened).toEqual(['codex'])
+  expect(await page.evaluate(() => (window as any).panelTarget)).toBe('overview')
+  expect(issues).toEqual([])
+})
 test('floating views', async ({ page }, info) => {
   await page.setViewportSize({ width: 88, height: 88 })
   const issues = await launch(page, true)
@@ -2900,17 +2919,33 @@ test('floating views', async ({ page }, info) => {
     window.dispatchEvent(new CustomEvent('fixture-style', { detail: 'light_ring' })),
   )
   await expect(page.locator('.rail button')).toHaveCount(5)
+  const box = () => page.evaluate(() => (window as any).bounds)
+  await expect.poll(box).toMatchObject({ x: 1862, height: 422 })
+  const start = await box()
   await page.mouse.move(27, 36)
   await page.mouse.down()
-  await page.mouse.move(39, 36, { steps: 3 })
+  // 一帧移到距屏幕右边 18px 的位置，松手前不吸附，松手后仅修正横坐标。
+  await page.mouse.move(9, 36 + 230 - start.y)
+  await expect.poll(box).toMatchObject({ x: 1844, y: 230 })
   await page.mouse.up()
   await expect(page.locator('.rail.right button')).toHaveCount(5)
   await expect(page.locator('.rail button').first().locator('circle')).toHaveCount(4)
-  const box = () => page.evaluate(() => (window as any).bounds)
   await expect.poll(box).toMatchObject({ x: 1862, y: 230, width: 58, height: 422 })
   await expect(page.locator('.rail')).toHaveCSS('clip-path', /^polygon/)
   await page.screenshot({ path: info.outputPath('float-rings.png'), omitBackground: true })
-  await page.clock.install()
+  const now = Date.now()
+  await page.clock.install({ time: now })
+  await page.clock.pauseAt(now + 1000)
+  // 首次读取坐标慢于松手后的 32ms 吸附定时器，最终位置也应保存为拖动落点。
+  await page.evaluate(() => { (window as any).delayPosition = true })
+  await page.mouse.move(28, 60)
+  await page.mouse.down()
+  await page.mouse.move(28, 124)
+  await page.mouse.up()
+  await page.clock.runFor(200)
+  await expect.poll(box).toMatchObject({ x: 1862, y: 294 })
+  expect(await page.evaluate(() => localStorage.getItem('tokenmeter.window.rail'))).toBe('[1862,294]')
+  await page.clock.resume()
   await page.locator('.rail').dispatchEvent('pointerleave')
   await page.clock.fastForward(1000)
   expect(await box()).toMatchObject({ x: 1862 })
@@ -3072,16 +3107,17 @@ test('细环贴顶和拖离时，即使长按后拖动也只移动窗口', async
   const style = (value: string) =>
     page.evaluate((detail) => window.dispatchEvent(new CustomEvent('fixture-style', { detail })), value)
   async function dragTo(y: number, hold = 0) {
-    await page.evaluate((y) => {
-      ;(window as any).dragEnd = { x: 700, y }
-    }, y)
     // 切换样式会重建按钮。时钟冻结时，Vue 会跳过与监听器注册同一毫秒的冒泡事件。
     await page.clock.runFor(1)
-    const next = (await buttons.nth(1).boundingBox())!
-    await buttons.first().hover()
+    const start = await box()
+    const first = (await buttons.first().boundingBox())!
+    const x0 = Math.round(first.x + first.width / 2)
+    const y0 = Math.round(first.y + first.height / 2)
+    await page.mouse.move(x0, y0)
     await page.mouse.down()
     if (hold) await page.clock.fastForward(hold)
-    await page.mouse.move(next.x + next.width / 2, next.y + next.height / 2)
+    // 鼠标离开原来的窄窗口后，仍应按按下时的抓取点移动。
+    await page.mouse.move(x0 + 700 - start.x, y0 + y - start.y, { steps: 3 })
     await page.mouse.up()
     await page.clock.fastForward(100)
   }
