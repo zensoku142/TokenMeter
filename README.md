@@ -9,36 +9,46 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zensoku142/TokenMeter/releases/latest"><strong>下载 Windows 正式版</strong></a> ·
+  <a href="https://github.com/zensoku142/TokenMeter/releases/download/v2.2.0/TokenMeter-Setup-v2.2.0-x64.exe"><strong>下载 Windows x64 安装包</strong></a> ·
   <a href="https://zensoku142.github.io/TokenMeter/">产品官网</a> ·
-  <a href="https://github.com/zensoku142/TokenMeter/releases">发布说明</a> ·
+  <a href="https://github.com/zensoku142/TokenMeter/releases/tag/v2.2.0">发布说明</a> ·
+  <a href="https://github.com/zensoku142/TokenMeter/releases/download/v2.2.0/SHA256SUMS.txt">SHA256 校验</a> ·
   <a href="https://github.com/zensoku142/TokenMeter/discussions">反馈与讨论</a>
 </p>
 
-## TokenMeter v2.1.0 正式版
+## TokenMeter v2.2.0 正式版
 
-在 Windows 桌面查看 AI 订阅额度、重置时间和 API 费用。收起面板后，用悬浮球查看当前额度，或用细环同时关注多个平台。
+在 Windows 桌面查看 Codex、Claude Code 等平台的剩余额度、重置时间和 API 余额。打开独立仪表盘，可以按工作区和会话追踪 Token 用量。
+
+支持 Windows 10 / 11 x64，需要 Microsoft Edge WebView2 Runtime。升级前请从托盘退出程序并备份数据目录，再运行安装包。首次启动会尝试导入旧版设置。
+
+### 快速上手
+
+1. **看本机用量**　点小窗左下角的「仪表盘」，或从托盘右键菜单打开。无需先连接平台账户。
+2. **查额度和余额**　按 `Ctrl+K` 添加账户，开启「显示」。在主页点开账户，查看近 7 天的用量和重置时间。
+3. **保留桌面读数**　按 `Ctrl+,` 打开「设置 → 窗口」，选择悬浮球、细环或仅托盘。按 `F5` 手动刷新。
+
+<a href="site/assets/zh-cn-dash.webp"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/zh-cn-dash-dark.webp">
+  <img src="site/assets/zh-cn-dash.webp" alt="仪表盘显示当天的 Token 用量、实时速率、工作区与会话流向、各平台剩余额度" width="100%">
+</picture></a>
+
+<p align="center">仪表盘 · 演示数据 · 点击查看原图</p>
 
 <table>
   <tr>
-    <th width="33%">订阅额度与 Token 预估</th>
-    <th width="33%">API 费用与分时用量</th>
-    <th width="33%">本机统计与筛选</th>
+    <th>小窗主页与每日签到</th>
+    <th>账户额度与近 7 天用量</th>
   </tr>
   <tr>
-    <td valign="top"><a href="site/assets/panel-light.webp"><img src="site/assets/panel-light.webp" alt="Codex 每周额度、剩余 Token 预估和年度热力图" width="320"></a></td>
-    <td valign="top"><a href="site/assets/panel-deepseek.webp"><img src="site/assets/panel-deepseek.webp" alt="DeepSeek 当日费用、账户余额和分时用量" width="320"></a></td>
-    <td valign="top"><a href="site/assets/panel-analytics.webp"><img src="site/assets/panel-analytics.webp" alt="本机统计按时间、项目和模型查看用量" width="320"></a></td>
+    <td><a href="site/assets/zh-cn-home.webp"><img src="site/assets/zh-cn-home.webp" alt="小窗显示账户额度、余额与每日签到" width="360"></a></td>
+    <td><a href="site/assets/zh-cn-detail-dark.webp"><img src="site/assets/zh-cn-detail-dark.webp" alt="深色小窗中展开的 Codex 额度、用量趋势和输出速度" width="360"></a></td>
   </tr>
 </table>
 
-<p align="center">以上为 2.0 界面与演示数据，点击可查看原图。另见 <a href="site/assets/panel-dark.webp">深色面板</a> · <a href="site/assets/panel-token-speed.webp">输出速度</a> · <a href="site/assets/ball-light.png">悬浮球</a> · <a href="site/assets/light-ring.png">细环</a></p>
+<p align="center">小窗演示数据 · <a href="site/assets/zh-cn-home-dark.webp">深色主页</a> · <a href="site/assets/zh-cn-detail.webp">浅色详情</a> · <a href="site/assets/ball-light.png">悬浮球</a> · <a href="site/assets/light-ring.png">细环</a></p>
 
-[下载 2.1 正式版（Windows x64）](https://github.com/zensoku142/TokenMeter/releases/download/v2.1.0/TokenMeter-Setup-v2.1.0-x64.exe) · [查看发布说明和校验文件](https://github.com/zensoku142/TokenMeter/releases/tag/v2.1.0)
-
-支持 Windows 10 / 11 x64，需要 Microsoft Edge WebView2 Runtime。升级前请先退出托盘程序，备份数据目录，再运行安装包。首次启动会尝试导入旧版设置。
-
-### 使用方法
+### 窗口与快捷键
 
 主程序与 1.x 共用单实例锁。首次运行会识别已配置的平台。没有可用连接时会显示主页，可从「账户连接」添加平台，或直接打开仪表盘。点击悬浮窗打开主面板。默认情况下，点击窗口外、点 × 或最小化会收起面板，在原位置恢复悬浮球或细环。「仅托盘」模式保持隐藏。右键托盘菜单可以退出程序。
 
@@ -125,7 +135,7 @@ Harness 读取 `DSH_HOME` 或默认的 `%USERPROFILE%\.dsh` 下的 `sessions`，
 - 仪表盘重开时可复用内存中的最近统计。开启本机日摘要时，`monitor-v2.db` 另存一份按天和工具汇总的用量、估算费用及活跃统计，不包含路径、工作区、会话名称或正文。重启后仅在同一天且来源和价格设置匹配时预览，并在后台重新核对。清除历史会清掉预览。
 - Windows 凭据管理器保存密钥。新版编辑连接时使用独立的凭据记录。桌宠只接收展示信息。
 - 迁移时请选择独立的空文件夹。下次启动时复制数据并校验 SQLite 数据库，保留原目录。1.x 继续使用原目录。
-- 主程序与桌宠独立更新。安装前核对 SHA256。校验值与附件来自同一发布源，无法替代代码签名。
+- 主程序按 GitHub Release 的发布时间检查更新。正式通道只接收正式版，开启预览通道后也会检查预览版。同版本热补丁按安装包 SHA256 判断。桌宠扩展单独更新。安装前请核对 SHA256。校验值与附件来自同一发布源，无法替代代码签名。
 - 桌宠可按角色安装、更新、启用多个实例。鲸鱼娘素材仅限非商业使用。详见[桌宠开发说明](pet_host/README.md)和[来源与授权](pet_host/THIRD_PARTY_NOTICES.md)。
 
 ### 开发环境
@@ -178,5 +188,7 @@ cargo test --manifest-path src-tauri/Cargo.toml packaged_host_roundtrip -- --ign
 ## 许可与致谢
 
 TokenMeter 自有代码采用 [MIT License](LICENSE)。
+
+小窗和仪表盘复用了 [Token Monitor](third_party/token-monitor/LICENSE) 的界面与组件。本机用量采集使用 [tokscale](third_party/tokscale/LICENSE)。感谢 Javis、Junho Yeo 和上游贡献者。
 
 桌宠核心及默认角色、动画来源于 [LorisYounger/VPet](https://github.com/LorisYounger/VPet)，感谢上游作者及贡献者。核心采用 [Apache-2.0](third_party/VPet/LICENSE)；角色与动画版权归虚拟主播模拟器制作组所有，适用单独授权，不属于本项目的 MIT 授权范围。详见 [第三方声明](pet_host/THIRD_PARTY_NOTICES.md)。

@@ -19,9 +19,8 @@
   }
 
   function setPreview(image) {
-    const key = image.dataset.i18nSrc;
-    const dark = key === "panel_light_src" && root.dataset.theme === "dark";
-    const src = dark ? copy.panel_dark_src || "./assets/panel-dark.webp" : copy[key] || image.dataset.original;
+    const key = root.dataset.theme === "dark" ? image.dataset.dark : image.dataset.i18nSrc;
+    const src = copy[key] || image.dataset.original;
     image.src = image.closest("a").href = src;
   }
 
@@ -32,7 +31,7 @@
     const dark = theme.value === "dark" || (theme.value === "auto" && systemTheme.matches);
     root.dataset.theme = dark ? "dark" : "light";
     document.querySelector('meta[name="theme-color"]').content = dark ? "#0d1423" : "#f7faff";
-    setPreview(images[0]);
+    images.forEach(setPreview);
   }
 
   function preferredLanguage() {
