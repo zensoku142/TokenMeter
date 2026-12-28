@@ -1,5 +1,5 @@
 //! 独立于额度连接的本机任务扩展。默认只读，只有显式安装交互钩子才可回应本次手动审批。
-mod activity;
+pub(crate) mod activity;
 mod agents;
 pub mod approval;
 pub(crate) mod dsh;

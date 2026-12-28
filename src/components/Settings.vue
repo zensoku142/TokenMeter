@@ -1,58 +1,26 @@
 <script setup lang="ts">
 import { t, weekday } from '../i18n'
-import CheckinSchedule from './CheckinSchedule.vue'
-import { monitoredCount } from '../taskDisplay'
 import Extensions from './Extensions.vue'
-import RingSettings from './RingSettings.vue'
 import RingAccounts from './RingAccounts.vue'
 import iconsLicense from '../../assets/providers/LICENSE.lobe-icons?raw'
 import iconsNotes from '../../assets/providers/README.md?raw'
 import petNotes from '../../pet_host/THIRD_PARTY_NOTICES.md?raw'
 import appLicense from '../../LICENSE?raw'
+import themeLicense from '../../third_party/token-monitor/LICENSE?raw'
 import { onMounted, ref, computed } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
-import { ChevronRight, Palette, Monitor, Bell, ListChecks, Folder, FolderOpen, Trash2 } from '@lucide/vue'
-import {
-  accounts,
-  active,
-  choose,
-  config,
-  dark,
-  dayKey,
-  error,
-  icon,
-  name,
-  notify,
-  page,
-  material,
-  surfaceLevel,
-  prefs,
-  save,
-  shortName,
-  tasksAvailable,
-} from '../state'
+import { nativeDialog } from '../widget/management'
+import { Trash2 } from '@lucide/vue'
+import { accounts, config, dayKey, error, icon, name, notify, prefs, save } from '../state'
 import type { Preferences, Account } from '../types'
 
+const props = defineProps<{ page: string; updates?: boolean }>()
 const emit = defineEmits<{
-  edit: [account?: Account, provider?: string, add?: boolean]
+  edit: [account: Account]
   orderRings: []
 }>()
 type Flag = { [K in keyof Preferences]-?: Preferences[K] extends boolean ? K : never }[keyof Preferences]
-const behavior: [Flag, string, string][] = [
-  ['edge_hide', '贴边自动隐藏', '靠近屏幕边缘时隐藏悬浮球'],
-  ['counterclockwise', '周额度环逆时针', '开启后逆时针显示周额度，关闭时顺时针显示'],
-  ['autostart', '开机自动运行', '登录 Windows 后启动 TokenMeter'],
-]
-const floatingControls = computed(() =>
-  prefs.value.floating === 'light_ring' ? behavior.filter(([key]) => key !== 'edge_hide') : behavior,
-)
-function changeLevel(event: Event) {
-  const level = (event.target as HTMLInputElement).valueAsNumber
-  if (material.value === 'basic')
-    save(dark.value ? { dark_transparency: level } : { light_transparency: level })
-  else save(dark.value ? { dark_opacity: level } : { light_opacity: level })
-}
 const alerts: [Flag, string, string][] = [
   ['alerts', '低额度提醒', '仅在成功刷新后提醒，同一低额度状态不会重复打扰。'],
   ['reset_news', 'Codex 公开重置提醒', '显示 TIBO 社区重置动态并提醒新消息，不代表个人额度到账。'],
@@ -62,33 +30,22 @@ const alerts: [Flag, string, string][] = [
     'Codex 按近 1 小时本机用量估算剩余 Token，需至少 10 分钟连续样本，额度下降至少 2 个百分点。',
   ],
 ]
-const styles: [Preferences['floating'], string][] = [
-  ['ball', '悬浮球'],
-  ['light_ring', '细环'],
-  ['hidden', '仅托盘'],
-]
-const themes: [Preferences['theme'], string][] = [
-  ['system', '跟随系统'],
-  ['light', '浅色'],
-  ['dark', '深色'],
-]
 type Location = { current: string; pending?: string; error: string }
 const location = ref<Location>()
 onMounted(async () => {
-  if (page.value === 'system') location.value = await invoke<Location>('data_location')
+  if (props.page === 'system') location.value = await invoke<Location>('data_location')
 })
+function chooseDirectory() {
+  return nativeDialog(() => open({ directory: true, multiple: false }))
+}
 async function migrate(cancel: boolean, restoreDefault = false) {
-  const target = cancel || restoreDefault ? null : await open({ directory: true, multiple: false })
+  const target = cancel || restoreDefault ? null : await chooseDirectory()
   if (!target && !cancel && !restoreDefault) return
   try {
     location.value = await invoke<Location>('move_data', { target, restoreDefault })
   } catch (e) {
     notify(e)
   }
-}
-async function selectRoot(key: string) {
-  const path = await open({ directory: true, multiple: false })
-  if (path) await save({ roots: { ...prefs.value.roots, [key]: path } })
 }
 const connecting = ref(false)
 async function connectCC() {
@@ -156,489 +113,149 @@ function toggleDay(index: number) {
 }
 function update(key: keyof Preferences, event: Event) {
   const input = event.target as HTMLInputElement
-  save({ [key]: input.type === 'time' || input.type === 'color' ? input.value : input.valueAsNumber })
+  save({ [key]: input.type === 'time' ? input.value : input.valueAsNumber })
 }
-const tab = ref(0)
-const menu: Record<string, string[]> = {
-  desktop: ['悬浮与启动', '桌宠'],
-  collection: ['采集与统计', '提醒规则'],
-  system: ['数据存储', '更新与关于'],
-}
-const localeNames: Record<string, string> = {
-  'zh-cn': '简体中文',
-  'zh-tw': '繁體中文',
-  en: 'English',
-  ja: '日本語',
-  ko: '한국어',
-  system: '跟随系统',
-}
-const routes = computed(() => {
-  const p = prefs.value
-  return [
-    {
-      group: '桌面显示',
-      items: [
-        {
-          id: 'appearance',
-          label: '外观',
-          icon: Palette,
-          color: '#bc9bf2',
-          summary:
-            t(themes.find(([key]) => key === p.theme)?.[1] || '深色') +
-            ' · ' +
-            t(
-              material.value === 'glass'
-                ? '磨砂'
-                : material.value === 'basic' && surfaceLevel.value
-                  ? '微透'
-                  : '实色',
-            ),
-        },
-        {
-          id: 'desktop',
-          label: '悬浮与桌宠',
-          icon: Monitor,
-          color: '#82c6ff',
-          summary:
-            t(styles.find(([key]) => key === p.floating)?.[1] || '悬浮球') +
-            ' · ' +
-            t(p.autostart ? '开机自启' : '开机自启已关') +
-            (p.pets.length ? ' · ' + t('桌宠已开') : ''),
-        },
-      ],
-    },
-    {
-      group: '应用',
-      items: [
-        {
-          id: 'collection',
-          label: '采集与提醒',
-          icon: Bell,
-          color: '#f3b960',
-          summary:
-            t('每 {seconds} 秒刷新').replace('{seconds}', String(p.interval)) +
-            ' · ' +
-            t(p.alerts || p.reset_news ? '提醒已开' : '提醒已关'),
-        },
-        {
-          id: 'tasks',
-          label: '任务监控',
-          icon: ListChecks,
-          color: '#98cc81',
-          summary: monitoredCount(p.task_monitor)
-            ? t('监控已开') + ' · ' + monitoredCount(p.task_monitor)
-            : t('监控已关'),
-        },
-        {
-          id: 'system',
-          label: '系统与数据',
-          icon: Folder,
-          color: '#62d5c2',
-          summary: [
-            t(localeNames[p.language] || '跟随系统'),
-            t(p.preview ? '体验版' : '正式版'),
-            t('本地存储'),
-          ].join(' · '),
-        },
-      ],
-    },
-  ]
-})
-const accent = computed(() =>
-  prefs.value.sync_accent === false
-    ? dark.value
-      ? prefs.value.dark_accent
-      : prefs.value.light_accent
-    : prefs.value.accent,
-)
-const presets = ['#3478F6', '#8756F1', '#0FB88A', '#FF7518']
-function changeAccent(value: string) {
-  if (!/^#[0-9a-f]{6}$/i.test(value)) return
-  const color = value.toUpperCase()
-  if (prefs.value.sync_accent !== false) save({ accent: color, light_accent: color, dark_accent: color })
-  else if (dark.value) save({ dark_accent: color })
-  else save({ light_accent: color })
-}
-const missing = ref<Account>()
-async function remove(a: Account) {
-  if (missing.value?.id !== a.id) {
-    missing.value = a
-    return
-  }
-  try {
-    await invoke('remove_connection', { id: a.id })
-    missing.value = undefined
-  } catch (e) {
-    notify(e)
-  }
-}
+const tab = ref(props.updates ? 1 : 0)
+const systemTabs = ['数据存储', '更新与关于']
+// 关闭多账户或 CC Switch 后，仍可从这里编辑保留的档案，不重复展示已启用的账户。
+const inactiveProfiles = computed(() => config.value?.accounts.filter(a => a.profile && !accounts.value.includes(a)) ?? [])
 </script>
 <template>
-  <div class="settings-page" :class="{ home: page === 'settings' }">
-    <template v-if="page === 'settings'">
-      <section class="card platform-home">
-        <div class="between">
-          <div>
-            <h2>{{ t('平台与账户') }}</h2>
-            <p>
-              {{
-                t('已配置 {count} 个平台').replace(
-                  '{count}',
-                  String(new Set(accounts.map((a) => a.provider)).size),
-                )
-              }}
-            </p>
-          </div>
-          <button class="action" @click="emit('edit', active || accounts[0])">
-            {{ t(accounts.length ? '管理连接' : '添加连接') }}
-          </button>
-        </div>
-        <div v-if="accounts.length" class="row chips">
-          <button v-for="a in accounts.slice(0, 4)" :key="a.id" class="chip" @click="emit('edit', a)">
-            <img class="logo" :class="a.provider" :src="icon(a.provider)" alt="" /><span class="clip">{{
-              shortName(a)
-            }}</span>
-          </button>
-          <button v-if="accounts.length > 4" class="chip" @click="emit('edit', active || accounts[0])">
-            +{{ accounts.length - 4 }}
-          </button>
-        </div>
-      </section>
-      <div v-for="group in routes" :key="group.group" class="section">
-        <p>{{ t(group.group) }}</p>
-        <section class="card">
-          <button v-for="item in group.items.filter(i => tasksAvailable || i.id !== 'tasks')" :key="item.id" @click="page = item.id" class="home-link">
-            <span class="tile" :style="{ '--tile': item.color }"><component :is="item.icon" /></span>
-            <span class="description clip"
-              ><b>{{ t(item.label) }}</b
-              ><small class="clip">{{ item.summary }}</small></span
-            >
-            <ChevronRight class="push" />
-          </button>
-        </section>
-      </div>
-    </template>
-    <template v-else-if="page === 'appearance'">
-      <section class="card">
-        <h2>{{ t('主题') }}</h2>
-        <div class="row themes">
-          <button
-            v-for="[key, label] in themes"
-            :key="key"
-            :class="{ selected: prefs.theme === key }"
-            @click="save({ theme: key })"
-          >
-            <span :class="key"><i></i><i></i></span>{{ t(label) }}
-          </button>
-        </div>
-      </section>
-      <section class="card">
-        <h2>{{ t('窗口材质') }}</h2>
-        <p v-if="material === 'basic'">{{ t('系统磨砂不可用，可调节背景透出的程度。') }}</p>
-        <label v-else
-          >{{ t('使用系统磨砂')
-          }}<input
-            type="checkbox"
-            class="switch"
-            :checked="prefs.glass"
-            @change="save({ glass: !prefs.glass })"
-        /></label>
-        <small v-if="material === 'solid'">{{ t('当前使用实色背景。') }}</small>
-        <label v-else
-          >{{ t(material === 'basic' ? '背景透明度' : '背景不透明度')
-          }}<input
-            class="push"
-            type="range"
-            :min="material === 'basic' ? 0 : 70"
-            :max="material === 'basic' ? 25 : 100"
-            :value="surfaceLevel"
-            @input="changeLevel"
-          /><small>{{ surfaceLevel }}%</small></label
-        >
-      </section>
-      <section class="card">
-        <h2>{{ t('主题色') }}</h2>
-        <div class="row palettes">
-          <button
-            v-for="color in presets"
-            :key="color"
-            :title="color"
-            :class="{ picked: color === accent.toUpperCase() }"
-            :style="{ backgroundColor: color }"
-            @click="changeAccent(color)"
-          ></button>
-          <input
-            type="text"
-            class="push"
-            maxlength="7"
-            :value="accent"
-            :aria-label="t('主题色')"
-            @change="changeAccent(($event.target as HTMLInputElement).value)"
-          />
-          <input
-            type="color"
-            :value="accent"
-            @change="changeAccent(($event.target as HTMLInputElement).value)"
-          />
-        </div>
-        <label
-          ><input
-            type="checkbox"
-            :checked="prefs.sync_accent !== false"
-            @change="save({ sync_accent: !prefs.sync_accent, accent })"
-          />{{ t('深浅模式使用相同主题色') }}</label
-        >
-      </section>
-      <div class="row end">
-        <button
-          class="outline"
-          @click="
-            save({
-              ...(dark
-                ? { dark_opacity: 70, dark_transparency: 16 }
-                : { light_opacity: 70, light_transparency: 12 }),
-              glass: true,
-              accent: '#3478F6',
-              dark_accent: '#3478F6',
-              light_accent: '#2F72E8',
-              sync_accent: true,
-            })
-          "
-        >
-          {{ t('恢复当前主题默认配置') }}
-        </button>
-      </div>
-    </template>
+  <div class="settings-page">
+    <Extensions v-if="page === 'pets'" pets />
+    <RingAccounts v-else-if="page === 'rings'" @order-rings="emit('orderRings')" />
     <template v-else-if="page === 'multi'">
-      <p>{{ t('独立管理同一平台的多个连接，不修改默认连接或 CLI 登录。') }}</p>
-      <section
-        class="card"
-        v-for="[key, title, help] in [
-          ['multi', '启用多账户', '关闭后停止所有账户档案的采集与展示，保留已有配置。'],
-          [
-            'cc_switch',
-            '连接 CC Switch',
-            '自动发现 CC Switch 账户。只采集开启“显示”的账户，断开后保留配置。',
-          ],
-        ]"
-        :key="key"
-      >
-        <label class="entry"
-          ><span
-            ><h2>{{ t(title) }}</h2>
-            <small>{{ t(help) }}</small></span
-          ><input
-            class="switch"
+      <p class="settings-note">{{ t('独立管理同一平台的多个连接，不修改默认连接或 CLI 登录。') }}</p>
+      <section class="settings-page-card">
+        <label
+          v-for="[key, title, help] in [
+            ['multi', '启用多账户', '关闭后停止所有账户档案的采集与展示，保留已有配置。'],
+            ['cc_switch', '连接 CC Switch', '自动发现 CC Switch 账户。只采集开启“显示”的账户，断开后保留配置。'],
+          ]"
+          :key="key"
+          class="tm-ui-row settings-item"
+        >
+          <span class="settings-item-text">
+            <span class="settings-item-title">{{ t(title) }}</span>
+            <small class="settings-item-desc">{{ t(help) }}</small>
+          </span>
+          <input
+            class="tm-ui-checkbox settings-switch"
             type="checkbox"
             :checked="!!prefs[key as Flag]"
             :disabled="key === 'cc_switch' && !prefs.multi"
             @change="save({ [key]: !prefs[key as Flag] })"
-        /></label>
-        <template v-if="key === 'cc_switch' && prefs.multi && prefs.cc_switch">
+          />
+        </label>
+        <template v-if="prefs.multi && prefs.cc_switch">
           <small>{{ t('连接将为 CC Switch 启用仅本机可用的调试端口，查询其托管账户额度。') }}</small>
-          <button class="action push" :disabled="connecting" @click="connectCC">
+          <button class="tm-ui-button push" :disabled="connecting" @click="connectCC">
             {{ t('连接 CC Switch') }}
           </button>
         </template>
       </section>
-      <section class="card space">
-        <div class="between">
-          <h2>{{ t('账户档案') }}</h2>
-          <button
-            class="action"
-            :disabled="!prefs.multi"
-            @click="emit('edit', undefined, active?.provider || 'codex', true)"
-          >
-            {{ t('添加账户') }}
-          </button>
-        </div>
+      <section v-if="inactiveProfiles.length" class="settings-page-card">
+        <h2 class="settings-group-header">{{ t('账户档案') }}</h2>
         <p v-if="!prefs.multi">{{ t('多账户已关闭，已有配置已保留。') }}</p>
-        <div v-for="a in config?.accounts.filter((a) => a.profile)" :key="a.id" class="row">
-          <button :disabled="!prefs.multi || !a.pinned" @click="choose(a)">
-            <img class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />{{ name(a) }}
-          </button>
+        <div v-for="a in inactiveProfiles" :key="a.id" class="row">
+          <img class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />
+          <span class="clip space" :title="name(a)">{{ name(a) }}</span>
           <button class="link push" @click="emit('edit', a)">{{ t('编辑') }}</button>
-          <button :title="t('删除')" @click="remove(a)">
-            <Trash2 />{{ missing?.id === a.id ? t('确认删除') : '' }}
-          </button>
         </div>
       </section>
     </template>
     <template v-else>
-      <div class="segments section-tabs">
+      <div v-if="page === 'system'" class="tabs section-tabs" :style="{ '--period-index': tab, '--period-count': systemTabs.length }">
+        <span class="tab-indicator" aria-hidden="true"></span>
         <button
-          v-for="(text, i) in menu[page]"
+          v-for="(text, i) in systemTabs"
           :key="text"
-          :class="{ selected: i === tab }"
+          class="tab"
+          :class="{ selected: i === tab, active: i === tab }"
+          :aria-pressed="i === tab"
           @click="tab = i"
         >
           {{ t(text) }}
         </button>
-        <button
-          v-if="page === 'desktop' && prefs.floating === 'light_ring'"
-          :class="{ selected: tab === 2 }"
-          @click="tab = 2"
-        >
-          {{ t('账户一览') }}
-        </button>
       </div>
       <!-- 让内容在独立视口里滚动，玻璃标签栏下不会再透出上一行文字。 -->
       <div class="settings-content" :key="page + tab">
-        <RingAccounts v-if="page === 'desktop' && tab === 2" @order-rings="emit('orderRings')" />
-        <template v-if="page === 'desktop' && tab === 0">
-          <section class="card">
-            <label
-              >{{ t('悬浮样式')
-              }}<select
-                :value="prefs.floating"
-                @change="
-                  save({
-                    floating: ($event.target as HTMLSelectElement).value as Preferences['floating'],
-                  })
-                "
-              >
-                <option v-for="[value, text] in styles" :value="value" :key="value">
-                  {{ t(text) }}
-                </option>
-              </select></label
-            >
-            <p>
-              {{
-                t(
-                  prefs.floating === 'ball'
-                    ? '悬停在悬浮球上时，滚动鼠标滚轮即可调整大小。'
-                    : prefs.floating === 'light_ring'
-                      ? '按住 Ctrl 滚动滚轮调整细环宽度。'
-                      : '从系统托盘打开面板。',
-                )
-              }}
-            </p>
+        <template v-if="page === 'collection'">
+          <section class="settings-page-card">
+            <label class="tm-ui-row settings-item">
+              <span class="settings-item-text">
+                <span class="settings-item-title">{{ t('刷新间隔') }}</span>
+                <small class="settings-item-desc">{{ t('只刷新已开启“显示”的额度账户。') }}</small>
+              </span>
+              <span class="with-unit">
+                <input class="tm-ui-input" type="number" min="5" max="86400" :value="prefs.interval" @change="update('interval', $event)" />
+                <small>{{ t('秒') }}</small>
+              </span>
+            </label>
           </section>
-          <RingSettings v-if="prefs.floating === 'light_ring'" />
-          <section v-for="[key, label, help] in floatingControls" :key="key" class="card">
-            <label class="entry"
-              ><span
-                ><h2>{{ t(label) }}</h2>
-                <small>{{ t(help) }}</small></span
-              ><input
-                class="switch"
-                type="checkbox"
-                :checked="prefs[key]"
-                @change="save({ [key]: !prefs[key] })"
-            /></label>
-          </section>
-        </template>
-        <template v-if="page === 'collection' && tab === 0">
-          <section class="card">
-            <label
-              >{{ t('刷新间隔')
-              }}<span class="with-unit"
-                ><input
-                  type="number"
-                  min="5"
-                  max="86400"
-                  :value="prefs.interval"
-                  @change="update('interval', $event)"
-                /><small>{{ t('秒') }}</small></span
-              ></label
-            >
-            <p>{{ t('仅自动采集已连接且开启“显示”的账户。') }}</p>
-          </section>
-          <CheckinSchedule class="card" />
-          <section class="card">
-            <label
-              >{{ t('分时统计间隔')
-              }}<span class="with-unit"
-                ><input
-                  type="number"
-                  min="1"
-                  max="60"
-                  :value="prefs.minute_interval || 5"
-                  @change="update('minute_interval', $event)"
-                /><small>{{ t('分钟') }}</small></span
-              ></label
-            >
-            <label
-              >{{ t('分时图表样式')
-              }}<select
-                :value="prefs.minute_chart || 'bar'"
-                @change="
-                  save({ minute_chart: ($event.target as HTMLSelectElement).value as 'line' | 'bar' })
-                "
-              >
-                <option value="bar">{{ t('柱状图') }}</option>
-                <option value="line">{{ t('折线图') }}</option>
-              </select></label
-            >
-          </section>
-        </template>
-        <template v-if="page === 'collection' && tab === 1">
-          <section v-for="[key, title, help] in alerts" :key="key" class="card">
-            <label class="entry"
-              ><span
-                ><h2>{{ t(title) }}</h2>
-                <small>{{ t(help) }}</small></span
-              ><input
-                class="switch"
-                type="checkbox"
-                :checked="prefs[key]"
-                @change="save({ [key]: !prefs[key] })"
-            /></label>
+          <section v-for="[key, title, help] in alerts" :key="key" class="settings-page-card">
+            <label class="tm-ui-row settings-item">
+              <span class="settings-item-text">
+                <span class="settings-item-title">{{ t(title) }}</span>
+                <small class="settings-item-desc">{{ t(help) }}</small>
+              </span>
+              <input class="tm-ui-checkbox settings-switch" type="checkbox" :checked="prefs[key]" @change="save({ [key]: !prefs[key] })" />
+            </label>
             <template v-if="key === 'alerts' && prefs.alerts">
-              <label
+              <label class="tm-ui-row settings-item"
                 >{{ t('剩余额度阈值（%）')
-                }}<input
+                }}<input class="tm-ui-input"
                   type="number"
                   min="1"
                   max="50"
                   :value="prefs.threshold"
                   @change="update('threshold', $event)"
               /></label>
-              <label
+              <label class="tm-ui-row settings-item"
                 >{{
                   t('剩余超过 {threshold}% 时提醒恢复').replace(
                     '{threshold}',
                     String(prefs.threshold + 5),
                   )
                 }}<input
-                  class="switch"
+                  class="tm-ui-checkbox settings-switch"
                   type="checkbox"
                   :checked="prefs.recovery"
                   @change="save({ recovery: !prefs.recovery })"
               /></label>
-              <label
+              <label class="tm-ui-row settings-item"
                 >{{ t('静默时段')
                 }}<input
-                  class="switch"
+                  class="tm-ui-checkbox settings-switch"
                   type="checkbox"
                   :checked="prefs.quiet"
                   @change="save({ quiet: !prefs.quiet })"
               /></label>
               <div class="row end" v-if="prefs.quiet">
-                <input
+                <input class="tm-ui-input"
                   type="time"
                   :value="prefs.quiet_start"
                   @change="update('quiet_start', $event)"
                 />{{ t('至')
-                }}<input type="time" :value="prefs.quiet_end" @change="update('quiet_end', $event)" />
+                }}<input class="tm-ui-input" type="time" :value="prefs.quiet_end" @change="update('quiet_end', $event)" />
               </div>
             </template>
           </section>
-          <section v-if="accounts.some((a) => a.provider === 'deepseek')" class="card">
-            <label
+          <section v-if="accounts.some((a) => a.provider === 'deepseek')" class="settings-page-card">
+            <label class="tm-ui-row settings-item"
               >{{ t('DeepSeek 峰谷提示') }}
               <input
                 type="checkbox"
-                class="switch"
+                class="tm-ui-checkbox settings-switch"
                 :checked="prefs.pricing.enabled"
                 @change="pricing({ enabled: !prefs.pricing.enabled })"
               />
             </label>
             <template v-if="prefs.pricing.enabled">
-              <div class="entry between" v-for="(times, i) in prefs.pricing.periods" :key="i">
+              <div class="tm-ui-row settings-item" v-for="(times, i) in prefs.pricing.periods" :key="i">
                 {{ t('高峰时段') }} {{ i + 1 }} · {{ t('北京时间') }}
                 <div class="row">
-                  <input
+                  <input class="tm-ui-input"
                     v-for="(v, j) in times"
                     :key="j"
                     type="time"
@@ -647,31 +264,32 @@ async function remove(a: Account) {
                   />
                 </div>
               </div>
-              <div class="segments">
+              <div class="segments weekdays">
                 <button
                   v-for="n in 7"
                   :key="n"
                   :class="{ selected: prefs.pricing.weekdays.includes(n - 1) }"
+                  :aria-pressed="prefs.pricing.weekdays.includes(n - 1)"
                   @click="toggleDay(n - 1)"
                 >
                   {{ weekday(n - 1) }}
                 </button>
               </div>
-              <div class="row">
-                <input type="date" :aria-label="t('开始日期')" v-model="fromDate" />{{ t('至') }}
-                <input type="date" :aria-label="t('结束日期')" v-model="toDate" />
-                <button class="action" @click="addDates()">{{ t('添加范围') }}</button>
+              <div class="row date-range">
+                <input class="tm-ui-input" type="date" :aria-label="t('开始日期')" v-model="fromDate" />{{ t('至') }}
+                <input class="tm-ui-input" type="date" :aria-label="t('结束日期')" v-model="toDate" />
+                <button class="tm-ui-button" @click="addDates()">{{ t('添加范围') }}</button>
               </div>
-              <label
+              <label class="tm-ui-row settings-item holidays"
                 >{{ t('空闲日期')
-                }}<input
+                }}<input class="tm-ui-input"
                   type="text"
                   :value="prefs.pricing.holidays"
                   placeholder="YYYY-MM-DD..YYYY-MM-DD"
                   @change="pricing({ holidays: ($event.target as HTMLInputElement).value })"
               /></label>
               <div class="row">
-                <button class="action" @click="addDates(true)">{{ t('载入 2026 官方节假日') }}</button>
+                <button class="tm-ui-button" @click="addDates(true)">{{ t('载入 2026 官方节假日') }}</button>
                 <button
                   class="link"
                   @click="invoke('holiday_notice', { language: documentLanguage() }).catch(notify)"
@@ -683,226 +301,73 @@ async function remove(a: Account) {
           </section>
         </template>
         <template v-if="page === 'system' && tab === 0">
-          <section class="card">
-            <label
-              >Language / {{ t('语言')
-              }}<select
-                aria-label="Language"
-                :value="prefs.language"
-                @change="save({ language: ($event.target as HTMLSelectElement).value })"
-              >
-                <option value="system">{{ t('跟随系统') }}</option>
-                <option value="zh-cn">简体中文</option>
-                <option value="zh-tw">繁體中文</option>
-                <option value="en">English</option>
-                <option value="ja">日本語</option>
-                <option value="ko">한국어</option>
-              </select></label
-            >
-          </section>
-          <section class="card">
-            <h2>{{ t('用量历史') }}</h2>
-            <small>{{ t('各平台用量长期保存在本机。清除不影响登录、平台账单、旧版历史和原始日志。') }}</small>
-            <label>{{ t('开始日期') }}
-              <input type="date" v-model="clearStart" :max="dayKey()" :disabled="confirming" />
+          <section class="settings-page-card">
+            <h2 class="settings-group-header">{{ t('用量历史') }}</h2>
+            <label class="tm-ui-row settings-item">{{ t('保留 Codex 本机日摘要') }}
+              <input type="checkbox" class="tm-ui-checkbox settings-switch" :checked="prefs.codex_archive !== false"
+                @change="save({ codex_archive: ($event.target as HTMLInputElement).checked })" />
             </label>
-            <label>{{ t('结束日期') }}
-              <input type="date" v-model="clearEnd" :min="clearStart" :max="dayKey()" :disabled="confirming" />
+            <small>{{ t('关闭后暂停更新，保留已保存的摘要。仅保留可识别的会话用量，不含原文。') }}</small>
+            <small>{{ t('开启时，仪表盘还会在本机缓存一份按工具和日期汇总的用量与费用，加快重启后的首次显示。不含工作区和会话名称。') }}</small>
+            <small>{{ t('额度实测保留近 14 天。清除包含账户面板记录、Codex 额度实测和所有目录的日摘要，不影响平台账单、预估或原始日志。') }}</small>
+            <label class="tm-ui-row settings-item">{{ t('开始日期') }}
+              <input class="tm-ui-input" type="date" v-model="clearStart" :max="dayKey()" :disabled="confirming" />
+            </label>
+            <label class="tm-ui-row settings-item">{{ t('结束日期') }}
+              <input class="tm-ui-input" type="date" v-model="clearEnd" :min="clearStart" :max="dayKey()" :disabled="confirming" />
             </label>
             <small v-if="clearEnd && clearStart > clearEnd">{{ t('开始日期不能晚于结束日期。') }}</small>
             <template v-if="confirming">
-              <small>{{ t('将永久清除所有已缓存账户在所选日期内的记录（含首尾两天），这些日期不再采集。') }}</small>
+              <small>{{ t('将永久清除以上记录（含首尾两天），这些日期不会重新写入历史。') }}</small>
               <div class="row end">
-                <button class="outline" :disabled="clearing" @click="confirming = false">{{ t('取消') }}</button>
+                <button class="tm-ui-button" :disabled="clearing" @click="confirming = false">{{ t('取消') }}</button>
                 <button class="primary danger" :disabled="clearing" @click="clearHistory">{{ t('确认清除') }}</button>
               </div>
             </template>
             <div v-else class="row end">
-              <button class="outline" :disabled="!clearValid" @click="confirming = true">
+              <button class="tm-ui-button" :disabled="!clearValid" @click="confirming = true">
                 <Trash2 />{{ t('清除数据') }}
               </button>
             </div>
           </section>
-          <section class="card" v-if="location">
-            <h2>{{ t('应用数据目录') }}</h2>
-            <input type="text" :value="location.pending || location.current" readonly />
+          <section class="settings-page-card" v-if="location">
+            <h2 class="settings-group-header">{{ t('应用数据目录') }}</h2>
+            <input class="tm-ui-input" type="text" :aria-label="t('应用数据目录')" :value="location.pending || location.current" readonly />
             <small>{{ location.error || t('更改后需重启，迁移完成前不会删除原目录。') }}</small>
             <div class="row end">
-              <button class="outline" @click="migrate(false, true)">{{ t('恢复默认目录') }}</button>
-              <button class="action" @click="migrate(false)">{{ t('选择…') }}</button>
-              <button v-if="location.pending" class="outline" @click="migrate(true)">
+              <button class="tm-ui-button" @click="migrate(false, true)">{{ t('恢复默认目录') }}</button>
+              <button class="tm-ui-button" @click="migrate(false)">{{ t('选择…') }}</button>
+              <button v-if="location.pending" class="tm-ui-button" @click="migrate(true)">
                 {{ t('取消迁移') }}
               </button>
             </div>
           </section>
         </template>
-        <template v-if="(page === 'system' || page === 'desktop') && tab === 1">
-          <Extensions :pets="page === 'desktop'" />
-          <template v-if="page === 'system'">
-            <details class="card">
-              <summary>{{ t('来源与许可') }}</summary>
-              <pre>{{ [appLicense, iconsNotes, iconsLicense, petNotes].join('\n') }}</pre>
-            </details>
-          </template>
+        <template v-if="page === 'system' && tab === 1">
+          <Extensions :pets="false" />
+          <details class="settings-page-card">
+            <summary class="main-view-link">{{ t('来源与许可') }}</summary>
+            <pre>{{ [appLicense, 'Token Monitor v0.111.0', themeLicense, iconsNotes, iconsLicense, petNotes].join('\n') }}</pre>
+          </details>
         </template>
       </div>
     </template>
   </div>
 </template>
 <style scoped>
-.home {
-  gap: 16px;
-}
-.settings-page .platform-home {
-  gap: 12px;
-}
-.platform-home p {
-  margin-top: 2px;
-}
-.chips {
+.weekdays { height: auto; }
+.weekdays button { flex: 1; padding: 4px 1px; font-size: .625rem; }
+.holidays input { flex: 1; min-width: 110px; }
+.date-range input { flex: 1 1 110px; }
+.date-range button { margin-left: auto; }
+.logo { width: 16px; height: 16px; }
+.with-unit {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   gap: 6px;
 }
-.chips .chip {
-  font-size: 11px;
-  padding-inline: 11px;
-  flex-shrink: 1;
-  min-width: 0;
-}
-.chips .logo {
-  width: 14px;
-  height: 14px;
-}
-.section > p {
-  margin: 0 4px 6px;
-}
-.section .card {
-  padding: 0;
-  gap: 0;
-}
-.home-link {
-  justify-content: start;
-  gap: 12px;
-  padding: 0 16px;
-  height: 62px;
-  position: relative;
-  text-align: left;
-}
-.home-link + .home-link:before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 64px;
-  right: 16px;
-  height: 1px;
-  background: var(--line);
-}
-.home-link .tile {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  flex-shrink: 0;
-  color: var(--tile);
-  background: color-mix(in srgb, var(--tile) 13%, transparent);
-  border-radius: 9px;
-}
-[data-theme='light'] .tile {
-  filter: saturate(1.3) brightness(0.75);
-}
-.tile svg {
-  width: 19px;
-  height: 19px;
-  stroke-width: 1.5;
-}
-.home-link > svg {
-  width: 12px;
-  opacity: 0.75;
-}
-.description b,
-.description small {
-  display: block;
-}
-.description b {
-  font-size: 14px;
-  line-height: 20px;
-  margin-bottom: 2px;
-}
-.themes button {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  height: 72px;
-  background: var(--control);
-  min-width: 0;
-}
-.themes button.selected {
-  background: var(--selected);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, var(--stroke));
-  color: var(--value);
-}
-.themes span {
-  height: 24px;
-  width: 46px;
-  border: 1px solid #9299a4;
-  background: #e5e9f0;
-  border-radius: 3px;
-  padding: 5px 3px 3px;
-  display: flex;
-  gap: 2px;
-}
-.themes span.dark {
-  background: #232937;
-}
-.themes span.system {
-  background: linear-gradient(to right, #e5e9f0 50%, #232937 50%);
-}
-.themes i {
-  flex: 1;
-  background: #ffffffb0;
-  border: 1px solid #98a3b081;
-  border-radius: 2px;
-}
-.themes i + i {
-  max-width: 10px;
-  background: #9eacc16e;
-}
-.themes .dark i {
-  background: #78829670;
-}
-.palettes {
-  gap: 14px;
-}
-.palettes button {
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border-radius: 50%;
-}
-.palettes .picked {
-  outline: 1.5px solid var(--value);
-  outline-offset: 3px;
-}
-.palettes input[type='text'] {
-  width: 98px;
-}
-.palettes input[type='color'] {
-  width: 35px;
-  padding: 0;
-  cursor: pointer;
-  border-radius: 8px;
-}
-input[type='range'] {
-  width: 54%;
-}
-.with-unit {
-  position: relative;
-}
-.with-unit small {
-  position: absolute;
-  left: 56px;
-  top: 8px;
-  pointer-events: none;
-}
+.with-unit input { width: 72px; text-align: right; }
 summary {
   cursor: pointer;
 }

@@ -2,12 +2,16 @@
 import { computed, ref, watch } from 'vue'
 import { t } from '../i18n'
 import { tokens } from '../metrics'
-import { chartType, interval } from '../state'
-import { activitySeries, hitRate, series, timeLabel } from '../activity'
+import { chartType as savedChartType, interval as savedInterval } from '../state'
+import { activitySeries, hitRate, intervalLabel, series, timeLabel } from '../activity'
 import type { ActivityRow } from '../types'
 
 const props = defineProps<{
-  rows: ActivityRow[]
+  rows?: ActivityRow[]
+  prepared?: ReturnType<typeof activitySeries>
+  intervalMinutes?: number
+  chartStyle?: 'line' | 'bar'
+  modelName?: string
   speed: boolean
   local: boolean
   estimated: boolean
@@ -15,13 +19,17 @@ const props = defineProps<{
   failed: boolean
   currency: string
 }>()
+const emit = defineEmits<{ selectModel: [name: string] }>()
+// 独立仪表盘没有主窗的账户状态，复用它已按日期和筛选项分好的数据。
+const interval = computed(() => props.intervalMinutes ?? savedInterval.value)
+const chartType = computed(() => props.chartStyle ?? savedChartType.value)
 const selected = ref('')
 const labels = { read: '命中缓存', miss: '未命中', output: '输出' }
 const enabled = ref({ read: true, miss: true, output: true })
 const visible = computed(() => series.filter((k) => enabled.value[k]))
-const data = computed(() => activitySeries(props.rows, interval.value))
+const data = computed(() => props.prepared ?? activitySeries(props.rows ?? [], interval.value))
 const model = computed(
-  () => data.value.models.find((m) => m.name === selected.value) || data.value.models[0],
+  () => data.value.models.find((m) => m.name === (props.modelName ?? selected.value)) || data.value.models[0],
 )
 const points = computed(() => (props.speed ? model.value?.points || [] : data.value.points))
 const count = computed(() => points.value.length)
@@ -45,14 +53,11 @@ const ticks = computed(() => {
 })
 const tickStep = computed(() => Math.max(1, Math.ceil(size.value / (props.speed ? 5 : 7))))
 const barWidth = computed(() => Math.min(70, (3600 * size.value) / (props.speed ? 295 : 370)) + '%')
-const tip = ref({ left: '0px', bottom: '0px' })
+const tip = ref({ left: '0px', transform: '' })
 const rangeText = computed(() => {
   const p = hovered.value
   if (!p) return ''
-  return (
-    timeLabel(p.minute) +
-    (interval.value > 1 ? '–' + timeLabel(Math.min(1439, p.minute + interval.value - 1)) : '')
-  )
+  return intervalLabel(p.minute, interval.value)
 })
 const ma = computed(() =>
   current.value >= 4
@@ -123,7 +128,8 @@ function hover(e: PointerEvent, i: number) {
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
   tip.value = {
     left: Math.max(6, Math.min(innerWidth - 242, rect.left + rect.width / 2 - 118)) + 'px',
-    bottom: innerHeight - rect.top + 5 + 'px',
+    // 仪表盘顶部空间较少，按提示框自身高度上移时留出 6px，避免首行被裁掉。
+    transform: `translateY(max(6px, ${rect.top - 5}px - 100%))`,
   }
 }
 // 移动提示框不会改变折线，只有可见序列、区间或数据变化才重建路径。
@@ -159,7 +165,7 @@ const lines = computed(() =>
           v-for="m in data.models"
           :key="m.name"
           :aria-pressed="m === model"
-          @click="selected = m.name"
+          @click="selected = m.name; emit('selectModel', m.name)"
           :title="m.name"
         >
           <i></i><span class="clip">{{ m.name }}</span>
@@ -464,7 +470,7 @@ const lines = computed(() =>
   background: var(--control);
 }
 .slot .stack {
-  background: var(--accent);
+  background: var(--chart-color, var(--accent));
   flex-shrink: 0;
 }
 .slot .stack:first-of-type {
@@ -479,7 +485,7 @@ const lines = computed(() =>
   border-radius: 2px 2px 0 0;
 }
 .speed-bar {
-  background: var(--accent);
+  background: var(--chart-color, var(--accent));
 }
 .tick {
   position: absolute;
@@ -495,7 +501,7 @@ const lines = computed(() =>
   overflow: visible;
 }
 .bars path {
-  stroke: var(--accent);
+  stroke: var(--chart-color, var(--accent));
   stroke-width: 1.5;
   fill: none;
 }
@@ -504,7 +510,7 @@ const lines = computed(() =>
   height: 4px;
   width: 4px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--chart-color, var(--accent));
   transform: translateY(50%);
 }
 .stack.read,
@@ -528,7 +534,7 @@ path.miss,
   touch-action: none;
 }
 .navigator > i {
-  background: var(--accent);
+  background: var(--chart-color, var(--accent));
   opacity: 0.38;
   flex: 1;
 }
@@ -556,6 +562,7 @@ path.miss,
 }
 .usage-tip {
   position: fixed;
+  top: 0;
   z-index: 15;
   pointer-events: none;
   display: grid;

@@ -361,6 +361,34 @@ mod tests {
         assert_eq!(config.accounts[0].name, "one");
     }
     #[test]
+    fn import_is_idempotent_for_every_overlapping_account_selection() {
+        let subset = |mask| {
+            (0..4)
+                .filter(|i| mask & (1 << i) != 0)
+                .map(|i| (format!("fixture-{i}"), format!("account-{i}")))
+                .collect::<BTreeMap<_, _>>()
+        };
+        for first in 0u32..16 {
+            for second in 0u32..16 {
+                let mut config = Config::default();
+                import(&mut config, &subset(first));
+                assert_eq!(
+                    import(&mut config, &subset(second)),
+                    (second & !first).count_ones() as usize
+                );
+                assert_eq!(import(&mut config, &subset(first | second)), 0);
+                let restored = config
+                    .accounts
+                    .iter()
+                    .map(|a| (a.fields["CC_SWITCH_ACCOUNT_ID"].clone(), a.name.clone()))
+                    .collect::<BTreeMap<_, _>>();
+                assert_eq!(restored.len(), config.accounts.len());
+                assert_eq!(restored, subset(first | second));
+            }
+        }
+    }
+
+    #[test]
     fn tiers_and_bridge_target_are_validated() {
         let result =
             parse(&json!({"success":true,"tiers":[{"name":"seven_day","utilization":47}]}))

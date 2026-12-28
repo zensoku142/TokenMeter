@@ -1,0 +1,67 @@
+/* TokenMeter v2.1.0 的材质。只给底层加染色和颗粒，文字、图表和背景图各自合成。 */
+:root[data-frosted] {
+  --frosted-base: rgba(var(--glass-rgb), var(--frosted-preview, var(--surface-alpha)));
+  --frosted-edge: light-dark(#ffffffb3, #ffffff33);
+  --frosted-card: light-dark(#ffffff85, #ffffff0f);
+  --frosted-line: light-dark(#17182414, #ffffff1a);
+  --frosted-selected: light-dark(#fffffff2, #ffffff38);
+  --frosted-noise: .025;
+  --dash-card-bg: var(--frosted-card);
+  --dash-card-border: transparent;
+  --dash-card-shadow: inset 0 1px 0 #ffffff1c, inset 0 0 0 1px var(--frosted-line), 0 2px 7px #0000000a;
+}
+:root[data-frosted]:is([data-backdrop="basic"], [data-backdrop="transparent"]) {
+  --frosted-card: light-dark(#ffffff94, #42485357);
+  --frosted-edge: light-dark(#cbd1d9, #424852);
+  --frosted-noise: .04;
+  --dash-card-shadow: inset 0 0 0 1px var(--frosted-line);
+}
+:root[data-frosted] body {
+  background: transparent;
+}
+/* 选中的页签沿用旧版的亮底和高对比文字，蓝色留给轮廓与可操作控件。 */
+:root[data-frosted] :is(.seg-indicator, .tab-indicator, .theme-preset-chip.active) {
+  background: var(--frosted-selected);
+}
+:root[data-frosted] :is(.tab, .dash-tab, .seg-btn, .range-btn, .theme-preset-chip).active {
+  color: var(--number);
+}
+:root[data-frosted] :is(.shell, .dash-shell) {
+  isolation: isolate;
+  background: var(--frosted-base);
+  box-shadow: inset 0 0 0 1px var(--frosted-edge);
+}
+:root[data-frosted][data-backdrop="glass"] :is(.shell, .dash-shell) {
+  background-image:
+    linear-gradient(153deg, #ffffff1c, transparent 32%, #ffffff03 70%, #ffffff0e),
+    linear-gradient(transparent 55%, #0909180a);
+  box-shadow: inset 0 1px 0 #ffffff45, inset 0 0 0 1px var(--frosted-edge), inset 0 0 22px #ffffff08;
+}
+:root[data-frosted] :is(.shell, .dash-shell)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: var(--frosted-noise);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='150'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.86' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.85'/%3E%3C/svg%3E");
+}
+:root[data-frosted] .settings-section-details-inner > :is(.settings-page-card, .settings-subgroup),
+:root[data-frosted] .meter-page .settings-page-card {
+  background-color: var(--frosted-card);
+  border-color: transparent;
+  box-shadow: var(--dash-card-shadow);
+}
+:root[data-frosted][data-backdrop="glass"] :is(.dash-glass-card, .dash-cards, .settings-section-details-inner > .settings-subgroup, .meter-page .settings-page-card) {
+  background-image: linear-gradient(145deg, #ffffff0c, transparent 58%);
+}
+/* 跟随主窗时，大窗也使用单独的图片层，避免磨砂背景被图片覆盖。 */
+:root[data-frosted][data-wallpaper] .dash-shell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--wallpaper) center / cover no-repeat;
+  opacity: var(--image-opacity, .28);
+}

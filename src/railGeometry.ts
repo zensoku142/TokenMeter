@@ -1,58 +1,101 @@
-// 以 Qt 版的二次曲线同时裁剪 WebView 和 Windows 磨砂层。内部用相对坐标，避免 DPI 取整后错位。
+// WebView、Windows 磨砂层和点击区域共用相对坐标，避免 DPI 取整后错位。
 export type Edge = 'left' | 'right' | 'top' | 'bottom' | ''
 export type RingTarget = { id: string; top: number; centerX?: number }
 type WorkArea = { position: { x: number; y: number }; size: { width: number; height: number } }
 export function horizontalRail(edge: Edge) {
   return edge === 'top' || edge === 'bottom'
 }
-export function railOutline(w: number, h: number, edge: Edge): number[][] {
-  // 横排只交换轮廓坐标，图标和文字仍正向显示。
-  if (horizontalRail(edge))
-    return railOutline(h, w, edge === 'top' ? 'left' : 'right').map(([x, y]) => [y, x])
+
+export type Bubble = { side: Exclude<Edge, ''>; width: number; height: number; anchor: number }
+
+// Token Monitor v0.111.0 edgeDock/shapes.js 的三次曲线。横排只交换坐标轴。
+// 每段保留首尾，四段共 52 点，与自由悬浮的轮廓一一对应，转向时可直接插值。
+function curves(width: number, height: number, side: Edge) {
+  const horizontal = horizontalRail(side)
+  const w = horizontal ? height : width
+  const h = horizontal ? width : height
   const points: number[][] = []
-  const radius = Math.min(20, (w - 4) / 2)
-  function point(x: number, y: number) {
-    points.push([edge === 'left' ? 1 - x / w : x / w, y / h])
-  }
-  function curve(x: number, y: number, cx: number, cy: number, ex: number, ey: number) {
+  function curve(x0: number, y0: number, ax: number, ay: number, bx: number, by: number, x1: number, y1: number) {
     for (let i = 0; i <= 12; i++) {
-      const t = i / 12,
-        s = 1 - t
-      point(s * s * x + 2 * s * t * cx + t * t * ex, s * s * y + 2 * s * t * cy + t * t * ey)
+      const t = i / 12, s = 1 - t
+      const x = (s ** 3 * x0 + 3 * s * s * t * ax + 3 * s * t * t * bx + t ** 3 * x1) / w
+      const y = (s ** 3 * y0 + 3 * s * s * t * ay + 3 * s * t * t * by + t ** 3 * y1) / h
+      const across = side === 'left' || side === 'top' ? 1 - x : x
+      points.push(horizontal ? [y, across] : [across, y])
     }
   }
-  const r = radius + 2
-  if (!edge) {
-    // 自由悬浮时四角为圆弧，贴边后才改成与屏幕相接的二次曲线。
-    const corners = [
-      [w - r, r],
-      [w - r, h - r],
-      [r, h - r],
-      [r, r],
-    ]
-    corners.forEach(([cx, cy], index) => {
-      for (let i = 0; i <= 12; i++) {
-        const angle = ((index - 1 + i / 12) * Math.PI) / 2
-        point(cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius)
-      }
-    })
+  return { w, h, points, curve }
+}
+
+export function bubbleOutline({ side, width, height, anchor }: Bubble): number[][] {
+  const { w, h, points, curve } = curves(width, height, side)
+  const tail = Math.min(12, w / 2)
+  const body = w - tail
+  const r = Math.min(18, h / 2, body / 2)
+  const neck = Math.min(18, h / 2 - r)
+  const y = Math.max(r + neck, Math.min(h - r - neck, anchor))
+  const arc = r * 0.448
+  curve(0, r, 0, arc, arc, 0, r, 0)
+  curve(body - r, 0, body - arc, 0, body, arc, body, r)
+  curve(body, y - neck, body, y - neck * .4, body + tail / 2, y - 1.5, w - 1, y)
+  curve(w - 1, y, body + tail / 2, y + 1.5, body, y + neck * .4, body, y + neck)
+  curve(body, h - r, body, h - arc, body - arc, h, body - r, h)
+  curve(r, h, arc, h, 0, h - arc, 0, h - r)
+  return points
+}
+
+export const railWidth = 64
+export const railShoulder = 28
+
+export function railOutline(width: number, height: number, edge: Edge): number[][] {
+  if (edge) {
+    // 移植 railCommands 的贴边路径，凹弧在屏幕边缘垂直收尾，另一端与圆角相切。
+    const { w, h, points, curve } = curves(width, height, edge)
+    const s = Math.min(railShoulder, h / 2)
+    const spread = Math.min(w * 0.53, w - 20)
+    const r = Math.max(0, Math.min(20, (h - 2 * s) / 2, w - spread))
+    const arc = r * 0.448
+    curve(w, 0, w, s * 0.76, w * 0.75, s, w - spread, s)
+    curve(r, s, arc, s, 0, s + arc, 0, s + r)
+    curve(0, h - s - r, 0, h - s - arc, arc, h - s, r, h - s)
+    curve(w - spread, h - s, w * 0.75, h - s, w, h - s * 0.76, w, h)
     return points
   }
-  const top = 14,
-    bottom = h - top
-  curve(w, 0, w, top, w - top, top)
-  curve(r, top, 2, top, 2, top + radius)
-  curve(2, bottom - radius, 2, bottom, r, bottom)
-  curve(w - top, bottom, w, bottom, w, h)
+  // 自由悬浮的四角仍然内缩，给抗锯齿留出空间。
+  const points: number[][] = []
+  const radius = Math.min(20, (width - 4) / 2)
+  const r = radius + 2
+  const corners = [
+    [width - r, r],
+    [width - r, height - r],
+    [r, height - r],
+    [r, r],
+  ]
+  corners.forEach(([cx, cy], index) => {
+    for (let i = 0; i <= 12; i++) {
+      const angle = ((index - 1 + i / 12) * Math.PI) / 2
+      points.push([(cx + Math.cos(angle) * radius) / width, (cy + Math.sin(angle) * radius) / height])
+    }
+  })
   return points
+}
+
+// edgeDock/geometry.js 的贴侧布局。上下停靠保留任务入口宽度，自由悬浮保留原有尺寸。
+export function railLayout(width: number, edge: Edge) {
+  const horizontal = horizontalRail(edge)
+  const side = !!edge && !horizontal
+  return {
+    padding: edge ? railShoulder + 4 : 8,
+    cell: horizontal ? width - 4 : side ? 70 : 62,
+    gap: side ? 2 : 8,
+  }
 }
 
 // 切换方向前就需要新尺寸，不能用上一次布局的 DOM 高度计算横排宽度。
 export function railSize(width: number, count: number, edge: Edge) {
-  const gaps = Math.max(0, count - 1) * 8
-  return horizontalRail(edge)
-    ? { width: (width - 4) * count + gaps + 44, height: 62 + 16 }
-    : { width, height: 62 * count + gaps + (edge ? 44 : 16) }
+  const { padding, cell, gap } = railLayout(width, edge)
+  const length = 2 * padding + cell * count + Math.max(0, count - 1) * gap
+  return horizontalRail(edge) ? { width: length, height: 78 } : { width, height: length }
 }
 
 // 从设置选边时居中；恢复坐标、改变宽度或增减账户时保留沿边位置。

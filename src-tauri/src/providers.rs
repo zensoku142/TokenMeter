@@ -346,6 +346,15 @@ pub struct Source<'a> {
     pub scope: String,
 }
 impl<'a> Source<'a> {
+    // 令牌轮换不应切断同一账户的曲线。身份缺失时沿用原有凭据缓存的隔离边界。
+    pub(crate) fn codex_history_key(&self, id: &str) -> String {
+        let identity = ["ACCOUNT", "CC_SWITCH_ACCOUNT_ID"]
+            .into_iter()
+            .find_map(|field| self.fields.get(field).filter(|s| !s.is_empty()))
+            .unwrap_or(&self.scope);
+        format!("{:x}", Sha256::digest(format!("codex\0{id}\0{identity}")))
+    }
+
     pub fn resolve(account: &Account, current: &'a dyn Fn() -> bool) -> Result<Self> {
         Self::prepare(account, account.values(), current)
     }
@@ -1030,6 +1039,27 @@ mod tests {
             assert_eq!(quota_request(|| once.take().unwrap()), Err(code));
         }
     }
+    #[test]
+    fn codex_history_follows_account_not_rotating_access_token() {
+        let mut source = Source {
+            provider: "codex".into(),
+            fields: Fields::from([("ACCOUNT".into(), "test-owner".into())]),
+            current: &|| true,
+            snapshot: None,
+            scope: "first".into(),
+        };
+        let original = source.codex_history_key("slot");
+        source.scope = "next".into();
+        assert_eq!(source.codex_history_key("slot"), original);
+        assert_ne!(source.codex_history_key("another-slot"), original);
+        source.fields.insert("ACCOUNT".into(), "other-owner".into());
+        assert_ne!(source.codex_history_key("slot"), original);
+        source.fields.clear();
+        let anonymous = source.codex_history_key("slot");
+        source.scope = "different".into();
+        assert_ne!(source.codex_history_key("slot"), anonymous);
+    }
+
     #[test]
     fn codex_windows_do_not_treat_missing_as_full() {
         let mut r = Reading::default();

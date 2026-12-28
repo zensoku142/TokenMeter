@@ -40,8 +40,10 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 
 [Files]
-; 只安装 Tauri 已内嵌前端的主程序，保留旧版数据目录和独立扩展。
+; 主程序及固定版本的离线采集工具，保留旧版数据目录和独立扩展。
 Source: "..\..\dist\TokenMeter\TokenMeter.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\TokenMeter\tokscale.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\TokenMeter\tokscale-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
 ; 旧试用包误带入了第三方 ICU。普通覆盖安装不会删除遗留 DLL，必须清理这些精确路径，不能触碰 data。

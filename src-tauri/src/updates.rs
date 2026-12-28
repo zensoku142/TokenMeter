@@ -106,20 +106,17 @@ fn select(releases: Vec<Release>, pet: bool, preview: bool) -> Option<Release> {
         .map(|(_, r)| r)
 }
 fn checksum(list: &str, name: &str) -> Result<String> {
-    let hashes: Vec<_> = list
-        .lines()
-        .filter_map(|line| {
-            let (hash, path) = line.trim().split_once(char::is_whitespace)?;
-            (path.trim_start().trim_start_matches('*') == name
-                && hash.len() == 64
-                && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| hash.to_ascii_lowercase())
-        })
-        .collect();
-    if hashes.len() != 1 {
-        return Err("校验清单缺少唯一的安装包摘要".into());
+    let mut hashes = list.lines().filter_map(|line| {
+        let (hash, path) = line.trim().split_once(char::is_whitespace)?;
+        (path.trim_start().trim_start_matches('*') == name
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(hash)
+    });
+    match (hashes.next(), hashes.next()) {
+        (Some(hash), None) => Ok(hash.to_ascii_lowercase()),
+        _ => Err("校验清单缺少唯一的安装包摘要".into()),
     }
-    Ok(hashes[0].clone())
 }
 fn hash_file(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path).map_err(|_| "无法打开校验文件")?;
@@ -415,9 +412,21 @@ mod tests {
     }
     #[test]
     fn ambiguous_checksum_is_rejected() {
-        let line = format!("{} *test.exe\n", "a".repeat(64));
-        assert!(checksum(&line, "test.exe").is_ok());
-        assert!(checksum(&line.repeat(2), "test.exe").is_err());
-        assert!(checksum(&line, "t.exe").is_err())
+        let hash = "aB".repeat(32);
+        for sep in [" ", " *", "\t", "  *"] {
+            let line = format!("{hash}{sep}test.exe\r\n");
+            for copies in 0..=4 {
+                let list = format!(
+                    "{hash} other.exe\n{}{} test.exe\n",
+                    line.repeat(copies),
+                    &hash[..63]
+                );
+                assert_eq!(
+                    checksum(&list, "test.exe").ok(),
+                    (copies == 1).then(|| hash.to_lowercase())
+                );
+                assert!(checksum(&list, "t.exe").is_err());
+            }
+        }
     }
 }

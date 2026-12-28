@@ -5,6 +5,9 @@ export const series = ['read', 'miss', 'output'] as const
 export function timeLabel(minute: number) {
   return String(Math.floor(minute / 60)).padStart(2, '0') + ':' + String(minute % 60).padStart(2, '0')
 }
+export function intervalLabel(minute: number, interval: number) {
+  return timeLabel(minute) + (interval > 1 ? '–' + timeLabel(Math.min(1439, minute + interval - 1)) : '')
+}
 export function hitRate(hit: number, miss: number) {
   return hit + miss ? ((100 * hit) / (hit + miss)).toFixed(1) + '%' : '--'
 }
@@ -75,6 +78,8 @@ export function activitySeries(rows: ActivityRow[], interval: number) {
     .sort(([a, one], [b, two]) => two.output - one.output || a.localeCompare(b))
     .map(([name, g]) => ({
       name,
+      output: g.output,
+      ms: g.ms,
       avg: (g.output * 1000) / g.ms,
       peak: g.peak,
       points: chronological(g.points),

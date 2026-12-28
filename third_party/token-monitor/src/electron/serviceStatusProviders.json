@@ -1,0 +1,82 @@
+[
+  {
+    "id": "claude",
+    "label": "Claude",
+    "pageUrl": "https://status.claude.com",
+    "summaryUrl": "https://status.claude.com/api/v2/summary.json"
+  },
+  {
+    "id": "openai",
+    "label": "OpenAI",
+    "pageUrl": "https://status.openai.com",
+    "summaryUrl": "https://status.openai.com/api/v2/summary.json"
+  },
+  {
+    "id": "opencode",
+    "label": "OpenCode",
+    "pageUrl": "https://status.opencode.ai",
+    "summaryUrl": "https://status.opencode.ai/api/status",
+    "summaryFormat": "opencode-json"
+  },
+  {
+    "id": "cursor",
+    "label": "Cursor",
+    "pageUrl": "https://status.cursor.com",
+    "summaryUrl": "https://status.cursor.com/api/v2/summary.json"
+  },
+  {
+    "id": "factory",
+    "label": "Factory Droid",
+    "pageUrl": "https://status.factory.ai",
+    "summaryUrl": "https://status.factory.ai/api/v2/summary.json"
+  },
+  {
+    "id": "kimi",
+    "label": "Kimi",
+    "pageUrl": "https://status.moonshot.cn",
+    "summaryUrl": "https://status.moonshot.cn/api/v2/summary.json"
+  },
+  {
+    "id": "github",
+    "label": "Copilot",
+    "pageUrl": "https://www.githubstatus.com",
+    "summaryUrl": "https://www.githubstatus.com/api/v2/summary.json",
+    "componentIds": [
+      "pjmpxvq2cmr2",
+      "cnnb39dkkk82"
+    ]
+  },
+  {
+    "id": "zed",
+    "label": "Zed",
+    "pageUrl": "https://status.zed.dev",
+    "summaryUrl": "https://status.zed.dev/v3/summary.json",
+    "summaryFormat": "instatus"
+  },
+  {
+    "id": "deepseek",
+    "label": "DeepSeek",
+    "pageUrl": "https://status.deepseek.com",
+    "summaryUrl": "https://status.deepseek.com/feed.atom",
+    "summaryFormat": "atom-feed"
+  },
+  {
+    "id": "devin",
+    "label": "Devin",
+    "pageUrl": "https://www.devinstatus.com",
+    "summaryUrl": "https://www.devinstatus.com/api/v2/summary.json"
+  },
+  {
+    "id": "minimax",
+    "label": "MiniMax (China)",
+    "pageUrl": "https://status.minimaxi.com",
+    "summaryUrl": "https://status.minimaxi.com/api/v2/summary.json"
+  },
+  {
+    "id": "minimax-intl",
+    "label": "MiniMax (International)",
+    "pageUrl": "https://status.minimax.io",
+    "summaryUrl": "https://status.minimax.io/feed.atom",
+    "summaryFormat": "atom-feed"
+  }
+]

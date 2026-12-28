@@ -12,6 +12,12 @@ use tauri::State;
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
 struct Point {
     tokens: u64,
+    // 费用桶以及旧缓存的默认零都不能证明平台确实报告了零用量。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reported_tokens: bool,
+    // DeepSeek 的用量和费用分两个接口返回。缺少费用桶不能当作平台明确返回零元。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reported_cost: bool,
     read: u64,
     output: u64,
     cost: f64,
@@ -22,6 +28,8 @@ struct Point {
 
 impl Point {
     fn add(&mut self, other: &Self) {
+        self.reported_tokens |= other.reported_tokens;
+        self.reported_cost |= other.reported_cost;
         self.tokens += other.tokens;
         self.read += other.read;
         self.output += other.output;
@@ -138,8 +146,16 @@ impl History {
                 let mut row = Point::default();
                 if cost {
                     row.cost = number(&b["cost"]).ok_or(INVALID)?;
+                    row.reported_cost = true;
                 } else {
                     let usage = &b["usage"];
+                    row.reported_tokens = [
+                        "PROMPT_CACHE_HIT_TOKEN",
+                        "PROMPT_CACHE_MISS_TOKEN",
+                        "RESPONSE_TOKEN",
+                    ]
+                    .iter()
+                    .all(|key| number(&usage[key]) == Some(0.));
                     let n = |key: &str| number(&usage[key]).unwrap_or_default() as u64;
                     row.read = n("PROMPT_CACHE_HIT_TOKEN");
                     row.output = n("RESPONSE_TOKEN");
@@ -201,6 +217,8 @@ impl History {
         };
         let row = Point {
             tokens,
+            reported_tokens: false,
+            reported_cost: true,
             read,
             output,
             cost,
@@ -307,6 +325,7 @@ impl Source<'_> {
                     output,
                     tokens: read + output + n("inputMissToken"),
                     cost: number(&row["consumedAmount"]).ok_or(INVALID)?,
+                    reported_cost: true,
                     ..Default::default()
                 };
                 history.record(date(&row["date"])?, text(&row["model"]), &point);
@@ -560,18 +579,26 @@ fn cached_history(db: &Connection, scope: &str) -> Result<Option<History>> {
 
 fn read_billing<T: serde::de::DeserializeOwned>(db: &Connection, scope: &str) -> Result<Option<T>> {
     use rusqlite::OptionalExtension;
-    db.query_row("SELECT payload FROM billing WHERE scope=?", [scope], |r| {
-        r.get::<_, String>(0)
-    })
-    .optional()
-    .map_err(|_| CACHE_ERROR)?
-    .map(|s| serde_json::from_str(&s).map_err(|_| CACHE_ERROR))
-    .transpose()
+    // 每个账户可有一整年分钟明细。直接在 SQLite 行的生命周期内解析，避免复制整份 JSON。
+    db.prepare_cached("SELECT payload FROM billing WHERE scope=?")
+        .map_err(|_| CACHE_ERROR)?
+        .query_row([scope], |row| {
+            Ok(row
+                .get_ref(0)?
+                .as_str()
+                .map_err(|_| CACHE_ERROR)
+                .and_then(|s| serde_json::from_str(s).map_err(|_| CACHE_ERROR)))
+        })
+        .optional()
+        .map_err(|_| CACHE_ERROR)?
+        .transpose()
 }
 
 // 总览不反序列化逐笔活动和分钟明细。只取当前登录对应的日快照，旧档案不参与累加。
 #[derive(Deserialize)]
 struct DailyUsage {
+    #[serde(default)]
+    unit: String,
     at: i64,
     days: BTreeMap<String, BTreeMap<String, Point>>,
     #[serde(default)]
@@ -610,43 +637,104 @@ fn billing_identity(source: &Source<'_>) -> Option<[u8; 32]> {
     (!raw.is_empty()).then(|| Sha256::digest(raw).into())
 }
 
-pub(crate) fn add_cached_tokens(
+// 金额沿用面板已有账单缓存。没有真实货币金额的订阅、积分和余额一律不进入此视图。
+#[derive(Default)]
+pub(crate) struct Billed {
+    pub amount: Option<f64>,
+    pub tokens: u64,
+    pub incomplete: bool,
+}
+pub(crate) type Bills = BTreeMap<(String, String, String, String), Billed>;
+
+fn merge_cost_days(
+    out: &mut Bills,
+    provider: &str,
+    mut snapshots: Vec<DailyUsage>,
+    start: &str,
+    end: &str,
+) {
+    // 同一登录的多条连接按天保留最新快照，任一连接清除的范围都不回填。
+    snapshots.sort_by_key(|s| s.at);
+    let mut excluded = Vec::new();
+    let mut latest = BTreeMap::new();
+    for snapshot in snapshots {
+        excluded.extend(snapshot.cleared);
+        if !matches!(snapshot.unit.as_str(), "USD" | "CNY") {
+            continue;
+        }
+        for (day, models) in snapshot.days {
+            if day.as_str() >= start && day.as_str() <= end && day.parse::<NaiveDate>().is_ok() {
+                latest.insert((day, snapshot.unit.clone()), models);
+            }
+        }
+    }
+    for ((day, unit), models) in latest {
+        if excluded.iter().any(|(lo, hi)| lo <= &day && &day <= hi) {
+            continue;
+        }
+        for (model, p) in models {
+            let v = out
+                .entry((day.clone(), provider.to_owned(), model, unit.clone()))
+                .or_default();
+            v.tokens += p.tokens;
+            // MiMo 和 NayutoAI 的旧解析器始终要求有金额。旧 DeepSeek 只有零而无费用桶标记时保留未知。
+            if p.cost.is_finite()
+                && p.cost >= 0.
+                && (p.reported_cost || p.cost > 0. || provider != "deepseek")
+            {
+                *v.amount.get_or_insert(0.) += p.cost;
+            } else {
+                v.incomplete = true;
+            }
+        }
+    }
+}
+
+pub(crate) fn cached_costs(
     dir: &std::path::Path,
     config: &crate::settings::Config,
     start: &str,
     end: &str,
-    days: &mut BTreeMap<String, BTreeMap<String, u64>>,
-    reading: impl Fn(&Account) -> Option<(i64, u64)>,
-) -> (usize, bool) {
-    let file = dir.join("monitor-v2.db");
-    if overview_accounts(config).next().is_none() {
-        return (0, false);
+) -> Result<(Bills, usize)> {
+    let mut out = Bills::new();
+    let accounts = overview_accounts(config)
+        .filter(|a| matches!(a.provider.as_str(), "deepseek" | "mimo" | "nayuto"));
+    let (sources, issues) = daily_by_login(dir, accounts, end, |_| None)?;
+    for ((provider, _), snapshots) in sources {
+        merge_cost_days(&mut out, provider, snapshots, start, end)
     }
-    let Ok(db) = file
+    Ok((out, issues))
+}
+
+type LoginDays<'a> = BTreeMap<(&'a str, [u8; 32]), Vec<DailyUsage>>;
+
+// 费用和用量在同一只读事务内按平台、实际登录分组。只有用量会合入实时读数。
+fn daily_by_login<'a>(
+    dir: &std::path::Path,
+    accounts: impl Iterator<Item = &'a Account>,
+    end: &str,
+    reading: impl Fn(&Account) -> Option<(i64, u64)>,
+) -> Result<(LoginDays<'a>, usize)> {
+    let file = dir.join("monitor-v2.db");
+    let db = file
         .is_file()
         .then(|| Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY))
         .transpose()
-    else {
-        return (1, false);
-    };
-    let Ok(tx) = db
+        .map_err(|_| CACHE_ERROR)?;
+    let tx = db
         .as_ref()
         .map(Connection::unchecked_transaction)
         .transpose()
-    else {
-        return (1, false);
-    };
-    let has_table = match tx
+        .map_err(|_| CACHE_ERROR)?;
+    let has_table = tx
         .as_ref()
         .map(|db| db.table_exists(None, "billing"))
         .transpose()
-    {
-        Ok(table) => table.unwrap_or(false),
-        Err(_) => return (1, false),
-    };
+        .map_err(|_| CACHE_ERROR)?
+        .unwrap_or(false);
     let mut issues = 0;
-    let mut sources = BTreeMap::<_, Vec<DailyUsage>>::new();
-    for account in overview_accounts(config) {
+    let mut sources = LoginDays::new();
+    for account in accounts {
         let today = reading(account);
         if today.is_none() && !has_table {
             continue;
@@ -658,7 +746,9 @@ pub(crate) fn add_cached_tokens(
         let Some(identity) = billing_identity(&source) else {
             continue;
         };
-        let snapshots = sources.entry((&account.provider, identity)).or_default();
+        let snapshots = sources
+            .entry((account.provider.as_str(), identity))
+            .or_default();
         if let Some(db) = tx.as_ref().filter(|_| has_table) {
             match read_billing(db, &source.scope) {
                 Ok(Some(snapshot)) => snapshots.push(snapshot),
@@ -672,6 +762,7 @@ pub(crate) fn add_cached_tokens(
         // 平台明确报告的今日 Token 与日账单是同一口径的两次快照。按时间覆盖，绝不再相加。
         if let Some((at, tokens)) = today {
             snapshots.push(DailyUsage {
+                unit: String::new(),
                 at,
                 days: BTreeMap::from([(
                     end.to_string(),
@@ -687,6 +778,24 @@ pub(crate) fn add_cached_tokens(
             })
         }
     }
+    Ok((sources, issues))
+}
+
+pub(crate) fn add_cached_tokens(
+    dir: &std::path::Path,
+    config: &crate::settings::Config,
+    start: &str,
+    end: &str,
+    days: &mut BTreeMap<String, BTreeMap<String, u64>>,
+    reading: impl Fn(&Account) -> Option<(i64, u64)>,
+) -> (usize, bool) {
+    let mut accounts = overview_accounts(config).peekable();
+    if accounts.peek().is_none() {
+        return (0, false);
+    }
+    let Ok((sources, issues)) = daily_by_login(dir, accounts, end, reading) else {
+        return (1, false);
+    };
     let mut codex_billing = false;
     for ((provider, _), mut snapshots) in sources {
         // 同一来源按日期取最新读数，缺失日期可以补齐；任一连接已清除的区间均不恢复。
@@ -701,7 +810,10 @@ pub(crate) fn add_cached_tokens(
                     && day.as_str() <= end
                     && day.parse::<NaiveDate>().is_ok()
                 {
-                    latest.insert(day, models.values().map(|p| p.tokens).sum::<u64>());
+                    let tokens = models.values().map(|p| p.tokens).sum::<u64>();
+                    let explicit_zero =
+                        provider == "deepseek" && models.values().any(|p| p.reported_tokens);
+                    latest.insert(day, (tokens, explicit_zero));
                 }
             }
         }
@@ -711,12 +823,12 @@ pub(crate) fn add_cached_tokens(
             days.remove("codex");
             codex_billing = true;
         }
-        for (day, tokens) in latest {
-            if (tokens > 0 || provider == "codex")
+        for (day, (tokens, explicit_zero)) in latest {
+            if (tokens > 0 || provider == "codex" || explicit_zero)
                 && !cleared.iter().any(|(lo, hi)| lo <= &day && &day <= hi)
             {
                 *days
-                    .entry(provider.clone())
+                    .entry(provider.to_owned())
                     .or_default()
                     .entry(day)
                     .or_default() += tokens;
@@ -776,6 +888,7 @@ fn clear_range(db: &mut Connection, start: &str, end: &str) -> Result<()> {
         .map_err(|_| CACHE_ERROR)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| CACHE_ERROR)?;
+    crate::history::clear(&tx, start, end).map_err(|_| CACHE_ERROR)?;
     for scope in scopes {
         let mut history = cached_history(&tx, &scope)?.ok_or(CACHE_ERROR)?;
         // 重复清除同一段日期不应无限增加缓存中的范围数。
@@ -893,7 +1006,18 @@ pub async fn billing_history(
         if matches!(account.provider.as_str(), "claude" | "antigravity") {
             // 日志无法确认平台登录身份，按平台和本机日志目录隔离，避免切换目录后混算。
             let provider = &account.provider;
+            // 这里只读取本机用量。停采时不覆盖原来的日历史，也不影响账户额度或旧档案。
+            if !config.prefs.collects(provider) {
+                return Ok(History::default());
+            }
             let root = config.prefs.roots.get(provider).ok_or(MISSING)?;
+            let current_root = || {
+                store.config.lock().is_ok_and(|s| {
+                    s.enabled_revision(&account.id, &account.revision)
+                        && s.prefs.collects(provider)
+                        && s.prefs.roots.get(provider) == Some(root)
+                })
+            };
             let scope = format!(
                 "local:{provider}:{:x}",
                 Sha256::digest(root.as_os_str().as_encoded_bytes())
@@ -904,11 +1028,14 @@ pub async fn billing_history(
             };
             let days = {
                 let mut state = scanner.lock().map_err(|_| CACHE_ERROR)?;
-                if !current() {
+                if !current_root() {
                     return Err(MISSING);
                 }
-                panel_usage(&mut state, config.prefs.roots, provider, force)
+                panel_usage(&mut state, config.prefs.usage_roots(), provider, force)
             };
+            if !current_root() {
+                return Err(MISSING);
+            }
             for (day, (tokens, calls)) in days {
                 history.record(
                     day.parse().map_err(|_| INVALID)?,
@@ -969,6 +1096,202 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deepseek_zero_survives_cache_but_cost_alone_does_not_claim_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open_billing(dir.path()).unwrap();
+        let mut config = crate::settings::Config::default();
+        let account = Account {
+            id: uuid::Uuid::new_v4().to_string(),
+            provider: "deepseek".into(),
+            pinned: true,
+            fields: BTreeMap::from([("AUTH".into(), "synthetic".into())]),
+            ..Default::default()
+        };
+        let scope = Source::resolve(&account, &|| true).unwrap().scope;
+        config.accounts.push(account);
+        let day = "2026-12-10";
+        let offset = shanghai();
+        let stamp = offset
+            .with_ymd_and_hms(2026, 12, 10, 12, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        for (case, expected) in [
+            ("missing", None),
+            ("cost", None),
+            ("zero", Some(0)),
+            ("positive", Some(5)),
+            ("cleared", None),
+        ] {
+            let mut history = History {
+                at: stamp,
+                ..Default::default()
+            };
+            if case != "missing" && case != "cost" {
+                history.deepseek(&json!([{"model":"m","buckets":[{"time":stamp,"usage":{
+                    "PROMPT_CACHE_HIT_TOKEN":0,"PROMPT_CACHE_MISS_TOKEN":if case=="zero"{0}else{5},"RESPONSE_TOKEN":0
+                }}]}]),offset,false).unwrap();
+            }
+            if case == "cost" || case == "zero" {
+                history
+                    .deepseek(
+                        &json!([{"model":"m","buckets":[{"time":stamp,"cost":1}]}]),
+                        offset,
+                        true,
+                    )
+                    .unwrap();
+            }
+            if case == "cleared" {
+                clear_range(&mut db, day, day).unwrap();
+            }
+            save_history(&mut db, &scope, history, true).unwrap();
+            let mut days = BTreeMap::new();
+            assert_eq!(
+                add_cached_tokens(dir.path(), &config, day, day, &mut days, |_| None),
+                (0, false)
+            );
+            assert_eq!(
+                days.get("deepseek").and_then(|d| d.get(day)).copied(),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn costs_and_tokens_agree_across_account_order_visibility_and_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_billing(dir.path()).unwrap();
+        let mut config = crate::settings::Config::default();
+        let day = "2024-02-29";
+        for (id, login, at, tokens) in [
+            ("a", "shared", 3, 5),
+            ("b", "shared", 1, 40),
+            ("c", "separate", 2, 7),
+        ] {
+            let account = Account {
+                id: id.into(),
+                provider: "deepseek".into(),
+                pinned: true,
+                fields: BTreeMap::from([("AUTH".into(), login.into())]),
+                ..Default::default()
+            };
+            let scope = Source::resolve(&account, &|| true).unwrap().scope;
+            let mut h = History {
+                at,
+                unit: "CNY".into(),
+                ..Default::default()
+            };
+            h.record(
+                day.parse().unwrap(),
+                "fixture",
+                &Point {
+                    tokens,
+                    cost: tokens as f64 / 4.,
+                    reported_tokens: true,
+                    reported_cost: true,
+                    ..Default::default()
+                },
+            );
+            write_history(&db, &scope, &h).unwrap();
+            config.accounts.push(account);
+        }
+        // 同一登录的新读数可以比旧读数小，独立登录才相加。覆盖全部排列和显示组合。
+        for mask in 0..8 {
+            for (i, a) in config.accounts.iter_mut().enumerate() {
+                a.pinned = mask & (1 << i) != 0;
+            }
+            let expected = if mask & 1 != 0 {
+                5
+            } else if mask & 2 != 0 {
+                40
+            } else {
+                0
+            } + if mask & 4 != 0 { 7 } else { 0 };
+            for _ in 0..2 {
+                for _ in 0..3 {
+                    config.accounts.rotate_left(1);
+                    let mut days = BTreeMap::new();
+                    assert_eq!(
+                        add_cached_tokens(dir.path(), &config, day, day, &mut days, |_| None),
+                        (0, false)
+                    );
+                    let (bills, issues) = cached_costs(dir.path(), &config, day, day).unwrap();
+                    assert_eq!(issues, 0);
+                    assert_eq!(
+                        days.values().flat_map(|d| d.values()).sum::<u64>(),
+                        expected
+                    );
+                    assert_eq!(bills.values().map(|b| b.tokens).sum::<u64>(), expected);
+                    assert_eq!(
+                        bills.values().filter_map(|b| b.amount).sum::<f64>(),
+                        expected as f64 / 4.
+                    );
+                }
+                config.accounts.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn cached_costs_only_take_reported_money_and_separate_units() {
+        let day = "2026-03-05";
+        let snapshot = |at: i64, unit: &str, cost: f64, reported_cost: bool| DailyUsage {
+            unit: unit.into(),
+            at,
+            days: BTreeMap::from([(
+                day.into(),
+                BTreeMap::from([(
+                    "模型".into(),
+                    Point {
+                        tokens: 10,
+                        cost,
+                        reported_cost,
+                        ..Default::default()
+                    },
+                )]),
+            )]),
+            cleared: vec![],
+        };
+        let mut bills = Bills::new();
+        merge_cost_days(
+            &mut bills,
+            "deepseek",
+            vec![
+                snapshot(1, "CNY", 2., true),
+                snapshot(2, "CNY", 0., true),
+                snapshot(1, "USD", 1., true),
+            ],
+            day,
+            day,
+        );
+        let key = |unit: &str| (day.into(), "deepseek".into(), "模型".into(), unit.into());
+        assert_eq!(bills[&key("CNY")].amount, Some(0.));
+        assert_eq!(bills[&key("CNY")].tokens, 10);
+        assert_eq!(bills[&key("USD")].amount, Some(1.));
+        let mut cleared = snapshot(3, "CNY", 90., true);
+        cleared.cleared.push((day.into(), day.into()));
+        let mut rows = Bills::new();
+        merge_cost_days(
+            &mut rows,
+            "deepseek",
+            vec![snapshot(1, "USD", 8., true), cleared],
+            day,
+            day,
+        );
+        assert!(rows.is_empty());
+        merge_cost_days(
+            &mut rows,
+            "deepseek",
+            vec![snapshot(2, "USD", 0., false)],
+            day,
+            day,
+        );
+        assert!(rows[&key("USD")].incomplete);
+        assert_eq!(rows[&key("USD")].amount, None);
+    }
+
+    #[test]
     fn codex_daily_cache_takes_priority_over_partial_logs() {
         let dir = tempfile::tempdir().unwrap();
         let db = open_billing(dir.path()).unwrap();
@@ -1011,15 +1334,29 @@ mod tests {
         assert_eq!(read(&mut days), (0, false));
         assert_eq!(days["codex"]["2026-01-02"], 50);
         snapshot.stats.insert("lifetime_tokens".into(), 900);
-        write_history(&db, &scope, &snapshot).unwrap();
-        days.get_mut("codex")
-            .unwrap()
-            .insert("2026-01-01".into(), 30);
-        assert_eq!(read(&mut days), (0, true));
-        assert_eq!(
-            serde_json::to_value(days).unwrap(),
-            json!({"codex":{"2026-01-01":200}})
-        );
+        for reported in [200, 0, 1, 5000] {
+            snapshot
+                .days
+                .get_mut("2026-01-01")
+                .unwrap()
+                .get_mut("Codex")
+                .unwrap()
+                .tokens = reported;
+            write_history(&db, &scope, &snapshot).unwrap();
+            for local in [0, 30, 10000] {
+                days.insert(
+                    "codex".into(),
+                    BTreeMap::from([("2026-01-01".into(), local), ("2026-01-02".into(), 50)]),
+                );
+                for _ in 0..2 {
+                    assert_eq!(read(&mut days), (0, true));
+                    assert_eq!(
+                        serde_json::to_value(&days).unwrap(),
+                        json!({"codex":{"2026-01-01":reported}})
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1145,6 +1482,35 @@ mod tests {
             pending_months(today, Some(&h)).collect::<Vec<_>>(),
             [months[0], months[5]]
         );
+    }
+
+    #[test]
+    fn clearing_billing_includes_codex_days_and_quota_runs_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open_billing(dir.path()).unwrap();
+        crate::history::init(&db).unwrap();
+        db.execute_batch(
+            "INSERT INTO codex_days VALUES('source','s','2024-02-29',90,1);
+            INSERT INTO quota_runs VALUES('a','5h','2024-02-29',1,2,60,100,300,'%',60,0);
+            INSERT INTO quota_runs VALUES('b','7d','2024-03-01',3,4,30,200,10080,'%',60,0);
+            INSERT INTO billing VALUES('invalid','bad')",
+        )
+        .unwrap();
+        let count = |db: &Connection, table: &str| {
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get::<_, usize>(0)
+            })
+            .unwrap()
+        };
+        assert!(clear_range(&mut db, "2024-02-29", "2024-02-29").is_err());
+        assert_eq!(count(&db, "codex_days"), 1);
+        assert_eq!(count(&db, "quota_runs"), 2);
+        assert_eq!(count(&db, "history_exclusions"), 0);
+        db.execute("DELETE FROM billing", []).unwrap();
+        clear_range(&mut db, "2024-02-29", "2024-02-29").unwrap();
+        assert_eq!(count(&db, "codex_days"), 0);
+        assert_eq!(count(&db, "quota_runs"), 1);
+        assert_eq!(count(&db, "history_exclusions"), 1);
     }
 
     #[test]

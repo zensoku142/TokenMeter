@@ -1,6 +1,7 @@
 import { t, column, languageTag } from './i18n'
-import { dark, now, prefs } from './state'
-import type { Quota } from './types'
+import { dark, dayKey, now, prefs } from './state'
+import { overviewDay } from './overview'
+import type { Quota, Reading } from './types'
 
 export function tokens(value?: number, precision = 2) {
   if (value == null) return '--'
@@ -54,6 +55,20 @@ export function resetCountdown(seconds: number, compact = false) {
     .replace('{hours}', String(hours))
     .replace('{minutes}', String(minutes))
 }
+// 断网或刷新中仍可使用缓存余额，但“今日”和“本月”必须与采样时的本地日历相符。
+export function currentMetrics(data?: Reading, today = dayKey()): Reading['metrics'] {
+  if (!data?.metrics) return {}
+  const sampled = data.at ? overviewDay(new Date(data.at * 1000)) : ''
+  if (sampled === today) return data.metrics
+  const metrics = { ...data.metrics }
+  delete metrics.today_cost
+  delete metrics.today_tokens
+  if (sampled.slice(0, 7) !== today.slice(0, 7)) {
+    delete metrics.month_cost
+    delete metrics.month_tokens
+  }
+  return metrics
+}
 export function money(value?: number | null, currency = 'CNY') {
   if (value == null) return '--'
   if (currency === 'credits') return value.toLocaleString(languageTag.value)
@@ -92,25 +107,25 @@ export function compactQuotas(windows: Quota[]) {
   return weekly ? [primary, weekly] : [primary]
 }
 
-export function tone(window: Quota, stale = false) {
+export function tone(window: Quota, stale = false, threshold?: number) {
   if (stale || (window.reset && window.reset * 1000 <= now.value)) return 'stale'
   if (window.remaining === 0) return 'empty-quota'
-  return window.remaining <= prefs.value.threshold ? 'low' : 'normal'
+  return window.remaining <= (threshold ?? prefs.value.threshold) ? 'low' : 'normal'
 }
 export function heat(value: number, maximum: number) {
   if (!value || !maximum) return dark.value ? '#ffffff12' : '#12131812'
   const alpha = [28, 45, 62, 80, 100][Math.min(4, Math.ceil((value / maximum) * 5) - 1)]
-  return 'color-mix(in srgb,var(--accent) ' + alpha + '%,transparent)'
+  return 'color-mix(in srgb,var(--chart-color, var(--accent)) ' + alpha + '%,transparent)'
 }
 export function dateLabel(key: string) {
   return key.slice(5).replace('-', '/')
 }
-export function quotaName(label: string) {
-  return label
-    .replace(/^Gemini · (?=5h|7d)/, '')
-    .replace(/^5h$/, t('5 小时额度'))
-    .replace(/^7d$/, t('每周额度'))
-    .replace(/^Monthly$/, t('每月额度'))
+export function quotaName(label: string, remaining = false) {
+  const name = label.replace(/^Gemini · (?=5h|7d)/, '')
+  if (name === '5h') return t(remaining ? '5 小时剩余额度' : '5 小时额度')
+  if (name === '7d') return t(remaining ? '每周剩余额度' : '每周额度')
+  if (name === 'Monthly') return t(remaining ? '每月剩余额度' : '每月额度')
+  return remaining ? name + ' · ' + t('剩余') : name
 }
 
 export function ringTint(id?: string, quota?: Quota) {

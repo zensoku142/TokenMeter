@@ -1,19 +1,35 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { compactMessages } from './scripts/compact-messages'
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), {
+    name: 'token-monitor-renderer',
+    transform(code, id) {
+      if (id.endsWith('/third_party/token-monitor/src/electron/renderer/i18n.js'))
+        code = compactMessages(code, this.parse)
+      // 原版 UMD 同时支持 Node 和浏览器。只给它绑定 WebView 环境，防止 esbuild
+      // 把整段仪表盘打成 CommonJS 并尝试在浏览器中 require 本机模块。
+      if (id.includes('/third_party/token-monitor/src/') && id.endsWith('.js'))
+        return 'const module = undefined, require = undefined;\n' + code
+    },
+  }],
   clearScreen: false,
   // 桌宠构建会持续生成大量图像和压缩包，不参与前端热更新或依赖扫描。
   server: {
     watch: {
       ignored: [
+        // 桌宠脚本的 Python 依赖和检查缓存不参与 WebView 热更新。监听虚拟环境会拖慢首次打开。
+        '**/.venv*/**',
+        '**/.pytest_cache/**',
+        '**/.ruff_cache/**',
         '**/src-tauri/**',
         '**/build/**',
         '**/dist*/**',
         '**/pet_host/bin/**',
         '**/pet_host/obj/**',
-        '**/third_party/**',
+        '**/third_party/VPet/**',
+        '**/third_party/tokscale/**',
       ],
     },
   },

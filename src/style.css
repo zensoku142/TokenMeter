@@ -1,4 +1,7 @@
+@import './controls.css';
+
 :root {
+  --ui-scale: 1;
   /* 旧版 Windows 面板按 12px 微软雅黑 UI 的 16px 行框排版，避免百分比行高累积偏移。 */
   font:
     400 12px/16px 'Microsoft YaHei UI',
@@ -77,244 +80,8 @@ body {
 #app {
   height: 100vh;
 }
-button,
-input,
-select,
-textarea {
-  font: inherit;
-  color: inherit;
-  accent-color: var(--accent);
-}
-button {
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-  justify-content: center;
-  background: none;
-  cursor: pointer;
-  border: 0;
-  border-radius: 8px;
-  padding: 0 10px;
-  height: 32px;
-  white-space: nowrap;
-}
-button:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-button:enabled:hover:where(:not(.primary, .selected, [aria-pressed='true'])) {
-  background-color: var(--soft);
-}
-button:focus-visible,
-select:focus-visible,
-input:focus-visible,
-textarea:focus-visible {
-  outline: 1px solid var(--link);
-  outline-offset: -1px;
-}
-input:not([type='checkbox'], [type='range']),
-select,
-textarea {
-  border-radius: 9px;
-  padding: 0 12px;
-  border: 1px solid var(--stroke);
-  background: var(--input);
-  height: 34px;
-  min-width: 0;
-}
-input[type='checkbox'] {
-  width: 17px;
-  height: 17px;
-  cursor: pointer;
-  margin: 0;
-}
-input[type='range'] {
-  cursor: pointer;
-}
-textarea {
-  padding: 9px 12px;
-  resize: vertical;
-  min-height: 60px;
-}
-select {
-  cursor: pointer;
-}
-img {
-  pointer-events: none;
-  -webkit-user-drag: none;
-}
-svg.lucide {
-  width: 16px;
-  height: 16px;
-  stroke-width: 1.8;
-  flex-shrink: 0;
-}
-h1,
-h2,
-h3,
-p {
-  margin: 0;
-}
-h1 {
-  font-size: 16px;
-  font-weight: 600;
-}
-h2 {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--value);
-}
-h3 {
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 18px;
-  color: var(--text);
-}
-small,
-.small {
-  font-size: 12px;
-  color: var(--sub);
-}
-b,
-strong {
-  font-weight: 600;
-  color: var(--value);
-}
-.space {
-  flex: 1;
-}
-.row,
-.between,
-.entry {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.between {
-  justify-content: space-between;
-}
-.end {
-  justify-content: flex-end;
-}
-.push {
-  margin-left: auto;
-}
-.clip {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-.muted {
-  color: var(--muted);
-}
-.accent,
-.link {
-  color: var(--link);
-}
-.link {
-  height: 26px;
-  padding: 0 8px;
-}
-.primary,
-.outline,
-.action {
-  padding-inline: 13px;
-  height: 33px;
-}
-.primary {
-  background: var(--accent);
-  color: #fff;
-}
-.primary.danger {
-  background: #cb4148;
-}
-.primary:enabled:hover {
-  filter: brightness(1.1);
-}
-.outline,
-.action {
-  color: var(--text);
-  background: var(--control);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-.outline:enabled:hover,
-.action:enabled:hover {
-  color: var(--value);
-  background: var(--soft);
-  box-shadow: inset 0 0 0 1px var(--stroke);
-}
-.card {
-  border-radius: 9px;
-  background: var(--card);
-  box-shadow: inset 0 0 0 1px var(--line);
-  min-width: 0;
-}
-.round {
-  border-radius: 50%;
-  padding: 0;
-  flex-shrink: 0;
-  width: 30px;
-  height: 30px;
-  color: var(--icon);
-  background: var(--control);
-}
-.round:enabled:hover:not(.checked) {
-  background: var(--soft);
-  color: var(--value);
-}
-.round.checked {
-  background: var(--tint);
-  color: var(--link);
-}
-:is(.outline, .action, .round):enabled:active {
-  background: var(--selected);
-}
-.round svg {
-  width: 17px;
-  height: 17px;
-}
-.chip {
-  flex-shrink: 0;
-  font-weight: 400;
-  gap: 3px;
-  height: 30px;
-  padding: 0 8px;
-  background: var(--control);
-  border-radius: 16px;
-}
-.chip.selected {
-  color: var(--value);
-  isolation: isolate;
-  background: transparent;
-}
-.chip.selected::before {
-  content: '';
-  inset: 0;
-  position: absolute;
-  z-index: -1;
-  transform-origin: left;
-  border-radius: inherit;
-}
-.chip.selected::before,
-.chip[aria-pressed='true'] {
-  background: var(--selected);
-  box-shadow: inset 0 0 0 1px var(--stroke);
-}
-.logo {
-  width: 16px;
-  height: 16px;
-  object-fit: contain;
-  flex-shrink: 0;
-}
 [data-theme='dark'] :is(.codex, .openai, .cursor, .nayuto, .mimo, .qoder).logo {
   filter: brightness(0) invert(0.89);
-}
-.logo.trae {
-  background: #101413;
-  border-radius: 4px;
-  padding: 2px;
 }
 .frame {
   display: flex;
@@ -334,7 +101,8 @@ body,
 #app {
   background: transparent;
 }
-.frame:before {
+.frame:before,
+[data-frosted] .dash::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -343,6 +111,21 @@ body,
   opacity: 0.04;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='150'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.86' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.85'/%3E%3C/svg%3E");
 }
+[data-frosted] .dash::after { position: fixed; }
+/* 背景图始终隔着主题底色。只在主面板和选择跟随的仪表盘绘制。 */
+[data-wallpaper] .dash { isolation: isolate; }
+[data-wallpaper] .frame::after,
+[data-wallpaper] .dash::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  --veil: color-mix(in srgb, var(--bg) 40%, transparent);
+  background: linear-gradient(var(--veil), var(--veil)), var(--wallpaper) center / cover no-repeat;
+  opacity: calc(var(--background_opacity, 28) * .01);
+}
+[data-wallpaper] .dash::before { position: fixed; }
 :root:not([data-material='glass']) {
   --surface-tint: 34 37 45;
   --panel-edge: #424852;
@@ -360,22 +143,10 @@ body,
 :root[data-theme='light'][data-material='solid'] {
   --card: #fff;
 }
-/* 模糊来自系统。薄的内高光和颗粒只落在玻璃底层，不改变内容对比度。 */
-[data-material='glass'] .frame:before {
+/* 模糊来自系统，文字不参与透明度混合。 */
+[data-material='glass'] .frame:before,
+[data-frosted][data-material='glass'] .dash::after {
   opacity: 0.025;
-}
-[data-material='glass'] .frame {
-  box-shadow:
-    inset 0 1px 0 #ffffff45,
-    inset 0 0 0 1px var(--panel-edge),
-    inset 0 0 22px #ffffff08;
-}
-[data-material='glass'] .card {
-  background-image: linear-gradient(145deg, #ffffff0c, transparent 58%);
-  box-shadow:
-    inset 0 1px 0 #ffffff1c,
-    inset 0 0 0 1px var(--line),
-    0 2px 7px #0000000a;
 }
 /* 输入控件轻微内凹，普通按钮沿用卡片上的半透明高光。桌面底色从两者透出。 */
 :root[data-material='glass'] {
@@ -386,6 +157,92 @@ body,
 :root[data-material='glass'][data-theme='dark'] {
   --muted: #c9cbd2;
   --link: color-mix(in srgb, var(--accent) 43%, white);
+}
+/* 经典预设取自 Token Monitor v0.111.0 themePresets.js，保留深色图标规则。 */
+:root[data-theme='dark'][data-preset='classic'] {
+  --bg: #303438;
+  --surface-tint: 48 52 56;
+  --glass: var(--rail);
+  --glow: #42464d;
+  --card: #3b3f45ed;
+  --popup: #373b41;
+  --input: #303438;
+  --text: #eef5fb;
+  --value: #f3fbf7;
+  --sub: #c7cfd9;
+  --muted: #aeb9c8;
+  --icon: #c7cfd9;
+  --control: #ffffff0c;
+  --soft: #ffffff18;
+  --line: #ffffff17;
+  --stroke: #ffffff26;
+  --selected: #ffffff24;
+  --link: color-mix(in srgb, var(--accent) 75%, white);
+  --tint: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  --green: #b7ead4;
+  --red: #f47788;
+  --warn: #f4a073;
+  --panel-edge: #ffffff30;
+}
+:root[data-palette][data-theme] {
+  --card: color-mix(in srgb, var(--bg) 86%, var(--text) 6%);
+  --popup: var(--bg);
+  --input: color-mix(in srgb, var(--bg) 90%, var(--text));
+  --line: color-mix(in srgb, var(--text) 14%, transparent);
+  --link: color-mix(in srgb, var(--accent) 80%, var(--text));
+}
+[data-preset='classic'] .primary:not(.danger) {
+  color: #182b26;
+}
+[data-preset='classic'] .switch:checked::before {
+  background: var(--bg);
+}
+/* Token Monitor v0.111.0 applyAppearanceSettings。玻璃强度控制染色，
+   原有分主题的背景不透明度保留为底层，深度影响轮廓、控件与阴影。 */
+:root[data-material='glass'] {
+  --strength: calc(var(--glass_strength, 35) * .01);
+  --depth: calc(var(--glass_depth, 0) * .01);
+  --line-alpha: calc(.10 + var(--depth) * .09);
+  --strong-alpha: calc(.18 + var(--depth) * .14);
+  --control-alpha: calc(.03 + var(--depth) * .045);
+  --face: rgb(var(--surface-tint) / var(--strength));
+  --window-glass: linear-gradient(var(--face), var(--face)), var(--rail);
+}
+/* 云母由系统直接提供不透明底色，重复叠加面板底色会遮掉壁纸取色。 */
+:root:is([data-backdrop='mica'], [data-backdrop='mica-alt']) {
+  --window-glass: rgb(var(--surface-tint) / calc(var(--strength) * var(--surface-alpha)));
+}
+:root[data-material='glass'][data-theme='dark']:not([data-palette], [data-preset='classic'], [data-frosted]) {
+  --surface-tint: 18 18 18;
+}
+:root[data-material='glass'][data-theme='light']:not([data-palette], [data-frosted]) {
+  --surface-tint: 255 255 255;
+}
+[data-material='glass'] :is(.frame, .dash) {
+  box-shadow: inset 0 1px 0 #ffffff22, inset 0 0 0 1px var(--panel-edge);
+}
+[data-material='glass'] .frame { background: var(--window-glass); }
+[data-material='glass'] :is(.frame .card, .dash .surface) {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / calc(var(--depth) * .13)),
+    0 0 0 1px rgb(128 128 128 / calc(var(--depth) * .18)),
+    0 calc(5px * var(--depth)) calc(14px * var(--depth)) rgb(0 0 0 / calc(var(--depth) * .23));
+}
+/* 磨砂只铺一层原有的深浅底色和高光，避开新版额外的玻璃染色与深度。 */
+:root[data-frosted][data-material='glass'] {
+  --window-glass: var(--glass);
+}
+[data-frosted][data-material='glass'] :is(.frame, .dash) {
+  box-shadow:
+    inset 0 1px 0 #ffffff45,
+    inset 0 0 0 1px var(--panel-edge),
+    inset 0 0 22px #ffffff08;
+}
+[data-frosted][data-material='glass'] :is(.frame .card, .dash .surface) {
+  background-image: linear-gradient(145deg, #ffffff0c, transparent 58%);
+  box-shadow:
+    inset 0 1px 0 #ffffff1c,
+    inset 0 0 0 1px var(--line),
+    0 2px 7px #0000000a;
 }
 [data-material='glass'] :is(input, textarea)::placeholder {
   color: var(--muted);
@@ -408,142 +265,10 @@ body,
 }
 /* 弹层覆盖文字时先模糊后景，不支持模糊的环境仍用实色。 */
 @supports (backdrop-filter: blur(1px)) {
-  :root[data-material='glass'] :is(dialog, .menu) {
+  :root[data-material='glass'] dialog {
     background: color-mix(in srgb, var(--popup) 72%, transparent);
     backdrop-filter: blur(22px);
   }
-}
-[data-entry] {
-  position: relative;
-}
-[data-entry].sorting {
-  opacity: 0.55 !important;
-  cursor: grabbing;
-}
-[data-drop]::after {
-  content: '';
-  pointer-events: none;
-  position: absolute;
-  background: var(--accent);
-  border-radius: 2px;
-  inset: 0 4px auto;
-  height: 2px;
-}
-[data-drop='after']::after {
-  top: auto;
-  bottom: 0;
-}
-.chip[data-drop]::after {
-  inset: 4px auto 4px 0;
-  width: 2px;
-  height: auto;
-}
-.chip[data-drop='after']::after {
-  left: auto;
-  right: 0;
-}
-.titlebar {
-  flex: 0 0 30px;
-  gap: 6px;
-}
-.titlebar .back {
-  height: 28px;
-  border-radius: 15px;
-  padding: 0 14px 0 10px;
-  gap: 1px;
-  background: var(--control);
-}
-.titlebar .back {
-  padding-right: 24px;
-}
-.settings-page .entry label {
-  font-weight: 400;
-}
-.settings-page .card.space {
-  flex: 1 0 auto;
-}
-.settings-page [type='range'] {
-  height: 5px;
-}
-.settings-page [type='range']::-webkit-slider-thumb {
-  width: 11px;
-  height: 11px;
-}
-.titlebar .back svg {
-  width: 14px;
-  opacity: 0.6;
-}
-.titlebar small {
-  font-size: 11px;
-  max-width: 30%;
-}
-.chip-row {
-  flex: 1;
-  gap: 0;
-  position: relative;
-}
-.titlebar .chip {
-  padding-inline: 11px;
-  gap: 5px;
-  font-size: 13px;
-}
-.chip-scroll.fade-left {
-  --start: transparent;
-}
-.chip-scroll.fade-right {
-  --end: transparent;
-}
-.chip-scroll {
-  mask-image: linear-gradient(
-    to right,
-    var(--start, black),
-    black 18px,
-    black calc(100% - 24px),
-    var(--end, black)
-  );
-}
-.titlebar {
-  touch-action: none;
-}
-.chip-row .arrow {
-  width: 16px;
-  height: 28px;
-  padding: 0;
-  flex-shrink: 0;
-  background: transparent;
-  color: var(--muted);
-}
-.chip-row .arrow:enabled:hover {
-  background: transparent;
-  color: var(--value);
-}
-.chip-row .arrow:disabled {
-  visibility: hidden;
-}
-.chip-row .arrow svg {
-  width: 14px;
-}
-.chip-scroll {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  min-width: 0;
-  flex: 1;
-  overflow: auto;
-  scrollbar-width: none;
-}
-.plus {
-  font-size: 22px;
-  line-height: 1;
-  font-family: 'Segoe UI', sans-serif;
-}
-main {
-  min-height: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  overflow: auto;
-  overflow-x: hidden;
 }
 /* 保留触控、键盘与滚轮滚动，原生滚动条不占用窄面板空间。 */
 * {
@@ -552,235 +277,7 @@ main {
 ::-webkit-scrollbar {
   display: none;
 }
-.statusbar {
-  height: 30px;
-  flex-shrink: 0;
-  padding: 0 2px 0 6px;
-  gap: 6px;
-  color: var(--sub);
-}
-.statusbar .round {
-  height: 28px;
-  width: 28px;
-}
-.statusbar .row {
-  gap: 7px;
-}
-.statusbar .stamp {
-  white-space: nowrap;
-}
-.dot {
-  width: 8px;
-  height: 8px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--green);
-}
-.dot.warn {
-  background: var(--warn);
-}
-.dot.failed {
-  background: var(--red);
-}
-.segments {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 14px;
-  background: var(--input);
-  align-items: stretch;
-  min-width: 0;
-  height: 24px;
-}
-.segments button {
-  height: 100%;
-  font-size: 11px;
-  padding: 0 10px;
-  border-radius: 12px;
-  min-width: 0;
-}
-.segments .selected {
-  background: var(--selected);
-  color: var(--value);
-  box-shadow: inset 0 0 0 1px var(--line), 0 1px 3px #0001;
-}
-.toast,
-.menu {
-  position: absolute;
-  z-index: 4;
-  box-shadow: 0 6px 24px var(--shadow);
-  border: 1px solid var(--stroke);
-  color: var(--text);
-  background: var(--popup);
-  border-radius: 10px;
-  padding: 5px;
-}
-.toast {
-  bottom: 48px;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 9px 15px;
-  width: max-content;
-  max-width: 94%;
-  font-size: 12px;
-  pointer-events: none;
-}
-.menu {
-  display: grid;
-  bottom: 49px;
-  right: 82px;
-  min-width: 127px;
-}
-.menu button {
-  justify-content: start;
-  padding: 0 14px 0 8px;
-  gap: 6px;
-}
-.menu .placeholder {
-  width: 16px;
-}
-.menu button.active {
-  color: var(--link);
-}
-.empty {
-  margin: auto 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  text-align: center;
-  gap: 12px;
-  min-height: 238px;
-}
-.empty .logo {
-  width: 42px;
-  height: 42px;
-}
-.empty h1 {
-  font-size: 20px;
-}
-.empty .primary {
-  border-radius: 12px;
-}
-input.switch {
-  appearance: none;
-  border: 1px solid color-mix(in srgb, var(--muted) 60%, transparent);
-  width: 46px;
-  height: 22px;
-  border-radius: 12px;
-  padding: 2px;
-  background: var(--track);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.switch::before {
-  display: block;
-  content: '';
-  background: white;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  transition: transform 0.14s;
-  box-shadow: 0 1px 2px #0002;
-}
-.switch:checked {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-.switch:checked::before {
-  transform: translateX(24px);
-}
-.switch:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.settings-page {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  gap: 10px;
-  padding: 4px;
-  overflow: auto;
-}
-.settings-page:has(.settings-content) {
-  height: 100%;
-  overflow: hidden;
-}
-.settings-content {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: 1px 1px 5px;
-}
-.settings-page .card {
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  flex-shrink: 0;
-}
-.settings-page label,
-.settings-page .entry {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 21px;
-  font-size: 13px;
-}
-.settings-page label:has(> input[type='checkbox']:not(.switch)) {
-  justify-content: start;
-  font-size: 12px;
-  cursor: pointer;
-}
-.settings-page h2 {
-  font-weight: 600;
-  line-height: 20px;
-}
-.settings-page .entry small {
-  display: block;
-  line-height: 16px;
-  margin-top: 1px;
-}
-.settings-page select,
-.settings-page input[type='number'] {
-  width: 160px;
-}
-.settings-page .section-tabs {
-  height: 40px;
-  padding: 4px;
-  flex-shrink: 0;
-  border-radius: 10px;
-  background: var(--input);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-.settings-page .section-tabs button {
-  flex: 1;
-  border-radius: 7px;
-  font-size: 13px;
-}
-.settings-page .section-tabs button.selected {
-  font-weight: 600;
-}
-.notice {
-  color: var(--warn);
-  margin: 4px 0;
-  font-size: 12px;
-}
-.spin {
-  animation: spin 0.9s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  * {
-    animation: none !important;
-    transition: none !important;
-  }
+:root[data-reduced] *, :root[data-reduced] *::before, :root[data-reduced] *::after {
+  animation: none !important;
+  transition: none !important;
 }

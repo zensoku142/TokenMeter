@@ -5,12 +5,17 @@ mod updates;
 use updates::{cancel_download, check_update, install_update};
 mod monitor;
 use monitor::{refresh, snapshots, SharedMonitor};
+mod background;
 mod cc_switch;
+mod dashboard;
 mod google_local;
+mod history;
 mod login;
 mod notices;
 mod providers;
 mod proxy;
+mod ring_motion;
+mod service_status;
 mod settings;
 mod storage;
 mod surface;
@@ -28,8 +33,11 @@ use tauri::{
     AppHandle, Emitter, Manager, WindowEvent,
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS},
+    Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND},
     System::Threading::CreateMutexW,
+    UI::WindowsAndMessaging::{
+        IsWindowVisible, SetForegroundWindow, ShowWindow, SW_HIDE, SW_SHOWNA,
+    },
 };
 
 fn aligned(
@@ -106,6 +114,8 @@ mod panel_tests {
         }
         let mut app = tauri::Builder::default()
             .any_thread()
+            // 收起主面板会停止速率监听，空白窗也要注册同一服务。
+            .manage(usage::rate::Service::default())
             .build(context)
             .unwrap();
         // 只处理一次初始化事件，窗口操作和断言在测试线程上完成，不启动常驻事件循环。
@@ -120,12 +130,18 @@ mod panel_tests {
                 .unwrap();
             let saved = compact.outer_position().unwrap();
             for dx in [200, 400, -300] {
-                compact.show().unwrap();
+                set_floating_visible(compact.clone(), true).unwrap();
+                assert!(compact.is_visible().unwrap());
                 show_panel(app.handle().clone(), None);
+                // 较慢的悬浮窗定位在展开后完成，也不能把它显示到面板上。
+                set_floating_visible(compact.clone(), true).unwrap();
+                assert!(!compact.is_visible().unwrap());
                 main.set_position(PhysicalPosition::new(saved.x + dx, saved.y + 75))
                     .unwrap();
                 assert_ne!(main.outer_position().unwrap(), saved);
                 collapse_panel(app.handle().clone());
+                set_floating_visible(compact.clone(), true).unwrap();
+                assert!(compact.is_visible().unwrap());
                 assert_eq!(
                     compact.outer_position().unwrap(),
                     saved,
@@ -134,6 +150,77 @@ mod panel_tests {
             }
         }
         compact.destroy().unwrap();
+        main.destroy().unwrap();
+        app.cleanup_before_exit();
+    }
+    #[test]
+    #[ignore = "需要 Windows 桌面，独立空白窗口验证悬停、固定与重新预览时的前台窗口"]
+    fn ring_preview_keeps_foreground_until_pinned() {
+        check_ring_activation(|| unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
+        });
+    }
+
+    #[test]
+    #[ignore = "需要 WebView2，检查本线程的激活窗口和键盘焦点，不依赖桌面是否锁屏"]
+    fn ring_preview_keeps_thread_focus_until_pinned() {
+        use windows_sys::Win32::{
+            System::Threading::GetCurrentThreadId,
+            UI::WindowsAndMessaging::{GetAncestor, GetGUIThreadInfo, GA_ROOT, GUITHREADINFO},
+        };
+        check_ring_activation(|| unsafe {
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            assert_ne!(GetGUIThreadInfo(GetCurrentThreadId(), &mut info), 0);
+            assert_eq!(GetAncestor(info.hwndFocus, GA_ROOT), info.hwndActive);
+            info.hwndActive
+        });
+    }
+
+    fn check_ring_activation(active: impl Fn() -> HWND) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        let profile = tempfile::tempdir().unwrap();
+        let mut context = tauri::generate_context!();
+        for w in &mut context.config_mut().app.windows {
+            w.url = tauri::WebviewUrl::External("about:blank".parse().unwrap());
+            w.visible = false;
+            w.focus = false;
+            w.focusable = w.label == "main";
+            w.always_on_top = false;
+            w.data_directory = Some(profile.path().to_owned());
+        }
+        let mut app = tauri::Builder::default()
+            .any_thread()
+            .build(context)
+            .unwrap();
+        #[allow(deprecated)]
+        app.run_iteration(|_, _| {});
+        let main = app.get_webview_window("main").unwrap();
+        let preview = app.get_webview_window("floating").unwrap();
+        let foreground = || unsafe { GetForegroundWindow() };
+        for _ in 0..2 {
+            // 上一次隐藏预览后，重新显窗再处理一轮 WebView 消息，确保主窗确实取得初始焦点。
+            main.hide().unwrap();
+            main.show().unwrap();
+            main.set_focus().unwrap();
+            #[allow(deprecated)]
+            app.run_iteration(|_, _| {});
+            assert_eq!(active(), main.hwnd().unwrap().0);
+            let before = foreground();
+            for _ in 0..2 {
+                set_ring_details(preview.clone(), RingMode::Preview).unwrap();
+                assert!(preview.is_visible().unwrap());
+                assert_eq!(foreground(), before);
+                assert_eq!(active(), main.hwnd().unwrap().0);
+            }
+            set_ring_details(preview.clone(), RingMode::Pinned).unwrap();
+            assert_eq!(active(), preview.hwnd().unwrap().0);
+            set_ring_details(preview.clone(), RingMode::Hidden).unwrap();
+            assert!(!preview.is_visible().unwrap());
+        }
+        preview.destroy().unwrap();
         main.destroy().unwrap();
         app.cleanup_before_exit();
     }
@@ -178,12 +265,44 @@ fn panel_visible(app: AppHandle) -> bool {
         .is_some_and(|w| w.is_visible().unwrap_or(false))
 }
 
+// 常驻悬浮窗和悬停预览都不能抢走用户刚点击的窗口焦点。
+// Tao 的 focused(false) 只管首次创建，后续 show() 使用 SW_SHOW，故显隐成对走 Win32。
+fn set_inactive_visible(hwnd: HWND, visible: bool) {
+    unsafe {
+        if visible != (IsWindowVisible(hwnd) != 0) {
+            ShowWindow(hwnd, if visible { SW_SHOWNA } else { SW_HIDE });
+        }
+    }
+}
+
+#[tauri::command]
+fn set_floating_visible(window: tauri::WebviewWindow, visible: bool) -> Result<(), String> {
+    // 位置和轮廓由浮窗异步计算，计算结束时主面板可能已经再次展开。
+    if visible && panel_visible(window.app_handle().clone()) {
+        return Ok(());
+    }
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+    set_inactive_visible(hwnd, visible);
+    Ok(())
+}
+
 #[tauri::command]
 fn collapse_panel(app: AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
-        let _ = main.hide();
-        let _ = app.emit_to("floating", "panel-visibility", false);
+        if hide_panel(&main) {
+            let _ = app.emit_to("floating", "panel-visibility", false);
+        }
     }
+}
+
+fn hide_panel(main: &tauri::WebviewWindow) -> bool {
+    if main.hide().is_err() {
+        return false;
+    }
+    // WebView2 在宿主隐藏后仍可能报告页面可见，避免在后台消耗下一次入场动画。
+    usage::rate::stop(main.app_handle(), "main");
+    let _ = main.emit_to("main", "panel-hidden", ());
+    true
 }
 
 #[tauri::command]
@@ -203,13 +322,14 @@ fn show_panel(app: AppHandle, page: Option<String>) {
                 } else {
                     place_panel(&window, &compact);
                 }
-                let _ = compact.hide();
+                let _ = set_floating_visible(compact, false);
             }
         }
-        for label in ["ring-details", "task-dock"] {
-            if let Some(details) = app.get_webview_window(label) {
-                let _ = details.hide();
-            }
+        if let Some(card) = app.get_webview_window("ring-details") {
+            let _ = set_ring_details(card, RingMode::Hidden);
+        }
+        if let Some(dock) = app.get_webview_window("task-dock") {
+            let _ = dock.hide();
         }
         let _ = app.emit_to("floating", "panel-visibility", true);
         let _ = window.unminimize();
@@ -222,7 +342,7 @@ fn show_panel(app: AppHandle, page: Option<String>) {
     }
 }
 
-struct TrayItems([MenuItem<tauri::Wry>; 6]);
+struct TrayItems([MenuItem<tauri::Wry>; 7]);
 
 #[tauri::command]
 fn localize_tray(app: AppHandle, titles: Vec<String>) {
@@ -232,18 +352,57 @@ fn localize_tray(app: AppHandle, titles: Vec<String>) {
         }
     }
 }
+
 #[tauri::command]
-fn holiday_notice(language: String) -> Result<(), String> {
-    let url=match language.as_str(){
-        "zh-cn"=>"https://www.gov.cn/yaowen/liebiao/202511/content_7047099.htm",
-        "zh-tw"=>"https://big5.www.gov.cn/gate/big5/www.gov.cn/yaowen/liebiao/202511/content_7047099.htm",
-        _=>"https://english.www.gov.cn/policies/featured/202511/04/content_WS6909c915c6d00ca5f9a074f7.html",
+fn tray_reading(app: AppHandle, tooltip: String, pixels: Option<Vec<u8>>) -> Result<(), String> {
+    let Some(tray) = app.tray_by_id("tokenmeter") else {
+        return Ok(());
     };
+    let icon = match pixels {
+        Some(rgba) if rgba.len() == 32 * 32 * 4 => {
+            Some(tauri::image::Image::new_owned(rgba, 32, 32))
+        }
+        Some(_) => return Err("无效图标".into()),
+        None => app.default_window_icon().cloned(),
+    };
+    tray.set_icon(icon)
+        .and_then(|_| tray.set_tooltip(Some(tooltip)))
+        .map_err(|e| e.to_string())
+}
+
+fn open_link(url: &'static str, failure: &'static str) -> Result<(), String> {
     std::process::Command::new("explorer.exe")
         .arg(url)
         .spawn()
         .map(|_| ())
-        .map_err(|_| "无法打开通知".into())
+        .map_err(|_| failure.into())
+}
+
+fn holiday_url(language: &str) -> &'static str {
+    match language {
+        "zh-cn" => "https://www.gov.cn/yaowen/liebiao/202511/content_7047099.htm",
+        "zh-tw" => "https://big5.www.gov.cn/gate/big5/www.gov.cn/yaowen/liebiao/202511/content_7047099.htm",
+        _ => "https://english.www.gov.cn/policies/featured/202511/04/content_WS6909c915c6d00ca5f9a074f7.html",
+    }
+}
+
+#[test]
+fn holiday_notice_follows_the_document_language() {
+    for lang in ["zh-cn", "zh-tw", "en", "ja", "ko", "system", ""] {
+        let url = tauri::Url::parse(holiday_url(lang)).unwrap();
+        let host = match lang {
+            "zh-cn" => "www.gov.cn",
+            "zh-tw" => "big5.www.gov.cn",
+            _ => "english.www.gov.cn",
+        };
+        assert_eq!(url.scheme(), "https");
+        assert_eq!(url.host_str(), Some(host));
+    }
+}
+
+#[tauri::command]
+fn holiday_notice(language: String) -> Result<(), String> {
+    open_link(holiday_url(&language), "无法打开通知")
 }
 #[tauri::command]
 fn provider_home(provider: String) -> Result<(), String> {
@@ -256,20 +415,26 @@ fn provider_home(provider: String) -> Result<(), String> {
         "qoder" => "https://qoder.cn/account/integrations",
         _ => return Err("未知平台".into()),
     };
-    std::process::Command::new("explorer.exe")
-        .arg(url)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| "无法打开平台页面".into())
+    open_link(url, "无法打开平台页面")
 }
 #[tauri::command]
 fn project_home() -> Result<(), String> {
-    std::process::Command::new("explorer.exe")
-        .arg("https://github.com/zensoku142/TokenMeter")
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| "无法打开项目主页".into())
+    open_link(
+        "https://github.com/zensoku142/TokenMeter",
+        "无法打开项目主页",
+    )
 }
+
+// Token Monitor 的气泡正文为 280px。竖排时尖角占宽度，横排时占高度。
+const BUBBLE_TAIL: f64 = 12.;
+fn details_width(board: bool, horizontal: bool) -> f64 {
+    if board {
+        460.
+    } else {
+        280. + if horizontal { 0. } else { BUBBLE_TAIL }
+    }
+}
+
 // 只有细环第一次悬停才创建详情窗口。独立窗口不改变细环的吸附位置或鼠标命中范围。
 #[tauri::command]
 async fn prepare_details(app: AppHandle, tasks: Option<bool>) -> Result<(), String> {
@@ -289,7 +454,7 @@ async fn prepare_details(app: AppHandle, tasks: Option<bool>) -> Result<(), Stri
         } else {
             "TokenMeter"
         })
-        .inner_size(if board { 460. } else { 360. }, 170.)
+        .inner_size(details_width(board, false), 170.)
         .decorations(false)
         .transparent(true)
         .no_redirection_bitmap(true)
@@ -302,9 +467,13 @@ async fn prepare_details(app: AppHandle, tasks: Option<bool>) -> Result<(), Stri
         .resizable(false)
         .build()
         .map_err(|e| e.to_string())?;
-    } else if board {
+    } else {
         // 悬浮窗重载后，已有详情页不会再次触发 mounted。
-        let _ = app.emit_to("floating", "dock-ready", ());
+        let _ = app.emit_to(
+            "floating",
+            if board { "dock-ready" } else { "ring-ready" },
+            (),
+        );
     }
     Ok(())
 }
@@ -329,40 +498,89 @@ fn horizontal_details(
     (y, height)
 }
 
+// 任务浮层仍返回成功标记。详情卡还要用最终工作区坐标把尖角对准图标。
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum DetailsPlacement {
+    Ready(bool),
+    Bubble {
+        side: &'static str,
+        anchor: f64,
+        width: f64,
+        height: f64,
+    },
+}
+
 #[tauri::command]
-fn place_details(
+async fn place_details(
     app: AppHandle,
     window: tauri::WebviewWindow,
     top: f64,
     center_x: Option<f64>,
     height: f64,
-) -> bool {
-    let Some(rail) = app.get_webview_window("floating") else {
-        return false;
-    };
+    animate: Option<bool>,
+) -> DetailsPlacement {
+    // 位置读取和计时器安装在同一次窗口线程调用内完成。异步等待，不阻塞 WebView2；
+    // 退出时若任务随事件队列丢弃，发送端释放后直接返回 false。
+    let (send, mut result) = tauri::async_runtime::channel(1);
+    let scheduled = app.run_on_main_thread(move || {
+        if !send.is_closed() {
+            let _ = send.try_send(position_details(
+                window,
+                top,
+                center_x,
+                height,
+                animate.unwrap_or(false),
+            ));
+        }
+    });
+    if scheduled.is_err() {
+        return DetailsPlacement::Ready(false);
+    }
+    result
+        .recv()
+        .await
+        .flatten()
+        .unwrap_or(DetailsPlacement::Ready(false))
+}
+
+fn position_details(
+    window: tauri::WebviewWindow,
+    top: f64,
+    center_x: Option<f64>,
+    height: f64,
+    animate: bool,
+) -> Option<DetailsPlacement> {
+    let app = window.app_handle();
+    let rail = app.get_webview_window("floating")?;
     let board = window.label() == "task-dock";
     let card = window;
     if !board && card.label() != "ring-details" {
-        return false;
+        return None;
     }
     // 上一项的异步测量可能在打开面板后才完成，不能让提示卡再次盖住面板。
     if !rail.is_visible().unwrap_or(false) {
-        return false;
+        return None;
     }
     let (Ok(pos), Ok(size), Ok(Some(monitor))) = (
         rail.outer_position(),
         rail.outer_size(),
         rail.current_monitor(),
     ) else {
-        return false;
+        return None;
     };
     let area = monitor.work_area();
     let px = |value: f64| (value * monitor.scale_factor()).round() as i32;
-    let gap = px(if board { 4. } else { 12. });
-    let w = px(if board { 460. } else { 360. })
+    let gap = px(4.);
+    let w = px(details_width(board, center_x.is_some()))
         .min(area.size.width as i32 - 2 * gap)
         .max(1);
-    let requested = px(height.ceil());
+    let requested = px(height.ceil())
+        + if !board && center_x.is_some() {
+            px(BUBBLE_TAIL)
+        } else {
+            0
+        };
     let left = area.position.x;
     let (x, y, h) = if let Some(center) = center_x {
         let (y, h) = horizontal_details(
@@ -382,18 +600,144 @@ fn place_details(
             x
         };
         let h = requested.min(area.size.height as i32 - 2 * gap).max(1);
-        (x, pos.y + px(top), h)
+        (x, pos.y + px(top) - if board { 0 } else { h / 2 }, h)
     };
     let x = x.clamp(left, left + area.size.width as i32 - w);
     let y = y.clamp(
         area.position.y,
         area.position.y + area.size.height as i32 - h,
     );
-    card.set_position(tauri::PhysicalPosition::new(x, y))
-        .is_ok()
-        && card
-            .set_size(tauri::PhysicalSize::new(w as u32, h as u32))
-            .is_ok()
+    if !board {
+        let bounds = [
+            left,
+            area.position.y,
+            left + area.size.width as i32 - w,
+            area.position.y + area.size.height as i32 - h,
+        ];
+        let (side, anchor) = if let Some(center) = center_x {
+            (
+                if y < pos.y { "bottom" } else { "top" },
+                pos.x + px(center) - x,
+            )
+        } else {
+            (
+                if x < pos.x { "right" } else { "left" },
+                pos.y + px(top) - y,
+            )
+        };
+        let scale = monitor.scale_factor();
+        return ring_motion::place(
+            card.hwnd().ok()?.0,
+            rail.hwnd().ok()?.0,
+            [x, y, w, h],
+            bounds,
+            animate,
+        )
+        .then_some(DetailsPlacement::Bubble {
+            side,
+            anchor: anchor as f64 / scale,
+            width: w as f64 / scale,
+            height: h as f64 / scale,
+        });
+    }
+    card.set_position(tauri::PhysicalPosition::new(x, y)).ok()?;
+    card.set_size(tauri::PhysicalSize::new(w as u32, h as u32))
+        .ok()?;
+    Some(DetailsPlacement::Ready(true))
+}
+
+// 移植 Edge Dock 的 edgeDockCorridorBounds。输入均为屏幕物理坐标，
+// 上下停靠时交换两个轴，保护实际间隙，不把整片桌面当成卡片。
+fn in_corridor(rail: [i32; 4], card: [i32; 4], point: [i32; 2], slack: i32) -> bool {
+    let [x, y, w, h] = card;
+    let [a, b, r, s] = rail;
+    let [px, py] = point;
+    let between = |p: i32, lo: i32, hi: i32| p >= lo - slack && p <= hi + slack;
+    if px >= x && px < x + w && py >= y && py < y + h {
+        return true;
+    }
+    if x + w <= a || a + r <= x {
+        between(py, y, y + h) && between(px, (x + w).min(a + r), x.max(a))
+    } else {
+        between(px, x, x + w) && between(py, (y + h).min(b + s), y.max(b))
+    }
+}
+
+#[test]
+fn ring_gap_covers_all_four_edges_without_extending_across_desktop() {
+    let card = [-400, 300, 360, 182];
+    for (rail, point) in [
+        ([-470, 250, 58, 320], [-406, 380]),
+        ([-28, 250, 58, 320], [-34, 420]),
+        ([-450, 210, 430, 78], [-220, 294]),
+        ([-450, 494, 430, 78], [-220, 488]),
+    ] {
+        assert!(in_corridor(rail, card, point, 6));
+        assert!(!in_corridor(rail, card, [-500, 100], 6));
+        assert!(!in_corridor(rail, card, [-406, 550], 6));
+    }
+}
+
+#[tauri::command]
+fn ring_corridor(app: AppHandle, window: tauri::WebviewWindow) -> bool {
+    let Some(rail) = app.get_webview_window("floating") else {
+        return false;
+    };
+    let bounds = |w: &tauri::WebviewWindow| {
+        if !w.is_visible().ok()? {
+            return None;
+        }
+        let p = w.outer_position().ok()?;
+        let s = w.outer_size().ok()?;
+        Some([p.x, p.y, s.width as i32, s.height as i32])
+    };
+    let (Some(a), Some(b), Ok(p)) = (bounds(&rail), bounds(&window), window.cursor_position())
+    else {
+        return false;
+    };
+    in_corridor(
+        a,
+        b,
+        [p.x as i32, p.y as i32],
+        (6. * window.scale_factor().unwrap_or(1.)).round() as i32,
+    )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RingMode {
+    Preview,
+    Pinned,
+    Hidden,
+}
+
+#[tauri::command]
+fn set_ring_details(window: tauri::WebviewWindow, mode: RingMode) -> Result<(), String> {
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+    if window.label() == "ring-details" {
+        let pinned = matches!(mode, RingMode::Pinned);
+        let hidden = matches!(mode, RingMode::Hidden);
+        let target = window.clone();
+        window
+            .run_on_main_thread(move || {
+                if let Ok(handle) = target.hwnd() {
+                    ring_motion::mode(handle.0, pinned, hidden);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    match mode {
+        RingMode::Hidden => set_inactive_visible(hwnd, false),
+        RingMode::Preview => set_inactive_visible(hwnd, true),
+        RingMode::Pinned => unsafe {
+            // 只在用户明确固定时激活宿主及 WebView2 子窗口，使 Esc 能送达。
+            if IsWindowVisible(hwnd) != 0 {
+                SetForegroundWindow(hwnd);
+                window.as_ref().set_focus().map_err(|e| e.to_string())?;
+            }
+        },
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -402,11 +746,11 @@ fn compact_menu(
     items: tauri::State<TrayItems>,
     rail: bool,
 ) -> Result<(), String> {
-    let [open, _, refresh, settings, exit, order] = &items.0;
+    let [open, _, refresh, settings, exit, order, dashboard] = &items.0;
     let menu = if rail {
-        Menu::with_items(&window, &[order, refresh, settings, exit])
+        Menu::with_items(&window, &[order, dashboard, refresh, settings, exit])
     } else {
-        Menu::with_items(&window, &[open, refresh, settings, exit])
+        Menu::with_items(&window, &[open, dashboard, refresh, settings, exit])
     }
     .map_err(|e| e.to_string())?;
     window.popup_menu(&menu).map_err(|e| e.to_string())
@@ -416,12 +760,21 @@ fn toggle_window(app: &AppHandle) {
     if panel_visible(app.clone()) {
         // 从托盘隐藏展开态时不弹回悬浮窗，下一次点击恢复刚刚隐藏的页面。
         if let Some(main) = app.get_webview_window("main") {
-            let _ = main.hide();
+            hide_panel(&main);
         }
     } else {
         let _ = app.emit_to("floating", "toggle_float", ());
     }
 }
+fn dashboard_from_tray(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if dashboard::open_dashboard(app.clone()).await.is_err() {
+            show_panel(app, Some("summary".into()));
+        }
+    });
+}
+
 fn tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开 TokenMeter", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "显示/隐藏", true, None::<&str>)?;
@@ -429,8 +782,11 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
     let order = MenuItem::with_id(app, "ring-order", "细环排序", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &toggle, &sync, &settings, &exit])?;
-    app.manage(TrayItems([open, toggle, sync, settings, exit, order]));
+    let board = MenuItem::with_id(app, "dashboard", "仪表盘", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &board, &toggle, &sync, &settings, &exit])?;
+    app.manage(TrayItems([
+        open, toggle, sync, settings, exit, order, board,
+    ]));
     TrayIconBuilder::with_id("tokenmeter")
         .icon(app.default_window_icon().unwrap().clone())
         .tooltip("TokenMeter")
@@ -438,6 +794,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_panel(app.clone(), None),
+            "dashboard" => dashboard_from_tray(app),
             "toggle" => toggle_window(app),
             "settings" => show_panel(app.clone(), Some("settings".into())),
             "ring-order" => show_panel(app.clone(), Some("ring-order".into())),
@@ -552,6 +909,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(SharedScanner::default())
+        .manage(std::sync::Arc::<usage::report::snapshot::Cache>::default())
+        .manage(usage::rate::Service::default())
         .manage(SharedMonitor::default())
         .manage(SharedHosts::default())
         .manage(tasks::Shared::default())
@@ -560,9 +919,37 @@ fn main() {
         .invoke_handler({
             let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
                 localize_tray,
+                tray_reading,
+                dashboard::open_dashboard,
+                dashboard::dashboard_ready,
+                dashboard::dashboard_state,
+                dashboard::widget_watch,
+                usage::widget_sources,
+                service_status::service_status,
+                service_status::open_service_status,
+                dashboard::save_dashboard_settings,
+                dashboard::save_motion_preference,
+                dashboard::dashboard_background,
+                dashboard::dashboard_open_settings,
+                background::read_background,
+                background::save_background,
+                background::clear_background,
+                usage::report::dashboard_report,
+                usage::report::snapshot::dashboard_snapshot,
+                usage::report::snapshot::dashboard_intraday,
+                usage::report::session::dashboard_session,
+                usage::report::recent::ring_recent_sessions,
+                usage::report::recent::open_ring_session,
+                usage::report::trend::dashboard_trend,
+                usage::report::trend::dashboard_export_trend,
+                usage::pricing::save_model_price,
+                usage::report::costs::dashboard_costs,
+                usage::report::costs::dashboard_export_costs,
                 compact_menu,
                 prepare_details,
                 place_details,
+                ring_corridor,
+                set_ring_details,
                 project_home,
                 provider_home,
                 login::start_login,
@@ -573,6 +960,7 @@ fn main() {
                 providers::credits::daily_checkin,
                 show_panel,
                 panel_visible,
+                set_floating_visible,
                 surface::apply_surface,
                 surface::window_dragging,
                 collapse_panel,
@@ -580,6 +968,8 @@ fn main() {
                 scan_usage,
                 local_report,
                 usage::report::usage_overview,
+                usage::archive::codex_archive,
+                history::quota::codex_quota_history,
                 providers::billing::billing_history,
                 providers::billing::clear_history,
                 export_usage,
@@ -637,6 +1027,48 @@ fn main() {
                 }
                 // 第三方登录页面不属于本地面板，拒绝它们调用自定义桌面命令。
                 let allowed = match call.message.webview().label() {
+                    label
+                        if matches!(
+                            command,
+                            "tray_reading"
+                                | "localize_tray"
+                                | "widget_watch"
+                                | "widget_sources"
+                                | "service_status"
+                                | "open_service_status"
+                        ) =>
+                    {
+                        label == "main"
+                    }
+                    label
+                        if matches!(
+                            command,
+                            "set_ring_details"
+                                | "ring_corridor"
+                                | "ring_recent_sessions"
+                                | "open_ring_session"
+                        ) =>
+                    {
+                        label == "ring-details"
+                    }
+                    label if command == "set_floating_visible" => label == "floating",
+                    label if command == "codex_quota_history" => label == "main",
+                    label if dashboard::shared_with_main(command) => {
+                        matches!(label, "main" | dashboard::LABEL)
+                    }
+                    label
+                        if matches!(
+                            command,
+                            "save_background"
+                                | "clear_background"
+                                | "codex_archive"
+                                | "clear_history"
+                        ) =>
+                    {
+                        label == "main"
+                    }
+                    dashboard::LABEL => dashboard::allows(command),
+                    _ if dashboard::allows(command) => false,
                     "main" => !matches!(
                         call.message.command(),
                         "task_rail" | "task_approvals" | "decide_task"
@@ -644,6 +1076,7 @@ fn main() {
                     "floating" => !matches!(
                         call.message.command(),
                         "daily_checkin"
+                            | "open_dashboard"
                             | "checkin_status"
                             | "task_extension"
                             | "task_hook_positions"
@@ -714,17 +1147,49 @@ fn main() {
             pet::start(app.handle().clone());
             notices::start(app.handle().clone());
             cc_switch::start(app.handle().clone());
+            usage::report::snapshot::warm(app.handle());
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            // WebView 重载时 pagehide IPC 可能未能送达，确保旧的速率监听已释放。
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                usage::rate::stop(webview.app_handle(), "main");
+            }
+        })
         .on_window_event(|window, event| {
-            if window.label().starts_with("login-") {
+            if matches!(window.label(), "ring-details" | "floating")
+                && matches!(event, WindowEvent::Destroyed)
+            {
+                surface::bubble::clear(window.label());
+            }
+            // 仪表盘走原生关闭，销毁 WebView 和订阅。小面板与悬浮窗仍保留。
+            if window.label().starts_with("login-") || window.label() == dashboard::LABEL {
                 return;
+            }
+            if window.label() == "main"
+                && (matches!(event, WindowEvent::Destroyed)
+                    || (matches!(event, WindowEvent::Resized(_))
+                        && window.is_minimized().unwrap_or(false)))
+            {
+                usage::rate::stop(window.app_handle(), "main");
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 // 关闭面板仍需保持托盘采集，只有托盘的退出操作结束进程。
                 api.prevent_close();
                 if window.label() == "main" {
                     collapse_panel(window.app_handle().clone());
+                } else if window.label() == "floating" {
+                    if let Ok(hwnd) = window.hwnd() {
+                        set_inactive_visible(hwnd.0, false);
+                    }
+                } else if window.label() == "ring-details" {
+                    // Alt+F4 同时解除前端的固定状态，允许下次悬停。
+                    if let Some(card) = window.get_webview_window("ring-details") {
+                        let _ = set_ring_details(card, RingMode::Hidden);
+                    }
+                    let _ = window.emit_to("ring-details", "ring-target", ());
                 } else {
                     let _ = window.hide();
                 }

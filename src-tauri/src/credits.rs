@@ -536,7 +536,7 @@ fn run(app: &AppHandle, id: &str, revision: &str, automatic: bool) -> Result<Che
                 .find(|a| a.id == id && a.revision == revision)
             {
                 a.checkin = Some(receipt);
-                let _ = app.emit_to("main", "configuration", &*config);
+                let _ = app.emit_to("main", "configuration", config.window_snapshot());
             }
         }
         saved

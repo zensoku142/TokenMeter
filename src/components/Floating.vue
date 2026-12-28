@@ -32,19 +32,24 @@ import {
   tasksAvailable,
 } from '../state'
 import type { Account } from '../types'
+import antigravityMark from '../../third_party/token-monitor/assets/icons/antigravity.svg'
 import Rings from './Rings.vue'
+import { reducedMotion } from '../appearance'
 import TaskTrigger from './TaskTrigger.vue'
-import { railMotion, type Bounds } from '../railMotion'
+import { edgeFade, prepareRailReveal, railMotion, type Bounds } from '../railMotion'
 import {
   type Edge,
   type RingTarget,
   horizontalRail,
   railDock,
+  railLayout,
   railOutline,
   railPlacement,
   railSize,
+  railWidth,
 } from '../railGeometry'
-import { clock, money, quotaPercent, compactQuotas, ringTint, tone } from '../metrics'
+import { clock, currentMetrics, money, quotaPercent, tone } from '../metrics'
+import { desktopReading, readingOptions } from '../desktopReading'
 
 const expanded = ref(false)
 const pet = ref(false)
@@ -55,21 +60,19 @@ let lastBallX: number | undefined
 const ball = computed(() => prefs.value.floating === 'ball')
 const rail = computed(() => prefs.value.floating === 'light_ring')
 const items = computed(() => (rail.value ? railItems.value : [active.value]))
-const width = computed(() => (rail.value ? prefs.value.ring_width || 58 : prefs.value.size))
+const width = computed(() => (rail.value ? prefs.value.ring_width || railWidth : prefs.value.size))
 const reading = computed(() => status(active.value)?.data)
-const quota = computed(() => reading.value?.windows[0])
+const preset = computed(() => prefs.value.ball_reading ?? 'primary')
+const headline = computed(() => desktopReading(preset.value, active.value?.provider || '', reading.value, now.value))
+const quota = computed(() => headline.value.windows[0])
 const subscription = computed(() =>
   ['codex', 'claude', 'cursor', 'antigravity', ...creditProviders].includes(active.value?.provider || ''),
 )
-const primaryValue = computed(() =>
-  subscription.value
-    ? amount(reading.value, true, active.value?.provider).replace('—', '--')
-    : money(reading.value?.metrics.today_cost, reading.value?.currency),
-)
+const primaryValue = computed(() => headline.value.value)
 const resetClock = computed(() =>
   quota.value && (quota.value.minutes === 300 || quota.value.title === '5h') && quota.value.reset
     ? clock(quota.value.reset, 'clock', active.value?.provider === 'codex')
-    : '',
+    : preset.value === 'primary' ? '' : t(readingOptions[preset.value]),
 )
 const peak = computed(() => active.value?.provider === 'deepseek' && notices.value.peak)
 const edge = ref<Edge>('right')
@@ -77,10 +80,19 @@ const tasks = ref<InstanceType<typeof TaskTrigger>>()
 const topRail = computed(() => tasksAvailable && rail.value && edge.value === 'top')
 const surface = ref<HTMLElement>()
 const changing = ref(false)
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 const scroll = ref<HTMLElement>()
 const shape = ref<number[][]>([])
-const outline = computed(() => shape.value.map(([x, y]) => x * 100 + '% ' + y * 100 + '%').join(','))
+const railStyle = computed(() => {
+  const { padding, cell, gap } = railLayout(width.value, edge.value)
+  const outline = shape.value.map(([x, y]) => x * 100 + '% ' + y * 100 + '%').join(',')
+  return {
+    clipPath: 'polygon(' + outline + ')',
+    '--ring-width': width.value + 'px',
+    '--rail-padding': padding + 'px',
+    '--rail-cell': cell + 'px',
+    '--rail-gap': gap + 'px',
+  }
+})
 // 细环和悬浮球的宽高差异很大，不能让切换样式覆盖另一种样式的停靠坐标。
 const railKey = 'tokenmeter.window.rail'
 const positionKey = computed(() => (rail.value ? railKey : 'tokenmeter.window.floating'))
@@ -98,6 +110,8 @@ let lastPosition: Rail | undefined
 let requestedEdge: Edge | undefined
 let stage: Bounds | undefined
 let motion: Animation | undefined
+let revealRuns: Animation[] = []
+let railShown = false
 let redirected: PhysicalPosition | undefined
 const hidden = computed(
   () =>
@@ -107,6 +121,10 @@ const hidden = computed(
     (!items.value.length && !topRail.value) ||
     (pet.value && !prefs.value.pet_show_ball),
 )
+
+function setFloatingVisible(visible: boolean) {
+  return invoke<void>('set_floating_visible', { visible })
+}
 
 function settle() {
   clearTimeout(settleTimer)
@@ -120,6 +138,8 @@ function saveRail({ x, y, edge }: Rail) {
 
 function finishMotion() {
   motion?.finish()
+  for (const run of revealRuns) run.cancel()
+  revealRuns = []
 }
 
 async function transition(from: Rail, to: Rail, scale: number, reveal: boolean) {
@@ -154,8 +174,8 @@ async function transition(from: Rail, to: Rail, scale: number, reveal: boolean) 
     // 等原生窗口就位后再同步播放，避免一次慢 IPC 跳过起始帧。
     for (const animation of animations) animation.pause()
     await invoke('apply_surface', { glass: prefs.value.glass, bounds, outline: [] })
-    if (reveal && !pending && !hidden.value) await win.show()
-    if (!pending && !hidden.value && !reducedMotion.matches && motion.playState !== 'finished') {
+    if (reveal && !pending && !hidden.value) await setFloatingVisible(true)
+    if (!pending && !hidden.value && !reducedMotion.value && motion.playState !== 'finished') {
       for (const animation of animations) animation.play()
       await motion.finished
     }
@@ -187,8 +207,18 @@ async function resize() {
     // WebView 尺寸、平台列表与显隐事件可以交错到达，串行应用并在结束前再读最新状态。
     while (pending) {
       pending = false
+      finishMotion()
       if (hidden.value) {
-        await win.hide()
+        // 主面板和桌宠切换必须立即让位。仅托盘主动收起常驻细环时播放退场。
+        if (railShown && rail.value && hiddenByTray.value && !expanded.value &&
+            !reducedMotion.value && surface.value?.animate) {
+          motion = edgeFade(surface.value, false)
+          await motion.finished.catch(() => {})
+        }
+        if (hidden.value) await setFloatingVisible(false)
+        motion?.cancel()
+        motion = undefined
+        railShown = false
         continue
       }
       // 切换样式可能发生在设置页打开时，等重新显示后再按新样式恢复位置。
@@ -240,7 +270,7 @@ async function resize() {
         if (
           (grip || requested !== undefined) &&
           lastPosition &&
-          !reducedMotion.matches &&
+          !reducedMotion.value &&
           !pending &&
           (target.edge !== edge.value || target.x !== pos.x || target.y !== pos.y)
         ) {
@@ -254,6 +284,8 @@ async function resize() {
             from.y = Math.round(Math.max(position.y, Math.min(y, position.y + size.height - from.height)))
           }
           await transition(from, target, scale, reveal)
+          // 从设置页换边已有独立转向动画，不再重复播放展开。
+          railShown = true
           if (redirected) {
             target = place({ ...target, x: redirected.x, y: redirected.y }, center(target))
             redirected = undefined
@@ -278,7 +310,24 @@ async function resize() {
         await win.setSize(new LogicalSize(size.width, size.height))
         if (!hidden.value && !pending) await applySurface(shape.value)
       }
-      if (!hidden.value && !pending && !(await win.isVisible())) await win.show()
+      if (hidden.value || pending) continue
+      if (rail.value && !railShown && !reducedMotion.value && surface.value?.animate) {
+        await nextTick()
+        if (surface.value && rail.value && !hidden.value && !pending && !reducedMotion.value)
+          revealRuns = prepareRailReveal(surface.value, edge.value)
+      }
+      if (!pending && !hidden.value) await setFloatingVisible(true)
+      if (!pending && !hidden.value) {
+        railShown = rail.value
+        if (revealRuns.length) {
+          const runs = revealRuns
+          for (const run of runs) run.play()
+          // 新一轮显隐可能已开始，上一轮完成后只释放自己的动画引用。
+          void Promise.allSettled(runs.map(run => run.finished)).then(() => {
+            if (runs === revealRuns) revealRuns = []
+          })
+        }
+      }
     }
   } finally {
     applying = false
@@ -351,7 +400,7 @@ const measure = document.createElement('canvas').getContext('2d')!
 const ringText = computed(() => {
   const entries: Record<string, { text: string; size: string }> = {}
   if (!rail.value) return entries
-  const available = width.value - (width.value < 58 ? 8 : 14)
+  const available = width.value - 8
   for (const a of railItems.value) {
     const data = status(a)?.data
     const pct = data?.windows[0]?.remaining
@@ -372,8 +421,8 @@ const ringText = computed(() => {
     // 先缩小字号再压缩数字，避免窄栏把百分号或金额小数截掉。
     let fitted = false
     for (const label of [text, shorter]) {
-      for (let font = 14; font >= (width.value < 58 ? 10 : 12); font--) {
-        measure.font = '600 ' + font + 'px "Segoe UI"'
+      for (let font = 12; font >= 10; font--) {
+        measure.font = '650 ' + font + 'px "Segoe UI"'
         if (measure.measureText(label).width <= available) {
           entries[a.id] = { text: label, size: font + 'px' }
           fitted = true
@@ -421,7 +470,8 @@ function hover(event: PointerEvent, a?: Account) {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   target = {
     id: a.id,
-    top: rect.top,
+    // 竖排气泡以整行中点为锚，工作区限高时尖角仍指向原来的账户。
+    top: rect.top + rect.height / 2,
     centerX: horizontalRail(edge.value) ? rect.left + rect.width / 2 : undefined,
   }
   previewTimer = window.setTimeout(async () => {
@@ -531,14 +581,14 @@ function wheel(e: WheelEvent) {
     save({ ring_width: Math.min(120, Math.max(40, width.value + steps * 2)) })
   }
 }
+watch(reducedMotion, finishMotion)
 onMounted(async () => {
   if (await rendered('.float')) return
-  reducedMotion.addEventListener('change', finishMotion)
   await listen('ring-ready', () => {
     ready = true
     if (target && !hidden.value) void emitTo('ring-details', 'ring-target', target)
   })
-  watch([hidden, rail], () => dismiss())
+  watch([hidden, rail, width, edge], () => dismiss())
   await listen<Edge>('rail-dock', async ({ payload }) => {
     // 设置面板打开时悬浮窗处于隐藏状态，先保存停靠点，收起后再应用。
     const screen = await currentMonitor()
@@ -547,7 +597,7 @@ onMounted(async () => {
       railDock(
         screen.workArea,
         screen.scaleFactor,
-        prefs.value.ring_width || 58,
+        prefs.value.ring_width || railWidth,
         tasksAvailable && payload === 'top' ? railItems.value.length + 1 : Math.max(1, railItems.value.length),
         payload,
       ),
@@ -561,14 +611,18 @@ onMounted(async () => {
       void resize()
     }
   })
+  let visibilityReceived = false
   await listen<boolean>('panel-visibility', (e) => {
+    visibilityReceived = true
     expanded.value = e.payload
     if (expanded.value) {
       hiddenByTray.value = false
       clearTimeout(hideTimer)
     }
   })
-  expanded.value = await invoke<boolean>('panel_visible')
+  // 首次查询尚未返回时，收起或展开事件可能已经携带更新的状态。
+  const initialVisibility = await invoke<boolean>('panel_visible')
+  if (!visibilityReceived) expanded.value = initialVisibility
   await listen('refresh-float', () => {
     if (rail.value)
       railItems.value.forEach((a) => {
@@ -620,7 +674,10 @@ onMounted(async () => {
       settle()
     } else localStorage.setItem(positionKey.value, JSON.stringify([p.x, p.y]))
   })
-  await win.onScaleChanged(settle)
+  await win.onScaleChanged(() => {
+    dismiss()
+    settle()
+  })
   watch(rail, () => {
     requestedEdge = undefined
     if (rail.value && localStorage.getItem(railKey + '.edge') === 'top') edge.value = 'top'
@@ -633,6 +690,7 @@ onMounted(async () => {
       hidden,
       () => prefs.value.floating,
       () => prefs.value.glass,
+      () => prefs.value.transparent,
       () => prefs.value.edge_hide,
     ],
     () => {
@@ -646,7 +704,6 @@ onMounted(async () => {
 onUnmounted(() => {
   clearTimeout(settleTimer)
   finishMotion()
-  reducedMotion.removeEventListener('change', finishMotion)
 })
 </script>
 <template>
@@ -654,7 +711,7 @@ onUnmounted(() => {
     ref="surface"
     class="float"
     :class="{ ball, rail, peak, changing, [edge]: rail }"
-    :style="rail ? { clipPath: 'polygon(' + outline + ')', '--ring-width': width + 'px' } : undefined"
+    :style="rail ? railStyle : undefined"
     @pointerdown.capture="finishMotion"
     @pointerdown.left.self="down($event)"
     @pointerup.left.self="cancel"
@@ -666,10 +723,14 @@ onUnmounted(() => {
     @contextmenu.prevent="contextMenu"
   >
     <svg v-if="rail" class="rail-rim" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
-      <polygon
+      <!-- 贴屏一侧不画闭合线，悬浮时才描完整一圈。 -->
+      <component
+        :is="edge ? 'polyline' : 'polygon'"
         :points="shape.join(' ')"
         fill="none"
-        stroke="var(--panel-edge)"
+        stroke="var(--line)"
+        stroke-linejoin="round"
+        stroke-linecap="round"
         vector-effect="non-scaling-stroke"
       />
     </svg>
@@ -697,13 +758,11 @@ onUnmounted(() => {
           @pointerup.left="up(a)"
         >
           <template v-if="rail && a">
-            <div
-              class="emblem"
-              :style="{ '--ring-tint': ringTint(a.id, status(a)?.data?.windows[0]) }"
-            >
+            <div class="emblem">
               <Rings
                 kind="rail"
                 :account-id="a.id"
+                :provider="a.provider"
                 :windows="status(a)?.data?.windows || []"
                 :stale="!!status(a)?.error || !!status(a)?.data?.warning || !!status(a)?.loading"
                 :api="a.provider === 'openai'"
@@ -711,11 +770,8 @@ onUnmounted(() => {
               <img
                 class="logo"
                 :class="a.provider"
-                :src="icon(a.provider)"
+                :src="a.provider === 'antigravity' ? antigravityMark : icon(a.provider)"
                 alt=""
-                :style="{
-                  width: compactQuotas(status(a)?.data?.windows || []).length > 1 ? '43.2%' : '50%',
-                }"
               />
               <span v-if="a.provider === 'openai'">API</span>
             </div>
@@ -726,7 +782,7 @@ onUnmounted(() => {
             ref="liquid"
             kind="ball"
             :awake="!hidden"
-            :windows="reading?.windows || []"
+            :windows="headline.windows"
             :stale="!!status(a)?.error"
           >
             <text
@@ -735,7 +791,7 @@ onUnmounted(() => {
               :font-size="primaryValue.length <= 3 ? 33 : primaryValue.length === 4 ? 29 : 22"
               >{{ primaryValue }}</text
             >
-            <text v-if="resetClock" x="60" y="86" font-size="13">{{ resetClock }}</text>
+            <text v-if="resetClock" x="60" y="86" :font-size="resetClock.length > 10 ? 9 : 13">{{ resetClock }}</text>
           </Rings>
           <svg v-else class="money-ball" viewBox="0 0 120 120" text-anchor="middle">
             <defs>
@@ -754,21 +810,21 @@ onUnmounted(() => {
             />
             <ellipse cx="60" cy="37" rx="44" ry="25" fill="url(#shimmer)">
               <animate
-                v-if="!hidden"
+                v-if="!hidden && !reducedMotion"
                 attributeName="opacity"
                 values=".45;1;.45"
                 dur="4s"
                 repeatCount="indefinite"
               />
             </ellipse>
-            <text x="60" y="31" font-size="12">{{ t('今日使用') }}</text>
+            <text x="60" y="31" font-size="12">{{ headline.label }}</text>
             <text x="60" y="53" font-weight="bold" :font-size="primaryValue.length > 8 ? 16 : 21">
               {{ primaryValue }}
             </text>
             <path d="M30 64H90" stroke="var(--stroke)" />
-            <text x="60" y="77" font-size="11">{{ t('余额') }}</text>
+            <text x="60" y="77" font-size="11">{{ t(preset === 'balance' ? '今日使用' : '余额') }}</text>
             <text x="60" y="95" fill="var(--link)" font-size="15" font-weight="bold">
-              {{ amount(reading).replace('—', '--') }}
+              {{ preset === 'balance' ? money(currentMetrics(reading).today_cost, reading?.currency) : amount(reading).replace('—', '--') }}
             </text>
           </svg>
         </button>
@@ -822,21 +878,13 @@ onUnmounted(() => {
 }
 .rail {
   position: relative;
-  background: var(--glass);
-  padding: 8px 2px;
+  color: var(--text);
+  background: var(--rail);
+  padding: var(--rail-padding) 2px;
 }
-/* 圆弧没有原生磨砂，整条只叠一层 25% 的主题色，保留玻璃高光和用户设置的透明度变化。 */
+/* 和详情气泡一样，让主题底色与原生磨砂沿同一条曲线延伸到屏幕边缘。 */
 :root[data-material='glass'] .rail {
-  --rail-base: #24252b40;
-  background: linear-gradient(var(--rail-base), var(--rail-base)), var(--glass);
-}
-:root[data-material='glass'][data-theme='light'] .rail {
-  --rail-base: #ebeef240;
-  --panel-edge: #1b233329;
-}
-:root[data-material='glass'] .rail-rim {
-  /* 裁剪会去掉描边的外半侧，保留内侧 1px 让同色背景上也能看清轮廓。 */
-  stroke-width: 2;
+  background: var(--window-glass);
 }
 .rail-rim {
   position: absolute;
@@ -847,21 +895,14 @@ onUnmounted(() => {
 }
 .rail.left,
 .rail.right {
-  padding-block: 22px;
+  padding-inline: 4px;
 }
-.rail.left {
-  padding-inline: 1px 3px;
-}
-.rail.right {
-  padding-inline: 3px 1px;
+.rail:is(.top, .bottom) {
+  padding: 8px var(--rail-padding);
 }
 .rail.top {
-  padding: 6px 22px 10px;
   display: flex;
-  gap: 8px;
-}
-.rail.bottom {
-  padding: 10px 22px 6px;
+  gap: var(--rail-gap);
 }
 .rail .float-scroll {
   overflow: auto;
@@ -870,7 +911,7 @@ onUnmounted(() => {
 .rail .float-items {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--rail-gap);
   height: max-content;
   align-items: center;
 }
@@ -879,59 +920,47 @@ onUnmounted(() => {
   width: max-content;
 }
 .rail:is(.top, .bottom) button {
-  width: calc(var(--ring-width) - 4px);
-}
-.rail button {
-  /* 与原版单行高度一致，避免 SVG 的行内基线给每个平台额外撑出空隙。 */
+  width: var(--rail-cell);
   height: 62px;
+}
+/* Token Monitor v0.111.0 edgeDock/dock.css，窄栏按可用宽度收小图标。 */
+.rail button {
+  height: var(--rail-cell);
   flex-shrink: 0;
   flex-direction: column;
-  gap: 1px;
+  gap: 7px;
+  border-radius: 12px;
 }
 .rail .emblem {
-  width: min(44px, 100%);
+  width: min(42px, 100%);
   aspect-ratio: 1;
-  position: absolute;
-  top: 2px;
-  transition: transform 130ms ease-in-out;
+  position: relative;
+  flex: none;
 }
 .rail .rings {
   display: block;
   width: 100%;
   height: 100%;
+  overflow: visible;
 }
 .rail .logo {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  height: auto;
+  inset: 0;
+  margin: auto;
+  width: min(17px, 42%);
+  height: min(17px, 42%);
+  object-fit: contain;
+  filter: brightness(0) invert(12%);
+}
+:root[data-theme='dark'] .rail .logo {
+  filter: brightness(0) invert(92%);
 }
 .rail button:hover:not(:disabled) {
   background: transparent;
 }
-.rail button:is(:hover, :focus-visible) .emblem {
-  transform: translateY(-1px);
-}
-.rail .emblem::before {
-  content: '';
-  position: absolute;
-  inset: 5%;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--bg) 60%, transparent);
-  transition:
-    box-shadow 130ms ease-in-out,
-    background 130ms ease-in-out;
-}
-.rail button:is(:hover, :focus-visible) .emblem::before {
-  --tint: var(--ring-tint, var(--accent));
-  background: color-mix(in srgb, var(--tint) 14%, var(--bg));
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--tint) 24%, transparent),
-    0 0 6px color-mix(in srgb, var(--tint) 18%, transparent);
-}
-.rail .rings {
-  position: relative;
+.rail:not(.changing) button:is(:hover, :focus-visible) :deep(.ring-progress),
+.rail:not(.changing) button:is(:hover, :focus-visible) :deep(.rings > .track) {
+  filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 55%, transparent));
 }
 .rail .stale .emblem::after {
   content: '';
@@ -958,11 +987,9 @@ onUnmounted(() => {
   border-radius: 10px;
 }
 .rail b {
-  position: absolute;
-  top: 46px;
-  font:
-    600 14px/16px 'Segoe UI',
-    sans-serif;
+  font: 650 12px/1 'Segoe UI', sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -974,17 +1001,12 @@ onUnmounted(() => {
   right: 0;
   font-size: 8px;
   font-weight: 600;
+  line-height: 1;
 }
 /* 转向时底板按同一坐标系裁剪，去掉旧滚动容器的横向或纵向裁切。 */
-@media (prefers-reduced-motion: no-preference) {
-  /* 提前准备细环的合成图层，避免第一次转向时才上传图标。 */
-  .rail {
-    transform: translateZ(0);
-  }
-  .rail .float-items > button {
-    will-change: transform;
-  }
-}
+/* 采用应用最终动效偏好，提前准备合成图层，避免第一次转向时才上传图标。 */
+:root:not([data-reduced]) .rail { transform: translateZ(0); }
+:root:not([data-reduced]) .rail .float-items > button { will-change: transform; }
 .rail.changing {
   display: block;
   padding: 0;
@@ -1006,11 +1028,5 @@ onUnmounted(() => {
 }
 .changing :deep(.task-slot) {
   pointer-events: none;
-}
-.rail.changing button .emblem,
-.rail.changing button .emblem::before {
-  transition: none;
-  transform: none;
-  box-shadow: none;
 }
 </style>

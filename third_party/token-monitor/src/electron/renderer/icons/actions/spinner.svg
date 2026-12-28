@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="-5.5 -5.5 11 11">
+  <g fill="currentColor">
+    <rect x="-0.65" y="-4.75" width="1.3" height="2.75" rx="0.65" transform="rotate(315)" opacity=".95" />
+    <rect x="-0.65" y="-4.75" width="1.3" height="2.75" rx="0.65" transform="rotate(270)" opacity=".78" />
+    <rect x="-0.65" y="-4.75" width="1.3" height="2.75" rx="0.65" transform="rotate(225)" opacity=".62" />
+    <rect x="-0.65" y="-4.75" width="1.3" height="2.75" rx="0.65" transform="rotate(180)" opacity=".44" />
+    <rect x="-0.65" y="-4.75" width="1.3" height="2.75" rx="0.65" transform="rotate(135)" opacity=".30" />
+    <rect x="-0.65" y="-4.75" width="1.3" height="2.75" rx="0.65" transform="rotate(90)" opacity=".22" />
+    <rect x="-0.65" y="-4.75" width="1.3" height="2.75" rx="0.65" transform="rotate(45)" opacity=".16" />
+    <rect x="-0.65" y="-4.75" width="1.3" height="2.75" rx="0.65" opacity=".12" />
+  </g>
+</svg>

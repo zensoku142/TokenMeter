@@ -27,6 +27,7 @@ if (process.argv[2] === '--smoke') {
   mkdirSync(dir, { recursive: true })
   const exe = join(dir, 'TokenMeter.exe')
   copyFileSync('src-tauri/target/release/TokenMeter.exe', exe)
+  run(process.execPath, ['scripts/tokscale.mjs', '--distribute'])
   smoke(exe)
   const compiler =
     [

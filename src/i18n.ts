@@ -13,6 +13,12 @@ export const column = computed(() => {
   return 0
 })
 
+// 同一页可见数百个数值，按当前语言复用格式器，保留未知值与零的区别。
+const numbers = computed(() => new Intl.NumberFormat(languageTag.value))
+export function formatNumber(value: number | null) {
+  return value == null ? '—' : numbers.value.format(value)
+}
+
 export function weekday(index: number) {
   // 与客户端设置一致，周一的索引为 0。
   return new Date(2024, 0, 1 + index).toLocaleDateString(languageTag.value, { weekday: 'short' })

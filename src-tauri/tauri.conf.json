@@ -3,7 +3,7 @@
   "productName": "TokenMeter",
   "identifier": "com.zensoku142.tokenmeter",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "node scripts/tokscale.mjs && npm run dev",
     "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist/frontend"
@@ -13,13 +13,13 @@
       {
         "label": "main",
         "title": "TokenMeter",
-        "width": 460,
-        "height": 612,
-        "minWidth": 440,
+        "width": 360,
+        "height": 650,
+        "minWidth": 320,
         "maxWidth": 560,
         "minHeight": 252,
         "resizable": false,
-        "alwaysOnTop": true,
+        "alwaysOnTop": false,
         "skipTaskbar": true,
         "shadow": false,
         "center": true,
@@ -45,7 +45,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {

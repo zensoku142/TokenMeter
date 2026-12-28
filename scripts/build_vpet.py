@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
+from functools import cache, partial
 from pathlib import Path
 
 from PIL import Image
@@ -73,11 +74,13 @@ def ensure_source() -> None:
         run("git", "sparse-checkout", "set", *needed, cwd=SOURCE)
 
 
-def copy_animation_frame(source: str, destination: str) -> str:
-    if not source.lower().endswith(".png"):
-        return shutil.copy2(source, destination)
+def _single_frame(folder: Path) -> bool:
+    return len(list(folder.glob("*.png"))) == 1
+
+
+def copy_animation_frame(source: str, destination: str, *, single_frame=_single_frame) -> str:
     # 单帧目录由内核直接显示原图；只有多帧动画才会在运行时缩到 250px。
-    if len(list(Path(source).parent.glob("*.png"))) == 1:
+    if not source.lower().endswith(".png") or single_frame(Path(source).parent):
         return shutil.copy2(source, destination)
     with Image.open(source) as frame:
         if frame.width <= ANIMATION_RESOLUTION:
@@ -148,6 +151,16 @@ def stage_bailong_resources(pet: Path, converter: str) -> None:
     (target / "info.lps").write_text("\n".join(lines), encoding="utf-8")
 
 
+def _resource_sizes(folder: Path):
+    # 在 Windows 上复用目录枚举返回的文件信息，避免对每帧反复查询类型和大小。
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                yield from _resource_sizes(Path(entry.path))
+            elif entry.is_file():
+                yield entry.stat().st_size
+
+
 def stage_resources() -> dict:
     target = OUTPUT / "resources"
     if target.exists():
@@ -158,9 +171,11 @@ def stage_resources() -> dict:
         shutil.rmtree(resolved)
     pet = target / "pet"
     pet.mkdir(parents=True)
+    # 一次构建只枚举一次各帧目录。下一次构建重新计数，不能沿用增删图片前的判断。
+    copy_frame = partial(copy_animation_frame, single_frame=cache(_single_frame))
     for name in ANIMATION_DIRS:
         shutil.copytree(SOURCE / CORE_MOD / "pet/vup" / name, pet / "vup" / name,
-                        copy_function=copy_animation_frame)
+                        copy_function=copy_frame)
     lines = (SOURCE / CORE_MOD / "pet/vup.lps").read_text(encoding="utf-8-sig").splitlines()
     # 保留移动和触摸配置，删除工作/学习/玩耍的收益配置，防止入口被意外恢复。
     lines = [line for line in lines if not line.startswith("work:")]
@@ -186,13 +201,13 @@ def stage_resources() -> dict:
     shutil.copy2(VENDORED_SOURCE / "LICENSE", OUTPUT / "VPet-LICENSE.txt")
     shutil.copy2(VENDORED_SOURCE / "README.md", OUTPUT / "VPet-README.md")
     shutil.copy2(ROOT / "pet_host/THIRD_PARTY_NOTICES.md", OUTPUT / "THIRD_PARTY_NOTICES.md")
-    files = list(target.rglob("*"))
+    sizes = list(_resource_sizes(target))
     report = {
         "upstream": UPSTREAM,
         "revision": REVISION,
         "animation_directories": ANIMATION_DIRS,
-        "resource_bytes": sum(p.stat().st_size for p in files if p.is_file()),
-        "resource_files": sum(p.is_file() for p in files),
+        "resource_bytes": sum(sizes),
+        "resource_files": len(sizes),
         "growth_enabled": False,
     }
     (OUTPUT / "resources-manifest.json").write_text(

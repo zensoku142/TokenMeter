@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronDown, Link, Ticket, TicketCheck } from '@lucide/vue'
+import RingRecent from './RingRecent.vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, emitTo } from '@tauri-apps/api/event'
-import { getCurrentWindow } from '@tauri-apps/api/window'
 import { languageTag, t } from '../i18n'
-import type { RingTarget } from '../railGeometry'
+import { reducedMotion } from '../appearance'
+import { edgeFade } from '../railMotion'
+import { bubbleOutline, type Bubble, type RingTarget } from '../railGeometry'
 import type { Quota } from '../types'
 import {
   amount,
   applySurface,
+  dark,
   error,
   icon,
   providers,
@@ -21,6 +24,8 @@ import {
 } from '../state'
 import {
   clock,
+  compactQuotas,
+  currentMetrics,
   money,
   quotaPercent,
   quotaName,
@@ -30,10 +35,13 @@ import {
   tokens,
 } from '../metrics'
 
-const win = getCurrentWindow()
 const viewport = ref<HTMLElement>()
 const card = ref<HTMLElement>()
+const body = ref<HTMLElement>()
+const bubble = ref<Bubble>()
+const outline = computed(() => bubble.value ? bubbleOutline(bubble.value) : [])
 const target = ref<RingTarget>()
+const pinned = ref(false)
 const item = computed(() => railItems.value.find((a) => a.id === target.value?.id))
 // 桌面悬停时遮住邮箱用户名，账户设置仍保留完整名称以便区分。
 const displayName = computed(() => item.value?.name.replace(/^([^@\s])[^@\s]*@/, '$1***@'))
@@ -114,7 +122,10 @@ const windows = computed(() =>
       ...q,
       name: group ? group[1] + ' · ' + quotaName(group[2]) : quotaName(q.title),
       tone: tone(q, !!issue.value || !!snapshot.value?.loading),
-      tint: ringTint(item.value?.id, q) || 'var(--green)',
+      tint: ringTint(item.value?.id, q) ||
+        (prefs.value.ring_follow_theme === false
+          ? prefs.value.ring_color
+          : item.value?.provider === 'codex' ? 'var(--codex-meter)' : 'var(--accent)'),
       pace: pace(q),
       // 每一格独立计算填充率，分隔缝不会吞掉小数部分。
       fill: Array.from({ length: count }, (_, i) =>
@@ -124,19 +135,16 @@ const windows = computed(() =>
     }
   }),
 )
+// 对齐 Edge Dock 的双周期行，单周期和多模型的长名称仍占满整行。
+const paired = computed(() =>
+  windows.value.length === 2 && windows.value[0].title === '5h' && compactQuotas(windows.value).length === 2,
+)
 const usage = computed(() => {
-  const reading = data.value
-  if (!reading?.at || reading.windows.length || !reading.metrics) return []
-  const at = new Date(reading.at * 1000)
-  const today = new Date(now.value)
-  // 跨日、跨月的缓存不能当作新周期的用量。
-  if (at.getFullYear() !== today.getFullYear() || at.getMonth() !== today.getMonth()) return []
-  const rows = [
-    { label: t('今日'), cost: reading.metrics.today_cost, tokens: reading.metrics.today_tokens },
-    { label: t('本月'), cost: reading.metrics.month_cost, tokens: reading.metrics.month_tokens },
-  ]
-  if (at.getDate() !== today.getDate()) rows.shift()
-  return rows.filter((r) => r.cost != null || r.tokens != null)
+  const metrics = currentMetrics(data.value)
+  return [
+    { label: t('今日'), cost: metrics.today_cost, tokens: metrics.today_tokens },
+    { label: t('本月'), cost: metrics.month_cost, tokens: metrics.month_tokens },
+  ].filter((r) => r.cost != null || r.tokens != null)
 })
 const points = computed(() => {
   // 旧版只绘制当前主额度窗口自带的历史，本机定时采样只用于预测。
@@ -149,45 +157,153 @@ const points = computed(() => {
 function resetText(reset?: number) {
   if (!reset) return t('平台未提供重置时间')
   const seconds = reset - now.value / 1000
-  return clock(reset) + '  ·  ' + resetCountdown(seconds)
+  return resetCountdown(seconds)
 }
 let timer = 0
 let inside = false
 let revision = 0
-function hide() {
-  revision++
+let leaveTicket = 0
+let shownId: string | undefined
+let measuredHeight = 0
+let motion: Animation | undefined
+let exiting = false
+function stopMotion() {
+  if (motion) {
+    motion.onfinish = null
+    motion.cancel()
+  }
+  motion = undefined
+  exiting = false
+}
+watch(reducedMotion, (reduce) => {
+  if (!reduce) return
+  if (exiting) hide(true)
+  else {
+    stopMotion()
+    if (target.value && !pinned.value) void place()
+  }
+})
+function keep() {
+  leaveTicket++
   clearTimeout(timer)
-  target.value = undefined
-  news.value = false
-  postError.value = false
+}
+async function pin(value: boolean) {
+  keep()
+  stopMotion()
+  pinned.value = value
+  try {
+    await invoke('set_ring_details', { mode: value ? 'pinned' : 'preview' })
+  } catch {
+    if (value && pinned.value) hide()
+  }
+  if (!value && !inside && target.value) leave()
+}
+function hide(immediate = false) {
+  if (exiting && !immediate) return
+  const ticket = ++revision
+  keep()
+  pinned.value = false
   inside = false
-  void win.hide()
+  const finish = () => {
+    // 新账户或重新进入卡片时撤销旧退场，不能让迟到的回调隐藏新内容。
+    if (ticket !== revision) return
+    stopMotion()
+    shownId = undefined
+    target.value = undefined
+    news.value = false
+    postError.value = false
+    void invoke('set_ring_details', { mode: 'hidden' })
+  }
+  if (immediate || !shownId || reducedMotion.value || !card.value?.animate) return finish()
+  const fade = edgeFade(card.value, false)
+  stopMotion()
+  exiting = true
+  motion = fade
+  fade.onfinish = finish
+}
+function enter() {
+  if (exiting) {
+    revision++
+    stopMotion()
+  }
+  inside = true
+  keep()
 }
 function leave() {
-  clearTimeout(timer)
-  timer = window.setTimeout(() => {
-    if (!inside) hide()
-  }, 600)
+  if (pinned.value || inside || !target.value) return
+  keep()
+  const ticket = leaveTicket
+  // 只在离开后检查两窗之间的空隙，旧的检查不能收起刚切换的账户。
+  timer = window.setTimeout(async () => {
+    const crossing = await invoke<boolean>('ring_corridor').catch(() => false)
+    if (ticket !== leaveTicket || inside || pinned.value) return
+    if (crossing) leave()
+    else hide()
+  }, 400)
+}
+function escape(e: KeyboardEvent) {
+  if (e.key === 'Escape' && target.value) hide()
+}
+function cardClick(e: MouseEvent) {
+  if (!(e.target as HTMLElement).closest('button, a, input, select')) void pin(!pinned.value)
 }
 async function place() {
+  if (exiting) return
   const current = ++revision
   await nextTick()
-  if (!target.value || !card.value || !item.value) return
-  const ok = await invoke<boolean>('place_details', {
+  if (current !== revision || !target.value || !card.value || !body.value || !item.value) return
+  measuredHeight = body.value.scrollHeight
+  const placement = await invoke<Bubble | false>('place_details', {
     top: target.value.top,
     centerX: target.value.centerX,
-    height: card.value.scrollHeight,
+    height: measuredHeight,
+    animate: !!shownId && shownId !== target.value.id && !pinned.value && !reducedMotion.value,
   })
-  if (current !== revision || !ok) return
-  await applySurface()
-  if (current === revision) await win.show()
+  if (current !== revision) return
+  if (!placement) return hide(true)
+  bubble.value = placement
+  await applySurface(outline.value)
+  if (current !== revision || pinned.value) return
+  const id = target.value.id
+  // 原版 edge-dock-card-in 只在换账户时播放，刷新额度和重复定位不重播。
+  let incoming: Animation | undefined
+  if (shownId !== id && !reducedMotion.value && card.value.animate) {
+    stopMotion()
+    incoming = shownId
+      ? card.value.animate([{ opacity: 0, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }],
+        { id: 'edge-card-switch', duration: 160, easing: 'ease-out', fill: 'backwards' })
+      : edgeFade(card.value, true)
+    motion = incoming
+    incoming.pause()
+  }
+  try {
+    await invoke('set_ring_details', { mode: 'preview' })
+  } catch {
+    if (current === revision) hide(true)
+    return
+  }
+  if (current !== revision) {
+    // 旧预览的响应可能晚于强制收起，只有当前没有新目标时才补发隐藏。
+    if (!target.value) void invoke('set_ring_details', { mode: 'hidden' })
+    return
+  }
+  shownId = id
+  if (incoming && motion === incoming) {
+    incoming.onfinish = () => {
+      if (motion === incoming) motion = undefined
+    }
+    incoming.play()
+  }
 }
 onMounted(async () => {
+  window.addEventListener('keydown', escape)
   // 首次创建和快速划过多个图标时，只显示最后仍指向的那一项。
   await listen<RingTarget | null>('ring-target', ({ payload }) => {
-    if (!payload) return hide()
+    if (!payload) return hide(true)
+    if (pinned.value) return
     if (!payload.id) return leave()
-    clearTimeout(timer)
+    keep()
+    if (exiting || target.value?.id !== payload.id) stopMotion()
     if (target.value?.id !== payload.id) {
       news.value = false
       if (viewport.value) viewport.value.scrollTop = 0
@@ -195,27 +311,40 @@ onMounted(async () => {
     target.value = payload
     void place()
   })
-  const observer = new ResizeObserver(() => {
-    if (target.value) void place()
-  })
-  if (card.value) observer.observe(card.value)
   watch(item, (a) => {
-    if (!a) hide()
+    if (!a && target.value) hide(true)
   })
   watch(
-    () => prefs.value.glass,
+    [() => prefs.value.glass, () => prefs.value.windows_backdrop, () => prefs.value.transparent, dark],
     () => {
       if (target.value) void place()
     },
   )
   await emitTo('floating', 'ring-ready')
 })
+watch(body, (node, _, cleanup) => {
+  if (!node) return
+  const observer = new ResizeObserver(() => {
+    // 换账户时已测量过相同高度，重复定位会在第一帧把原生弹簧直接推到终点。
+    if (target.value && node.scrollHeight !== measuredHeight) void place()
+  })
+  observer.observe(node, { box: 'border-box' })
+  cleanup(() => observer.disconnect())
+})
+onUnmounted(() => {
+  revision++
+  stopMotion()
+  keep()
+  window.removeEventListener('keydown', escape)
+})
 </script>
 <template>
   <div
-    ref="viewport"
-    class="details-scroll"
-    @pointerenter="inside = true"
+    ref="card"
+    class="hover-card"
+    :class="[bubble?.side ?? 'right', { pinned }]"
+    @click="cardClick"
+    @pointerenter="enter"
     @pointerleave="
       () => {
         inside = false
@@ -223,31 +352,40 @@ onMounted(async () => {
       }
     "
   >
-    <section class="frame hover-card" ref="card">
-      <template v-if="item">
+    <svg class="bubble-rim" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+      <polygon :points="outline.join(' ')" vector-effect="non-scaling-stroke" />
+    </svg>
+    <div ref="viewport" class="details-scroll">
+      <section v-if="item" class="details-body" ref="body">
         <div class="row heading">
           <img :src="icon(item.provider)" alt="" class="logo" :class="item.provider" />
           <strong class="clip" :title="t(providers[item.provider])">
             {{ t(providers[item.provider]) }}
           </strong>
-          <span v-if="data?.plan" class="plan clip" :title="data.plan">{{ data.plan }}</span>
-          <button v-if="showNews" class="link" :aria-expanded="news" @click="news = !news">
-            {{ t('公告') }}<ChevronDown aria-hidden="true" />
-          </button>
+          <span v-if="!displayName && data?.plan" class="plan clip" :title="data.plan">{{ data.plan }}</span>
+          <div class="row actions">
+            <button v-if="showNews" class="link" :aria-expanded="news" @click="news = !news">
+              {{ t('公告') }}<ChevronDown aria-hidden="true" />
+            </button>
+            <button class="fix" :aria-pressed="pinned" :title="pinned ? t('按 Esc 收起') : t('点击卡片固定')"
+              @click="pin(!pinned)">{{ t(pinned ? '取消固定' : '固定') }}</button>
+            <button class="dismiss" :aria-label="t('收起详情')" @click="hide()">×</button>
+          </div>
         </div>
-        <div v-if="item.name || data?.at" class="row stamp">
-          <span v-if="displayName" class="clip" :title="displayName">{{ displayName }}</span>
-          <span v-if="data?.at && (!displayName || source !== t('接口数据'))" class="clip source">
-            {{ source }}
-          </span>
-          <time v-if="data?.at" :title="source + ' · ' + new Date(data.at * 1000).toLocaleString()">
+        <div v-if="displayName" class="between identity">
+          <span class="clip" :title="displayName">{{ displayName }}</span>
+          <span v-if="data?.plan" class="plan clip" :title="data.plan">{{ data.plan }}</span>
+        </div>
+        <div v-if="data?.at" class="row stamp">
+          <span class="clip source">{{ source }}</span>
+          <time :title="source + ' · ' + new Date(data.at * 1000).toLocaleString()">
             {{ t('更新于') }} {{ clock(data.at) }}
           </time>
         </div>
         <span v-if="issue || !data?.at" class="warning">{{
           issue ? error(issue) : t('等待首次更新')
         }}</span>
-        <div v-if="windows.length" class="periods">
+        <div v-if="windows.length" class="periods" :class="{ paired }">
           <div
             v-for="(q, i) in windows"
             :key="i"
@@ -255,7 +393,10 @@ onMounted(async () => {
             :class="q.tone"
             :style="{ '--tint-bar': q.tint }"
           >
-            <strong>{{ q.name }}</strong>
+            <div class="between metric">
+              <strong :title="q.name">{{ q.name }}</strong>
+              <b>{{ q.label }}</b>
+            </div>
             <div
               class="gauge"
               role="meter"
@@ -269,17 +410,17 @@ onMounted(async () => {
               </span>
               <span v-if="q.pace" class="marker" :style="{ left: q.pace.time + '%' }" />
             </div>
-            <div class="between metric">
-              <b>{{ q.label }}</b>
-              <small>{{ resetText(q.reset) }}</small>
-            </div>
+            <small class="reset" :title="q.reset ? clock(q.reset) : undefined">
+              {{ resetText(q.reset) }}
+              <time v-if="q.reset && !paired">{{ clock(q.reset) }}</time>
+            </small>
             <small
               v-if="q.pace"
               class="pace"
               :class="{ fast: q.pace.delta < 0, slow: q.pace.delta > 0 }"
-              :title="q.pace.difference"
+              :title="q.pace.remaining + ' · ' + q.pace.difference"
             >
-              {{ q.pace.label }} · {{ q.pace.remaining }}
+              {{ q.pace.label }}<span v-if="!paired"> · {{ q.pace.remaining }}</span>
             </small>
           </div>
         </div>
@@ -297,13 +438,6 @@ onMounted(async () => {
               )
             }}</span>
             <b>{{ amount(data, false, item.provider).replace('—', '--') }}</b>
-          </div>
-          <div v-if="usage.length" class="usage">
-            <div v-for="row in usage" :key="row.label">
-              <small>{{ row.label }}</small>
-              <b v-if="row.tokens != null">{{ tokens(row.tokens) }} Token</b>
-              <span v-if="row.cost != null">{{ money(row.cost, data.currency) }}</span>
-            </div>
           </div>
         </div>
         <div
@@ -360,119 +494,139 @@ onMounted(async () => {
             <small>{{ t('社区动态，不代表个人额度到账') }}</small>
           </template>
         </div>
-      </template>
-    </section>
+        <RingRecent v-if="item.revision && ['codex','claude'].includes(item.provider) && !prefs.disabled_clients?.includes(item.provider)"
+          :key="item.id" :provider="item.provider" :show-usage="!usage.length" @opened="hide(true)" />
+        <div v-if="usage.length && data" class="usage">
+          <div v-for="row in usage" :key="row.label">
+            <small>{{ row.label }}</small>
+            <template v-if="row.tokens != null">
+              <b :title="row.tokens.toLocaleString(languageTag) + ' Token'">{{ tokens(row.tokens) }}</b>
+              <span v-if="row.cost != null">{{ money(row.cost, data.currency) }}</span>
+            </template>
+            <b v-else>{{ money(row.cost, data.currency) }}</b>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 <style scoped>
-/* 原生窗口按工作区限高，内部卡片始终保留完整高度供定位和内容变化测量。 */
-.details-scroll {
-  max-height: 100%;
-  overflow-y: auto;
-  scrollbar-width: none;
-  border-radius: 8px;
-}
+/* 尖角不参与正文测量，长内容在轮廓内滚动。 */
 .hover-card {
-  height: auto;
-  min-height: 1px;
-  padding: 18px 20px;
-  gap: 14px;
-  font-variant-numeric: tabular-nums;
-  font-size: 14px;
-  line-height: 20px;
-  overflow-wrap: anywhere;
-  --divider: var(--stroke);
-}
-[data-theme='dark'] .hover-card {
-  --green: #20dfa0;
-  --warn: #ffba52;
-  --red: #ff6e65;
-  background: rgb(31 32 36 / calc(0.7 + 0.3 * var(--surface-alpha)));
-}
-.heading {
-  gap: 10px;
-}
-.heading strong {
-  font-size: 18px;
-  line-height: 24px;
-  flex: 1;
-}
-.logo {
-  width: 24px;
-  height: 24px;
-}
-.plan {
-  background: var(--control);
-  border-radius: 12px;
-  padding: 2px 10px;
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 600;
-  max-width: 42%;
-}
-.link {
-  height: 23px;
-  gap: 3px;
-  padding: 0 4px;
-  color: var(--sub);
-  font-size: 13px;
-}
-.link svg {
-  width: 13px;
-  height: 13px;
-}
-.link[aria-expanded='true'] svg {
-  transform: rotate(180deg);
-}
-.stamp,
-small {
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 18px;
-}
-.stamp {
-  gap: 0;
-  margin-top: -8px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--divider);
-}
-.stamp > * + *::before {
-  content: '·';
-  margin: 0 6px;
-}
-.stamp time {
-  white-space: nowrap;
-}
-.stamp .source {
-  flex-shrink: 0;
-  max-width: 42%;
-}
-.periods,
-.cycle {
-  display: grid;
-  gap: 14px;
-  grid-template-columns: minmax(0, 1fr);
-}
-.cycle {
-  gap: 7px;
-}
-.cycle strong,
-.metric b {
-  font-size: 16px;
-}
-.metric b,
-.trend small:last-child {
-  flex-shrink: 0;
-}
-.metric small {
-  text-align: right;
-}
-.gauge {
   position: relative;
   display: flex;
-  gap: 3px;
-  height: 9px;
+  flex-direction: column;
+  max-height: 100%;
+  font-family: var(--ui-font, Consolas, 'Microsoft YaHei UI', monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  line-height: 15px;
+  overflow-wrap: anywhere;
+  --codex-meter: #429aa4;
+  --divider: linear-gradient(to right, transparent, var(--line) 22% 78%, transparent);
 }
+.hover-card.right { padding-right: 12px; }
+.hover-card.left { padding-left: 12px; }
+.hover-card.top { padding-top: 12px; }
+.hover-card.bottom { padding-bottom: 12px; }
+.bubble-rim {
+  position: absolute;
+  inset: .5px;
+  width: calc(100% - 1px);
+  height: calc(100% - 1px);
+  pointer-events: none;
+  fill: var(--rail);
+  stroke: var(--line);
+  stroke-linejoin: round;
+}
+:root[data-material='glass'] .bubble-rim {
+  fill: rgb(var(--surface-tint) / calc(1 - (1 - var(--surface-alpha)) * (1 - var(--strength))));
+}
+.pinned .bubble-rim { stroke: var(--link); }
+.details-scroll {
+  position: relative;
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  border-radius: 18px;
+}
+.details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 10px;
+}
+:root[data-theme='light'] .hover-card { --codex-meter: #78bdc6; }
+:root[data-theme='dark']:not([data-palette], [data-preset='classic']) .hover-card {
+  --track: #ffffff16;
+  --line: #ffffff20;
+  --muted: #aeb6c1;
+}
+.heading { gap: 6px; height: 16px; }
+.actions { gap: 3px; flex: none; }
+/* 指针离开时只留套餐，操作项在移入、键盘聚焦或固定后出现，不改变窗口高度。 */
+.hover-card:not(:hover, :focus-within, .pinned) .actions {
+  position: absolute;
+  right: 14px;
+  opacity: 0;
+}
+.heading button { flex: none; height: 21px; }
+.heading strong {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 500;
+}
+.logo { width: 13px; height: 13px; }
+.fix, .dismiss {
+  color: var(--muted);
+  padding: 0 5px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+.fix { background: var(--control); }
+.fix[aria-pressed='true'] { color: var(--link); background: var(--tint); }
+.dismiss { padding: 0; width: 19px; font-size: 18px; }
+.plan {
+  color: var(--muted);
+  font-size: 10.5px;
+  max-width: 38%;
+}
+.heading .plan { flex: 0 1 auto; }
+.identity .plan { flex-shrink: 0; }
+.link {
+  gap: 2px;
+  padding: 0 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.link svg { width: 13px; height: 13px; }
+.link[aria-expanded='true'] svg { transform: rotate(180deg); }
+.identity { margin-top: -6px; font-weight: 500; }
+.stamp, small {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 13px;
+}
+.stamp { gap: 0; margin-top: -8px; }
+.stamp time { white-space: nowrap; }
+.stamp time::before { content: '·'; margin: 0 5px; }
+.periods, .cycle {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.paired { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 12px; }
+.cycle { gap: 4px; align-content: start; }
+/* 外语或较大百分比换行时，两边进度条和重置提示仍在同一水平线上。 */
+.paired .cycle { grid-row: span 3; grid-template-rows: subgrid; }
+.paired:has(.pace) .cycle { grid-row: span 4; }
+.metric { gap: 4px; flex-wrap: wrap; }
+.cycle strong { color: var(--sub); font-weight: 400; }
+.metric b { font-weight: 500; white-space: nowrap; margin-left: auto; }
+.paired .metric { font-size: 10px; }
+.reset { display: flex; justify-content: space-between; gap: 4px; flex-wrap: wrap; }
+.reset time { white-space: nowrap; }
+.gauge { position: relative; display: flex; gap: 2px; height: 6px; }
 .segment {
   flex: 1;
   background: var(--track);
@@ -483,72 +637,60 @@ small {
   display: block;
   height: 100%;
   background: var(--bar-color);
+  border-radius: inherit;
 }
 .marker {
   position: absolute;
   width: 2px;
-  inset-block: -4px;
+  inset-block: -2px;
   transform: translateX(-50%);
   border-radius: 1px;
   background: var(--value);
   box-shadow: 0 0 0 1px #0002;
 }
-.normal {
-  --bar-color: var(--tint-bar);
-}
-.low {
-  --bar-color: var(--warn);
-}
-.empty-quota {
-  --bar-color: var(--red);
-}
-.stale {
-  --bar-color: var(--muted);
-}
-.cycle:not(.normal) .metric b {
-  color: var(--bar-color);
-}
-.pace {
-  margin-top: -4px;
-  font-size: 14px;
-}
-.fast,
-.warning {
-  color: var(--warn);
-}
-.slow {
-  color: var(--green);
-}
-.warning {
-  line-height: 19px;
-  font-size: 13px;
-}
+.normal { --bar-color: var(--tint-bar); }
+.normal .segment { background: color-mix(in srgb, var(--bar-color) 20%, transparent); }
+.paired .normal:last-child .segment i { opacity: .72; }
+.low { --bar-color: var(--warn); }
+.empty-quota { --bar-color: var(--red); }
+.stale { --bar-color: var(--muted); }
+.cycle:not(.normal) .metric b { color: var(--bar-color); }
+.pace { margin-top: -2px; }
+.fast, .warning { color: var(--warn); }
+.slow { color: var(--green); }
 .balance .metric b {
-  font-size: 20px;
-  line-height: 25px;
-  flex-shrink: 1;
+  font-size: 15px;
+  line-height: 20px;
+  white-space: normal;
   text-align: right;
 }
-.trend,
-.usage,
-.reset-news {
-  padding-top: 12px;
-  border-top: 1px solid var(--divider);
+.trend, .reset-news, .hover-card :deep(.recent) {
+  padding-top: 9px;
+  background: var(--divider) no-repeat top / 100% 1px;
 }
-.usage {
-  display: flex;
-  gap: 14px;
+.hover-card :deep(.usage) {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
 }
-.usage > div {
-  flex: 1;
+.hover-card :deep(.usage > div) {
+  min-width: 0;
   display: grid;
   align-content: start;
-  gap: 3px;
-  color: var(--sub);
+  padding: 7px 9px;
+  border-radius: 9px;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 12px;
+  background: color-mix(in srgb, var(--value) 5%, transparent);
 }
-.usage b {
-  font-size: 16px;
+.hover-card :deep(.usage b) {
+  font: 650 12px/16px var(--display-font, 'Segoe UI', 'Microsoft YaHei UI', sans-serif);
+  letter-spacing: -.01em;
 }
+.hover-card :deep(.usage span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history {
   display: block;
   margin-top: 6px;
@@ -559,32 +701,32 @@ small {
 }
 .reset-news {
   display: grid;
-  gap: 12px;
+  gap: 5px;
 }
 .news-heading,
 .deadline strong {
   color: var(--warn);
   font-weight: 600;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 11px;
 }
-.news-heading strong,
-.forecast b {
-  font-size: 16px;
-  line-height: 22px;
+.news-heading strong {
+  font-size: 12px;
+  line-height: 16px;
+  gap: 4px;
 }
 .news-heading svg {
-  width: 22px;
-  height: 22px;
+  width: 15px;
+  height: 15px;
   color: var(--warn);
 }
 .forecast {
   display: grid;
-  gap: 5px;
+  gap: 2px;
 }
 .deadline {
   flex-wrap: wrap;
   color: var(--sub);
+  font-size: 10px;
 }
 .excerpt {
   display: -webkit-box;
@@ -594,17 +736,17 @@ small {
   overflow-wrap: anywhere;
   text-wrap: balance;
   color: var(--muted);
-  font-size: 13px;
-  line-height: 19px;
+  font-size: 11px;
+  line-height: 16px;
 }
 .post-link {
   justify-self: start;
   padding: 0;
   height: 20px;
-  gap: 8px;
+  gap: 5px;
   color: var(--muted);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 500;
 }
 .post-link:hover:not(:disabled) {
   background: transparent;

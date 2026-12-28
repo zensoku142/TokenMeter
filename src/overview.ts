@@ -1,12 +1,29 @@
 export interface Overview {
+  collectors?: Record<string, string>
   codex_billing?: boolean
   days: Record<string, Record<string, number>>
   issues: number
   at: number
 }
 
+export function collectorNote(
+  collectors: Overview['collectors'],
+  names: Record<string, string>,
+  translate: (s: string) => string,
+) {
+  return Object.entries(collectors ?? {})
+    .map(([id, status]) => {
+      if (id === 'detail') return translate(status)
+      const label = names[id] || id
+      const source = status === 'tokscale' ? status : translate('原读取器') + ' (' + translate(status) + ')'
+      return label + ' · ' + source
+    })
+    .join(' / ')
+}
+
 export const periods = [1, 7, 30, 365] as const
-export type ActivityMode = 'day' | 'week' | 'total'
+export const activityModes = { day: '按日', week: '按周', total: '累计' }
+export type ActivityMode = keyof typeof activityModes
 
 export function overviewDay(date: Date) {
   return [
@@ -14,6 +31,48 @@ export function overviewDay(date: Date) {
     String(date.getMonth() + 1).padStart(2, '0'),
     String(date.getDate()).padStart(2, '0'),
   ].join('-')
+}
+
+export function offsetDay(base: string, offset: number) {
+  if (!offset) return base
+  const date = new Date(base + 'T12:00:00')
+  date.setDate(date.getDate() + offset)
+  return overviewDay(date)
+}
+
+export const dashboardPeriods = {
+  today: '今日',
+  yesterday: '昨日',
+  week: '本周',
+  last7: '近 7 天',
+  last30: '近 30 天',
+  month: '本月',
+  all: '全部',
+  year: '近一年',
+}
+export type DashboardPeriod = keyof typeof dashboardPeriods
+// 主面板第四项是滚动一年，跟随时不能用「全部」代替。
+export const overviewPeriodKeys: DashboardPeriod[] = ['today', 'last7', 'last30', 'year']
+export const dashboardChoices = (Object.keys(dashboardPeriods) as DashboardPeriod[]).filter(key => key !== 'year')
+export const sourceColors = ['var(--chart-color, var(--accent))', '#1eb482', '#e6a345', '#9570d6', '#d57294', '#3695a5']
+
+// 移植 Token Monitor v0.111.0 fixedPeriodRanges.js 的 rangeForSelection（MIT）。
+// 与小面板年历统一从周一开始，今日、本月和全部直接传给本机报表。
+export function dashboardRange(selection: DashboardPeriod, todayKey: string) {
+  if (selection === 'yesterday') {
+    const yesterday = offsetDay(todayKey, -1)
+    return { start: yesterday, end: yesterday }
+  }
+  if (selection === 'week') {
+    const weekday = new Date(todayKey + 'T00:00:00Z').getUTCDay()
+    const offset = (weekday - 1 + 7) % 7
+    return { start: offsetDay(todayKey, -offset), end: todayKey }
+  }
+  if (selection === 'last7') return { start: offsetDay(todayKey, -6), end: todayKey }
+  if (selection === 'last30') return { start: offsetDay(todayKey, -29), end: todayKey }
+  if (selection === 'year') return { start: offsetDay(todayKey, -364), end: todayKey }
+  if (selection === 'month') return { start: todayKey.slice(0, 8) + '01', end: todayKey }
+  return { start: selection === 'all' ? '' : todayKey, end: todayKey }
 }
 
 export function overviewSources(days: Overview['days']) {
@@ -35,6 +94,28 @@ export function yearDays(today: string) {
     const offset = last - i
     return { key, offset, padding: offset < 0 || offset >= 365 }
   })
+}
+
+export function calendarMonths(days: { key: string; padding: boolean }[], locale: string) {
+  const formatter = new Intl.DateTimeFormat(locale, { month: 'short' })
+  return days.flatMap(({ key, padding }, index) =>
+    !padding && key.endsWith('-01') && index < 357
+      ? [{ col: Math.floor(index / 7) + 1, text: formatter.format(new Date(key + 'T12:00:00')) }]
+      : [],
+  )
+}
+
+export function scrollPlot(event: WheelEvent) {
+  const el = event.currentTarget as HTMLElement
+  const delta = event.deltaX || event.deltaY
+  if (
+    event.ctrlKey ||
+    !delta ||
+    (delta < 0 ? el.scrollLeft <= 0 : el.scrollLeft + el.clientWidth >= el.scrollWidth - 1)
+  )
+    return
+  event.preventDefault()
+  el.scrollLeft += event.deltaMode === 0 ? delta : delta * 16
 }
 
 export function overviewCalendar(today: string, sources: Overview['days'], selected = '') {
@@ -68,7 +149,7 @@ export function overviewCalendar(today: string, sources: Overview['days'], selec
   }
 }
 
-export function overviewCells(days: ReturnType<typeof overviewCalendar>['days'], mode: ActivityMode) {
+export function overviewCells(days: ReturnType<typeof overviewCalendar>['days'], mode: ActivityMode, openingTotal = 0) {
   if (mode === 'day') {
     const max = Math.max(1, ...days.map((day) => day.value ?? 0))
     return days.map(({ key, value, padding }) => ({
@@ -78,7 +159,7 @@ export function overviewCells(days: ReturnType<typeof overviewCalendar>['days'],
       intensity: value == null ? 0 : Math.sqrt(value / max),
     }))
   }
-  let running = 0
+  let running = openingTotal
   const weeks = Array.from({ length: 53 }, (_, i) => {
     const group = days.slice(i * 7, i * 7 + 7).filter((day) => !day.padding)
     const total = group.reduce((sum, day) => sum + (day.value ?? 0), 0)
@@ -98,4 +179,45 @@ export function overviewCells(days: ReturnType<typeof overviewCalendar>['days'],
       intensity: value && row >= 7 - Math.ceil((value / max) * 7) ? 1 : 0,
     })),
   )
+}
+
+// Token Monitor v0.111.0 usageCharts.js 的 heatmapIntensity。缺失值由年历单独标记。
+export function heatmapIntensity(value: number, max: number) {
+  if (max <= 0) return 0
+  const ratio = value / max
+  return ratio >= 0.75 ? 4 : ratio >= 0.5 ? 3 : ratio >= 0.25 ? 2 : ratio > 0 ? 1 : 0
+}
+
+// 移植 Token Monitor v0.111.0 的 summarizeDaily 和 summaryForDaily。
+// 以筛选结束日为连续日终点。缺失会中断连续，不能将两个相邻的记录当作相邻日期。
+export function activitySummary(
+  daily: Record<string, { total: number }>,
+  models: Record<string, { total: number }>,
+  end: string,
+) {
+  const dates = Object.keys(daily).sort()
+  let activeDays = 0
+  let peakDayTokens = 0
+  const peakDates: string[] = []
+  for (const date of dates) {
+    const value = daily[date].total
+    if (value > 0) activeDays++
+    if (value > peakDayTokens) {
+      peakDayTokens = value
+      peakDates.length = 0
+    }
+    if (value === peakDayTokens) peakDates.push(date)
+  }
+  let currentStreak = 0
+  for (let day = end; daily[day]?.total > 0; day = offsetDay(day, -1)) currentStreak++
+  const favoriteModel = Object.entries(models)
+    .filter(([model, item]) => model.trim() && model.toLowerCase() !== 'unknown' && item.total > 0)
+    .sort(([a, x], [b, y]) => y.total - x.total || a.localeCompare(b))[0]?.[0]
+  return {
+    activeDays: dates.length ? activeDays : undefined,
+    currentStreak: daily[end] ? currentStreak : undefined,
+    peakDayTokens: dates.length ? peakDayTokens : undefined,
+    peakDates,
+    favoriteModel,
+  }
 }

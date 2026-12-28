@@ -181,7 +181,7 @@ defineExpose({ reload })
 </script>
 <template>
   <div class="settings-page">
-    <section class="card">
+    <section class="settings-page-card">
       <div class="row">
         <img class="logo" :class="provider" :src="isCodex ? codexMark : icon(provider)" alt="" />
         <select v-model="provider" :aria-label="t('任务平台')" :disabled="busy">
@@ -209,7 +209,7 @@ defineExpose({ reload })
         </button>
         <button
           v-if="trust && !local"
-          :class="trust === 'missing' ? 'action' : 'outline'"
+          class="tm-ui-button"
           :disabled="busy"
           @click="reload(trust === 'missing')"
         >
@@ -235,7 +235,7 @@ defineExpose({ reload })
               '安装或更新会合并 Codex 用户目录中的 hooks.json，仅清理与本扩展配置完全匹配的旧项和重复项。',
             )
           }}</span>
-          <button v-if="trust === 'repair'" class="action push" :disabled="busy" @click="reload(true)">
+          <button v-if="trust === 'repair'" class="tm-ui-button push" :disabled="busy" @click="reload(true)">
             <RefreshCw />{{ t('更新钩子') }}
           </button>
         </template>
@@ -268,11 +268,11 @@ defineExpose({ reload })
         }}</span>
       </div>
       <small v-if="failure" class="notice" role="alert">{{ t(failure) }}</small>
-      <label v-for="[key, label] in switches" :key="key" :class="{ master: key === 'enabled' }">
+      <label v-for="[key, label] in switches" :key="key" class="tm-ui-row settings-item" :class="{ master: key === 'enabled' }">
         {{ t(label) }}
         <input
           type="checkbox"
-          class="switch"
+          class="tm-ui-checkbox settings-switch"
           :aria-label="t(label)"
           :checked="options[key]"
           :disabled="
@@ -284,11 +284,11 @@ defineExpose({ reload })
         />
       </label>
       <template v-if="isCodex && (interactive || (options.enabled && options.approval))">
-        <label class="master">
+        <label class="tm-ui-row settings-item master">
           {{ t('在顶部细环审批命令') }}
           <input
             type="checkbox"
-            class="switch"
+            class="tm-ui-checkbox settings-switch"
             :checked="interactive"
             :disabled="busy || (!interactive && trust !== 'trusted')"
             @change="setInteractive"
@@ -302,7 +302,7 @@ defineExpose({ reload })
         t(isCodex ? '请回到 Codex 查看并处理审批请求。' : '请在原客户端查看并处理审批请求。')
       }}</small>
     </section>
-    <section v-if="enabled && !failure && current.length" class="card">
+    <section v-if="enabled && !failure && current.length" class="settings-page-card">
       <div class="between">
         <h2>{{ t('当前任务') }}</h2>
         <small class="muted">{{ current.length }}</small>
@@ -362,8 +362,8 @@ defineExpose({ reload })
 }
 .master,
 .task-row {
-  border-top: 1px solid var(--line);
-  padding-top: 10px;
+  border-top: 1px solid var(--row-divider);
+  padding-top: 6px;
 }
 .master {
   font-weight: 600;
@@ -374,7 +374,7 @@ defineExpose({ reload })
 .task-row b {
   display: block;
   margin-bottom: 3px;
-  font-size: 13px;
+  font-size: .6875rem;
 }
 .task-row span {
   flex-shrink: 0;

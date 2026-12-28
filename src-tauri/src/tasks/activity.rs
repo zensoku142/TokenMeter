@@ -23,18 +23,24 @@ pub(super) fn relative_path(path: &str) -> Option<(PathBuf, String)> {
         || path.strip_prefix("sessions/").unwrap_or(&path),
         |(_, tail)| tail,
     );
-    let name = relative
-        .rsplit('/')
-        .next()?
-        .strip_prefix("rollout-")?
-        .strip_suffix(".jsonl")?;
-    let date = NaiveDateTime::parse_from_str(name.get(..19)?, "%Y-%m-%dT%H-%M-%S").ok()?;
-    let thread = uuid::Uuid::parse_str(name.get(20..)?).ok()?.to_string();
+    let (date, thread) = rollout(relative.rsplit('/').next()?)?;
     let expected = format!(
         "{}-{thread}.jsonl",
         date.format("%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S")
     );
-    (relative == expected).then(|| (expected.into(), thread))
+    (relative == expected).then(|| (expected.into(), thread.to_owned()))
+}
+
+pub(crate) fn rollout(filename: &str) -> Option<(NaiveDateTime, &str)> {
+    let name = filename.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let date = NaiveDateTime::parse_from_str(name.get(..19)?, "%Y-%m-%dT%H-%M-%S").ok()?;
+    let thread = name.get(19..)?.strip_prefix('-')?;
+    (uuid::Uuid::parse_str(thread).ok()?.to_string() == thread).then_some((date, thread))
+}
+
+pub(crate) fn plain_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
 }
 
 #[derive(Clone, Default)]
@@ -46,9 +52,8 @@ struct Cursor {
 impl Cursor {
     fn read(&mut self, home: &Path, relative: &Path) -> Option<(bool, Vec<u8>)> {
         let mut path = home.to_path_buf();
-        for part in relative {
-            let dir = fs::symlink_metadata(&path).ok()?;
-            if !dir.is_dir() || dir.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        for part in relative.components() {
+            if !matches!(part, std::path::Component::Normal(_)) || !plain_dir(&path) {
                 return None;
             }
             path.push(part);
@@ -94,6 +99,22 @@ impl Cursor {
 struct Name {
     id: String,
     thread_name: String,
+}
+
+pub(crate) fn read_tail(home: &Path, relative: &Path) -> Option<Vec<u8>> {
+    Cursor::default()
+        .read(home, relative)
+        .map(|(_, bytes)| bytes)
+}
+
+pub(crate) fn session_titles(home: &Path) -> Vec<(String, String)> {
+    let Some(data) = read_tail(home, Path::new("session_index.jsonl")) else {
+        return vec![];
+    };
+    data.split(|&b| b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Name>(line).ok())
+        .map(|entry| (entry.id, entry.thread_name))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -194,7 +215,7 @@ fn progress(line: &[u8], call: bool) -> Option<[usize; 2]> {
     Some([done, steps.len()])
 }
 
-pub(super) fn clean(text: &str, limit: usize) -> String {
+pub(crate) fn clean(text: &str, limit: usize) -> String {
     text.trim()
         .chars()
         .filter(|c| !c.is_control() && !matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
@@ -490,6 +511,23 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_dashboard_fields_do_not_drop_task_events() {
+        let mut a = Activity::default();
+        feed(
+            &mut a,
+            &json!({"type":"event_msg","payload":{"type":"token_count","turn_id":"one",
+            "info":{"total_token_usage":{"total_tokens":1234},"last_token_usage":{"total_tokens":"unknown"},
+                "model_context_window":{"unavailable":true}}}}),
+        );
+        feed(
+            &mut a,
+            &json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"one","call_id":123}}),
+        );
+        assert_eq!(a.total, Some(1234));
+        assert_eq!(a.ended, Some("completed"));
+    }
+
+    #[test]
     fn turn_usage_is_a_snapshot_with_source_timing_only() {
         let start = json!({"timestamp":"2026-12-20T01:02:03Z","type":"event_msg","payload":{"type":"task_started","turn_id":"one"}});
         let usage = json!({"timestamp":"2026-12-20T01:02:06Z","type":"token_usage_record","payload":{
@@ -589,6 +627,35 @@ mod tests {
         ] {
             assert!(relative_path(&invalid).is_none());
         }
+    }
+
+    #[test]
+    fn read_tail_stays_under_home_and_skips_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let other = tmp.path().join("other");
+        fs::create_dir(&other).unwrap();
+        let outside = other.join("log.jsonl");
+        fs::write(&outside, "private\n").unwrap();
+        assert!(read_tail(&home, &outside).is_none());
+        assert!(read_tail(&home, Path::new("../other/log.jsonl")).is_none());
+
+        // Windows 未启用开发人员模式时普通用户无法创建符号链接。
+        let link = home.join("sessions");
+        if let Err(error) = std::os::windows::fs::symlink_dir(&other, &link) {
+            if error.raw_os_error() == Some(1314)
+                || error.kind() == std::io::ErrorKind::PermissionDenied
+            {
+                eprintln!("无创建符号链接权限，已验证绝对路径和父目录限制");
+                return;
+            }
+            panic!("{error}");
+        }
+        assert!(!plain_dir(&link));
+        assert!(read_tail(&home, Path::new("sessions/log.jsonl")).is_none());
+        std::os::windows::fs::symlink_file(&outside, home.join("session_index.jsonl")).unwrap();
+        assert!(read_tail(&home, Path::new("session_index.jsonl")).is_none());
     }
 
     #[test]

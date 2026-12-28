@@ -4048,6 +4048,7 @@ version = "2.1.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
+ "iana-time-zone",
  "reqwest 0.12.28",
  "rusqlite",
  "rust_xlsxwriter",
@@ -4064,6 +4065,9 @@ dependencies = [
  "tungstenite",
  "uuid",
  "walkdir",
+ "windows",
+ "windows-core",
+ "windows-numerics",
  "windows-sys 0.61.2",
  "winreg 0.55.0",
  "zip",

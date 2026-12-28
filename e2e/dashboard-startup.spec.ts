@@ -1,0 +1,157 @@
+import {expect, test, type Page} from '@playwright/test'
+import {monitorFixture} from './monitor-fixture'
+
+test.use({viewport: {width: 1180, height: 760}})
+
+// 人为阻塞统计返回，验证首帧不依赖扫描速度。只用合成数据，不访问用户日志。
+function startupFixture(mode: string) {
+  const w = window as any
+  const ipc = w.__TAURI_INTERNALS__
+  const invoke = ipc.invoke
+  if (mode === 'late') w.sample.visible = false
+  w.scans = []
+  w.unblock = []
+  ipc.invoke = async (command:string,args:any) => {
+    const data = await invoke(command,args)
+    if (command !== 'dashboard_snapshot') return data
+    const index = w.scans.length
+    w.scans.push(args)
+    if (index === 0 && mode !== 'cold') {
+      if (mode === 'failure') throw new Error('unavailable')
+      data.revalidate = mode !== 'fresh'
+      if (mode === 'fresh') data.verify_after_ms = 30000
+      if (mode === 'summary') {
+        data.summary_only = true
+        data.titles = {}
+        data.live = {}
+        for (const row of data.groups) Object.assign(row,{project:'',session:'',model:'',at:0})
+      }
+      return data
+    }
+    return new Promise((resolve,reject)=>{
+      w.unblock[index] = (increase?: number) => {
+        if (increase == null) return reject(new Error('unavailable'))
+        data.groups[0].input += increase
+        resolve(data)
+      }
+    })
+  }
+}
+
+async function boot(page:Page, mode: string) {
+  await page.addInitScript({content:'('+monitorFixture.toString()+')();('+startupFixture.toString()+')('+JSON.stringify(mode)+')'})
+  await page.goto('/#dashboard')
+  await expect(page.locator('html')).toHaveClass(/meter-ready/)
+  await expect.poll(()=>page.evaluate(()=>(window as any).calls.filter((c:any)=>c.command==='dashboard_ready').length)).toBe(1)
+}
+const scans = (page:Page) => page.evaluate(()=>(window as any).scans)
+const resume = (page:Page,index:number,increase?:number) =>
+  page.evaluate(([i,n])=>(window as any).unblock[i!](n),[index,increase])
+
+test('dashboard opens with live quotas and interactive controls before a cold scan finishes',async({page},info)=>{
+  await boot(page,'cold')
+  await expect(page.locator('#meterProgress')).toContainText('正在读取本机用量')
+  await expect(page.locator('#dashHeroTokens')).toHaveText('—')
+  await expect(page.locator('#dashEmpty')).not.toBeVisible()
+  await expect(page.locator('#dashQuotas')).toContainText('95%')
+  await expect(page.locator('#meterFlowPending')).toBeVisible()
+  await page.screenshot({path:info.outputPath('cold.png')})
+  await page.locator('#dashSettingsTrigger').click()
+  await expect(page.locator('#dashFollowPeriods')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.locator('#periodSelect [data-period=yesterday]').click()
+  await expect.poll(()=>scans(page)).toEqual([{force:false,preferCached:true}])
+  await resume(page,0,15)
+  await expect(page.locator('#dashHeroTokens')).toHaveText('62,423,891')
+  await expect(page.locator('#meterProgress')).toBeHidden()
+  await expect(page.locator('#meterFlowPending')).toBeHidden()
+  await expect(page.locator('#dashWorkspace')).toHaveAttribute('aria-busy','false')
+  await page.locator('#periodSelect [data-period=today]').click()
+  await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,579')
+  expect(await scans(page)).toHaveLength(1)
+})
+
+test('dashboard can show a same-day numeric preview and replace it with full details',async({page},info)=>{
+  await boot(page,'summary')
+  const hero = page.locator('#dashHeroTokens')
+  await expect(hero).toHaveText('108,649,564')
+  await expect(page.locator('#meterProgress')).toContainText(/更新于 .*刷新中/)
+  await expect(page.locator('#dashTopology')).toBeHidden()
+  await expect(page.locator('#meterFlowPending')).toBeVisible()
+  await page.screenshot({path:info.outputPath('summary.png')})
+  await expect.poll(()=>scans(page)).toEqual([{force:false,preferCached:true},{force:true,preferCached:false}])
+  await resume(page,1,777)
+  await expect(hero).toHaveText('108,650,341')
+  await expect(page.locator('#meterProgress')).toBeHidden()
+  await expect(page.locator('#dashTopology')).toContainText('TokenSpider')
+  await expect(page.locator('#dashTopology')).toBeVisible()
+  await expect(page.locator('#meterFlowPending')).toBeHidden()
+})
+
+test('late native window activation still verifies cached usage and manual refresh takes precedence',async({page})=>{
+  await boot(page,'late')
+  const hero = page.locator('#dashHeroTokens')
+  await expect(hero).toHaveText('108,649,564')
+  await expect(page.locator('#meterProgress')).toContainText('刷新中')
+  await page.waitForTimeout(70)
+  expect(await scans(page)).toHaveLength(1)
+  await page.evaluate(()=>{const w=window as any; w.sample.visible=true; w.send('dashboard-state')})
+  await expect.poll(()=>scans(page)).toHaveLength(2)
+  await page.locator('#refreshBtn').click()
+  await expect.poll(()=>scans(page)).toHaveLength(3)
+  await resume(page,2,2000)
+  await expect(hero).toHaveText('108,651,564')
+  await resume(page,1,400)
+  await page.waitForTimeout(120)
+  await expect(hero).toHaveText('108,651,564')
+  await expect(page.locator('#meterProgress')).toBeHidden()
+  await expect(page.locator('#meterError')).toBeHidden()
+})
+
+test('cached dashboard stays usable on failed verification and discards the error after retry',async({page})=>{
+  await boot(page,'cached')
+  const hero = page.locator('#dashHeroTokens')
+  await expect(hero).toHaveText('108,649,564')
+  await expect.poll(()=>scans(page)).toHaveLength(2)
+  await resume(page,1)
+  await expect(page.locator('#meterError')).toBeVisible()
+  await expect(page.locator('#meterProgress')).toContainText('更新于')
+  await expect(page.locator('#meterProgress')).not.toContainText('刷新中')
+  await expect(page.locator('#dashWorkspace')).toHaveAttribute('aria-busy','false')
+  await expect(hero).toHaveText('108,649,564')
+  await page.locator('#refreshBtn').click()
+  await expect.poll(()=>scans(page)).toHaveLength(3)
+  await resume(page,2,100)
+  await expect(hero).toHaveText('108,649,664')
+  await expect(page.locator('#meterProgress')).toBeHidden()
+  await expect(page.locator('#meterError')).toBeHidden()
+})
+
+test('failed first read reveals a retryable window instead of false zero usage',async({page})=>{
+  await boot(page,'failure')
+  await expect(page.locator('#meterError')).toBeVisible()
+  await expect(page.locator('#dashHeroTokens')).toHaveText('—')
+  await expect(page.locator('#dashWorkspace')).toHaveAttribute('aria-busy','false')
+  await page.locator('#refreshBtn').click()
+  await expect.poll(()=>scans(page)).toHaveLength(2)
+  await resume(page,1,0)
+  await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
+  await expect(page.locator('#meterError')).toBeHidden()
+})
+
+test('a warm open makes one request and checks for missed log writes only once when the preview expires',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.clock.install({time:new Date('2026-07-20T08:00:00Z')})
+  await page.clock.pauseAt(new Date('2026-07-20T08:01:00Z'))
+  await boot(page,'fresh')
+  await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
+  await expect(page.locator('#meterProgress')).toBeHidden()
+  await page.clock.fastForward(29000)
+  expect(await scans(page)).toEqual([{force:false,preferCached:true}])
+  await page.clock.fastForward(1100)
+  await expect.poll(()=>scans(page)).toHaveLength(2)
+  await resume(page,1,500)
+  await expect(page.locator('#dashHeroTokens')).toHaveText('108,650,064')
+  await page.clock.fastForward(61000)
+  expect(await scans(page)).toHaveLength(2)
+})

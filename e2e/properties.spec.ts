@@ -1,7 +1,142 @@
 import { test, expect } from '@playwright/test'
 import { activitySeries } from '../src/activity'
-import { overviewCalendar, overviewCells, overviewSources } from '../src/overview'
+import { activitySummary, dashboardRange, heatmapIntensity, overviewCalendar, overviewCells, overviewSources } from '../src/overview'
 import { railDock, railOutline, railPlacement } from '../src/railGeometry'
+import { buildTopologyGraph, relatedRows, topologyLineage } from '../src/usageFlow'
+import { liveTokenRateChart, rateSample } from '../src/tokenRate'
+import { dailyChanges, quotaCurve, type QuotaRun } from '../src/quotaHistory'
+import { costTrend, dailyModels, periodDates, trendLedger, type Cost } from '../src/trends'
+
+const quotaPoint = (first: number, remaining: number, changes: Partial<QuotaRun> = {}): QuotaRun => ({
+  first, last: first, remaining, day: '2024-02-29', reset: 19000, minutes: 300, cadence: 60, unit: '%',
+  interrupted: false, ...changes,
+})
+
+test('M13 只显示当前额度周期，失败、回升和采集断档分段，不填充未来读数', () => {
+  const runs = [
+    quotaPoint(960, 3, { reset: 1000 }), quotaPoint(1060, 70), quotaPoint(1120, 60, { interrupted: true }),
+    quotaPoint(1180, 58), quotaPoint(1240, 65, { last: 1300 }), quotaPoint(1720, 50),
+    quotaPoint(1800, 43), quotaPoint(1900, 35, { reset: 20000 }),
+  ]
+  const result = quotaCurve(runs, { title: '5h', minutes: 300, reset: 19000 }, 1950)
+  expect([result.start, result.end]).toEqual([1000, 19000])
+  expect(result.segments.map(s => s.map(p => p.at))).toEqual([[1060,1120],[1180],[1240,1300],[1720,1800]])
+  expect(quotaCurve([], { title: 'other', minutes: 0 }, 1950).cycle).toBe(false)
+})
+
+test('M13 日净下降只算连续同日，零值、跨日、失败、重置和回升可区分', () => {
+  const runs = [
+    quotaPoint(900, 82, { day: '2024-02-28', last: 960 }),
+    quotaPoint(1020, 70), quotaPoint(1080, 60, { interrupted: true }),
+    quotaPoint(1140, 55), quotaPoint(1200, 59), quotaPoint(1260, 100, { reset: 30000 }),
+  ]
+  const days = dailyChanges(runs, '2024-03-01', '%')
+  expect(days).toHaveLength(14)
+  expect(days.slice(-3).map(d => d.value)).toEqual([0, 10, null])
+  expect(days[12].reasons).toEqual(new Set(['midnight', 'gap', 'release', 'reset']))
+  expect(dailyChanges([quotaPoint(60, 99), quotaPoint(900, 12)], '2024-02-29', '%')[13].value).toBeNull()
+})
+
+test('M13 余额增加单独标明，切换币种不相加', () => {
+  const runs = [
+    quotaPoint(60, 32, { unit: 'USD' }), quotaPoint(120, 30, { unit: 'USD' }),
+    quotaPoint(180, 45, { unit: 'EUR' }), quotaPoint(240, 80, { unit: 'EUR' }),
+    quotaPoint(300, 75, { unit: 'EUR' }),
+  ]
+  const day = dailyChanges(runs, '2024-02-29', 'EUR')[13]
+  expect(day.value).toBe(5)
+  expect(day.reasons).toEqual(new Set(['unit','refill']))
+})
+
+test('速率使用匹配计时的分子、分母，重复快照不续期，只有最新模型样本参与', () => {
+  // Token Monitor v0.111.0 tests/electron/tokenRate.test.js 的 30 秒、1.2 秒样例。
+  const first = { provider: 'codex', model: 'a', at: 1000, recent: true,
+    timedTokens: 4500, timedOutputTokens: 600, timedDurationMs: 30000 }
+  const next = { ...first, at: 2500, timedTokens: 600, timedOutputTokens: 48, timedDurationMs: 1200 }
+  expect(rateSample([first], 1000)).toMatchObject({ speed: 20, burn: 9000 })
+  expect(rateSample([first, next, next], 5000)).toMatchObject({
+    speed: 40, burn: 30000, sampledAt: 2500, expiresAt: 10500, idle: false,
+  })
+  const combined = rateSample([first, { ...next, model: 'b' }], 3000)!
+  expect(combined.speed).toBeCloseTo(648000 / 31200)
+  expect(combined.burn).toBeCloseTo(5100 * 60000 / 31200)
+  expect(rateSample(combined.parts, 9000)?.speed).toBe(40)
+  expect(rateSample([next], 10500)?.idle).toBe(true)
+  expect(rateSample([{ ...next, recent: false }], 3000)?.idle).toBe(true)
+  expect(rateSample([next], 182500)).toBeNull()
+  expect(rateSample([next], 2499)).toBeNull()
+  expect(rateSample([{ ...first, timedDurationMs: 0 }], 1000)).toBeNull()
+  expect(rateSample([{ ...first, timedDurationMs: NaN }], 1000)).toBeNull()
+  expect(rateSample([{ ...first, timedOutputTokens: 0 }], 1000)).toBeNull()
+  expect(liveTokenRateChart([{ at: 1, speed: 20 }], 100)).toEqual([{ x: 144, y: 10 }])
+})
+
+test('flow keeps totals at both hops, separates unknown rows and never connects sibling sessions', () => {
+  const rows = [
+    { provider: 'codex', project_key: 'a', project: 'app', session_key: '1', total: 5200 },
+    { provider: 'claude', project_key: 'a', project: 'app', session_key: '1', total: 500 },
+    { provider: 'codex', project_key: 'b', project: 'app', session_key: '2', total: 100 },
+  ]
+  const graph = buildTopologyGraph(rows)
+  const [tools, projects, sessions] = graph.columns
+  expect(graph.total).toBe(5800)
+  expect(projects.nodes.map(n => n.tokens)).toEqual([5700, 100])
+  expect(sessions.nodes.map(n => n.tokens)).toEqual([5200, 500, 100])
+  expect(relatedRows(rows, projects.nodes[0])).toEqual(rows.slice(0, 2))
+  expect(topologyLineage(graph, tools.nodes[0]).relatedNodes.has('endpoint:claude:1')).toBe(false)
+  expect(topologyLineage(graph, sessions.nodes[1]).relatedNodes.has('device:codex')).toBe(false)
+  const many = Array.from({ length: 5000 }, (_, i) => ({
+    provider: 'codex', project_key: 'p' + i, project: 'app', session_key: 's' + i, total: i + 1,
+  }))
+  many.push({ provider: 'gemini', project_key: '', project: '', session_key: '', total: 57 })
+  const large = buildTopologyGraph(many)
+  expect(large.columns[1].nodes).toHaveLength(34)
+  expect(large.columns[2].nodes).toHaveLength(42)
+  expect(large.columns[1].nodes.at(-1)?.tokens).toBe(57)
+  expect(relatedRows(many, large.columns[2].nodes.at(-2)!)).toHaveLength(4960)
+  for (const sample of [graph, large]) {
+    for (const items of [sample.devToHub, sample.hubToEnd, ...sample.columns.map(col => col.nodes)])
+      expect(items.reduce((value, item) => value + item.tokens, 0)).toBe(sample.total)
+  }
+  expect(buildTopologyGraph([]).devToHub).toEqual([])
+})
+
+test('关键指标按筛选结束日算连续，跨年和闰日不中断，缺失不等于零，并列顺序固定', () => {
+  // Token Monitor v0.111.0 usageCharts.test.js 的 100 与 25 样例及分档边界。
+  expect([100, 25, 0, 10, 49, 50, 75].map(v => heatmapIntensity(v, 100))).toEqual([4, 2, 0, 1, 2, 3, 4])
+  const daily = {
+    '2024-01-01': { total: 50 }, '2023-12-31': { total: 50 }, '2023-12-29': { total: 5 },
+  }
+  const models = { zeta: { total: 50 }, alpha: { total: 50 }, '': { total: 5 } }
+  expect(activitySummary(daily, models, '2024-01-01')).toEqual({
+    activeDays: 3, currentStreak: 2, peakDayTokens: 50, peakDates: ['2023-12-31', '2024-01-01'], favoriteModel: 'alpha',
+  })
+  expect(activitySummary(daily, models, '2024-01-02').currentStreak).toBeUndefined()
+  const leap = {
+    '2024-02-27': { total: 100 }, '2024-02-28': { total: 0 },
+    '2024-02-29': { total: 25 }, '2024-03-01': { total: 10 },
+  }
+  expect(activitySummary(leap, {}, '2024-03-01').currentStreak).toBe(2)
+  expect(activitySummary({}, {}, '2024-02-29')).toEqual({
+    activeDays: undefined, currentStreak: undefined, peakDayTokens: undefined, peakDates: [], favoriteModel: undefined,
+  })
+  expect(activitySummary({ '2024-02-29': { total: 0 } }, {}, '2024-02-29')).toEqual({
+    activeDays: 0, currentStreak: 0, peakDayTokens: 0, peakDates: ['2024-02-29'], favoriteModel: undefined,
+  })
+})
+
+test('仪表盘按本地日历从周一统计，七种范围支持闰日与跨年', () => {
+  const day = '2024-03-01'
+  expect(dashboardRange('today', day)).toEqual({ start: day, end: day })
+  expect(dashboardRange('yesterday', day)).toEqual({ start: '2024-02-29', end: '2024-02-29' })
+  expect(dashboardRange('week', '2024-03-03').start).toBe('2024-02-26')
+  expect(dashboardRange('week', '2024-03-04').start).toBe('2024-03-04')
+  expect(dashboardRange('last7', '2025-01-01').start).toBe('2024-12-26')
+  expect(dashboardRange('last30', day).start).toBe('2024-02-01')
+  expect(dashboardRange('year', '2024-12-31')).toEqual({ start: '2024-01-02', end: '2024-12-31' })
+  expect(dashboardRange('month', day).start).toBe(day)
+  expect(dashboardRange('all', day)).toEqual({ start: '', end: day })
+})
 
 test('年历覆盖连续 365 个本地日期，跨年、闰日和首尾补位不改变各周期用量', () => {
   // 用 UTC 日期算术生成独立的公历序列，避开本地夏令时的长短日。
@@ -209,5 +344,56 @@ test('细环在负坐标屏幕、不同缩放和宽度下吸附后位置稳定�
         }
       }
     }
+  }
+})
+
+test('额度曲线不会跨越被过滤掉的币种或重置周期连线', () => {
+  for (const gap of [30, 60, 75]) {
+    for (const change of [{ unit: 'USD' }, { reset: 19100 }, { reset: null }]) {
+      const runs = [quotaPoint(1200, 78), quotaPoint(1200 + gap, 70, change), quotaPoint(1200 + 2 * gap, 60)]
+      const graph = quotaCurve(runs, { title: '5h', minutes: 300, reset: 19000 }, 1500)
+      expect(graph.segments.map(s => s.map(p => p.at))).toEqual([[1200], [1200 + 2 * gap]])
+      expect(dailyChanges(runs, '2024-02-29', '%').at(-1)?.value).toBeNull()
+    }
+  }
+})
+
+test('速率只取同模型最新有效样本，时钟平移、重放和乱序不改变有效期与加权值', () => {
+  for (const base of [-180000, -1, 0, 1700000000000]) {
+    const sample = { provider: 'codex', model: 'm', at: base, recent: true,
+      timedTokens: 1500, timedOutputTokens: 80, timedDurationMs: 2000 }
+    const other = { ...sample, provider: 'claude', at: base + 1000, timedDurationMs: 6000 }
+    const old = { ...sample, at: base - 1000, timedOutputTokens: 1 }
+    for (const batch of [[old, sample, other, sample], [other, sample, old], [sample, other]]) {
+      expect(rateSample(batch, base + 2000)).toMatchObject({
+        speed: 20, burn: 22500, idle: false, sampledAt: base + 1000, expiresAt: base + 8000,
+      })
+      expect(rateSample(batch, base + 8000)?.parts).toEqual([other])
+      expect(rateSample(batch, base + 9000)?.idle).toBe(true)
+      expect(rateSample(batch, base + 181000)).toBeNull()
+    }
+  }
+})
+
+test('日账本在工具和模型两个方向守恒，零价与缺价、原型同名模型和闰日都可区分', () => {
+  const dates = periodDates(6, '2024-03-02')
+  expect(dates).toEqual(['2024-02-26', '2024-02-27', '2024-02-28', '2024-02-29', '2024-03-01', '2024-03-02'])
+  const rows: Cost[] = []
+  for (const [i, amount] of [null, 0, 1.25, 0.75, 2].entries()) {
+    for (const provider of ['codex', 'claude']) for (const model of ['m', 'constructor', '__proto__']) {
+      rows.push({ day: dates[i], provider, model, amount, tokens: 10, unit: 'USD', missing: amount == null ? 10 : 0,
+        free: amount === 0 ? 10 : 0, origin: 'standard', incomplete: amount == null })
+    }
+  }
+  for (const input of [rows, [...rows].reverse()]) {
+    const series = costTrend(input)
+    const byModel = trendLedger(series, 'model', dates, {})
+    const byTool = trendLedger(series, 'tool', dates, {})
+    expect(byModel.map(d => d.total)).toEqual([0, 0, 7.5, 4.5, 12, 0])
+    expect(byModel.map(d => d.known)).toEqual([false, true, true, true, true, false])
+    expect(byModel.map(d => [d.known, d.total, d.delta])).toEqual(byTool.map(d => [d.known, d.total, d.delta]))
+    expect(byModel[3].delta).toBe(-40)
+    expect(dailyModels(series.grouped).map(d => d.value)).toEqual([0, 2.5, 1.5, 4])
+    expect(trendLedger(series, 'model', [dates[2], dates[4]], {})[1].delta).toBeNull()
   }
 })

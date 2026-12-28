@@ -1,0 +1,5 @@
+{
+  "identifier": "widget",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-set-always-on-top", "core:webview:allow-set-webview-zoom"]
+}

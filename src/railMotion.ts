@@ -1,8 +1,56 @@
-import { horizontalRail, railOutline, type Edge, type railDock } from './railGeometry'
+import { horizontalRail, railLayout, railOutline, railShoulder, type Edge, type railDock } from './railGeometry'
 
 type Rail = ReturnType<typeof railDock>
 export type Bounds = [number, number, number, number]
 const mix = (a: number, b: number, t: number) => a + (b - a) * t
+
+// Token Monitor v0.111.0 cardWindow.js 的 easeOutCubic，详情卡和细环共用。
+export function edgeFade(node: HTMLElement, visible: boolean) {
+  return node.animate(
+    [{ opacity: visible ? 0 : Number(getComputedStyle(node).opacity) }, { opacity: visible ? 1 : 0 }],
+    { id: visible ? 'edge-fade-in' : 'edge-fade-out', duration: visible ? 150 : 120,
+      easing: 'cubic-bezier(.333333, 1, .666667, 1)', fill: visible ? 'backwards' : 'both' },
+  )
+}
+
+// 移植 Edge Dock 的 railBodyLength 和 sweepRingsIn。遮罩只影响绘制，保持原生轮廓、
+// 账户热区和滚动位置；横向停靠时改用水平轴。等宿主显示后再一起播放。
+export function prepareRailReveal(root: HTMLElement, edge: Edge) {
+  const horizontal = horizontalRail(edge)
+  const axis = horizontal ? 'width' : 'height'
+  const start = horizontal ? 'left' : 'top'
+  const rect = root.getBoundingClientRect()
+  const half = rect[axis] / 2 || 1
+  const size = (length: string) => horizontal ? length + ' 100%' : '100% ' + length
+  const mask = {
+    maskPosition: 'center', maskRepeat: 'no-repeat',
+    maskImage: 'linear-gradient(to ' + (horizontal ? 'right' : 'bottom') +
+      ', transparent, #000 24px, #000 calc(100% - 24px), transparent)',
+  }
+  const runs = [root.animate([
+    { ...mask, maskSize: size('68px') },
+    { ...mask, maskSize: size('calc(100% + 48px)') },
+  ], { id: 'rail-unfurl', duration: 600, easing: 'cubic-bezier(.333333, 1, .666667, 1)', fill: 'backwards' })]
+  const easing = 'cubic-bezier(.22, 1, .36, 1)'
+  for (const button of root.querySelectorAll<HTMLElement>('.float-items > button')) {
+    const box = button.getBoundingClientRect()
+    const center = box[start] - rect[start] + box[axis] / 2
+    if (center < 0 || center > half * 2) continue
+    const delay = 140 + Math.abs(center - half) / half * 160
+    for (const arc of button.querySelectorAll<SVGCircleElement>('.ring-progress')) {
+      const remaining = parseFloat(arc.getAttribute('stroke-dasharray') || '0')
+      if (remaining > 0) runs.push(arc.animate([
+        { strokeDashoffset: remaining + 'px' }, { strokeDashoffset: '0px' },
+      ], { id: 'rail-sweep', duration: 560, delay, easing, fill: 'backwards' }))
+    }
+    const number = button.querySelector('b')
+    if (number) runs.push(number.animate([
+      { opacity: 0, transform: 'translateY(2px)' }, { opacity: 1, transform: 'none' },
+    ], { id: 'rail-figure', duration: 280, delay: delay + 560 * .4, easing, fill: 'backwards' }))
+  }
+  for (const run of runs) run.pause()
+  return runs
+}
 
 // 把四段曲线统一为从左上角开始的顺时针顺序。直接插值镜像轮廓会在中途交叉。
 function contour(width: number, length: number, side: Edge) {
@@ -24,17 +72,17 @@ function layout(box: Rail, scale: number, width: number, tasks: boolean, offset:
   const side = box.edge === 'top' ? 'right' : box.edge === 'bottom' ? 'left' : box.edge
   const cross = (horizontal ? box.height : box.width) / scale
   const length = (horizontal ? box.width : box.height) / scale
-  const step = horizontal ? width + 4 : 70
+  const { padding, cell, gap } = railLayout(width, box.edge)
+  const step = cell + gap
   const task = tasks && box.edge === 'top'
-  const first = (side ? 22 : 8) + (step - 8) / 2 - length / 2
+  const first = padding + cell / 2 - length / 2
   return {
     x: (box.x + box.width / 2) / scale,
     y: (box.y + box.height / 2) / scale,
     horizontal,
     cross,
-    body: length - (side ? 28 : 0),
+    body: length - (side ? 2 * railShoulder : 0),
     outline: contour(cross, length, side),
-    inset: (side === 'right' ? 1 : side === 'left' ? -1 : 0) * (horizontal ? 2 : 1),
     task,
     along: (i: number) => i < 0 ? first : first + (i + Number(task)) * step - offset,
   }
@@ -89,13 +137,12 @@ export function railMotion(
     const polygon = outline.map(([u, v]) =>
       (cx + u * fit).toFixed(2) + 'px ' + (cy + v * fit).toFixed(2) + 'px',
     )
-    const inset = mix(a.inset, b.inset, p)
     return {
       clipPath: 'polygon(' + polygon.join(',') + ')',
       slot(i: number) {
         const at = mix(a.along(i), b.along(i), p)
-        const left = cx + (cos * inset + sin * at) * fit
-        const top = cy + (cos * at - sin * inset) * fit
+        const left = cx + sin * at * fit
+        const top = cy + cos * at * fit
         // 等第一个账户让出位置再显现任务入口，反向切换时先收起。
         const opacity = i < 0 ? Math.max(0, 4 * mix(Number(a.task), Number(b.task), p) - 3) : 1
         const size = fit * (1 - 0.08 * bend) * (0.7 + 0.3 * opacity)

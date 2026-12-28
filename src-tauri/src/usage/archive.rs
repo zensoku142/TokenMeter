@@ -1,0 +1,252 @@
+//! 仅保留 Codex 的会话日小计。不能把归档回灌进请求、账单或预估。
+use super::*;
+use crate::{
+    history,
+    settings::{Shared, Store},
+};
+use rusqlite::{params, Connection, Result, TransactionBehavior};
+use sha2::{Digest, Sha256};
+use tauri::State;
+
+#[derive(Default, PartialEq, Debug, Serialize)]
+pub struct Day {
+    day: String,
+    tokens: u64,
+    calls: usize,
+}
+
+#[derive(Serialize)]
+pub struct Archive {
+    days: Vec<Day>,
+    zone: String,
+    failed: bool,
+}
+
+fn scope(root: &Path, zone: &str) -> String {
+    // 目录哈希沿用工作区规则。切换时区后按新日历独立观察，不能重分桶或叠加旧日历。
+    format!(
+        "{:x}",
+        Sha256::digest(format!(
+            "codex\0{}\0{zone}",
+            tokscale::project_key(&root.to_string_lossy())
+        ))
+    )
+}
+
+type Observations<'a> = BTreeMap<&'a str, BTreeMap<String, (u64, usize)>>;
+
+fn observations(scanner: &Scanner) -> Observations<'_> {
+    let mut sessions = Observations::new();
+    if let Some(source) = scanner.collected.sources.get("codex") {
+        // 定制版还可能读到留在目录中的 .jsonl.disabled 等改名副本，并给它另一把键。
+        // 只用本次清单能核实的文件身份更新摘要，避免将临时副本作为新会话永久保留。
+        let verified = source
+            .stamps
+            .keys()
+            .filter_map(|path| {
+                let stem = match path.extension()?.to_str()? {
+                    "jsonl" => path.file_stem()?.to_str()?,
+                    "zst" | "zstd" => Path::new(path.file_stem()?).file_stem()?.to_str()?,
+                    _ => return None,
+                };
+                Some(tokscale::session_key("codex", stem))
+            })
+            .collect::<std::collections::HashSet<_>>();
+        for g in &source.groups {
+            if g.session.is_empty() || !verified.contains(&g.session) {
+                continue;
+            }
+            let item = sessions
+                .entry(&g.session)
+                .or_default()
+                .entry(g.day.clone())
+                .or_default();
+            item.0 += g.stats.total;
+            item.1 += g.stats.calls;
+        }
+    }
+    sessions
+}
+
+fn reconcile(db: &mut Connection, scope: &str, mut live: Observations<'_>) -> Result<()> {
+    if live.is_empty() {
+        return Ok(());
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    {
+        // 移植 sessionUsageArchive.js 的 captureSessionDays：整场消失才保留旧值；
+        // 仍可见的同一会话按最新分布替换，允许下修、跨日校正，绝不取历史最大值。
+        let mut read =
+            tx.prepare("SELECT day,tokens,calls FROM codex_days WHERE scope=? AND session=?")?;
+        let mut remove =
+            tx.prepare("DELETE FROM codex_days WHERE scope=? AND session=? AND day=?")?;
+        let mut save = tx.prepare("INSERT OR REPLACE INTO codex_days(scope,session,day,tokens,calls)
+            SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS(SELECT 1 FROM history_exclusions WHERE ?3 BETWEEN start AND end)")?;
+        for (session, days) in &mut live {
+            let mut old = read.query(params![scope, session])?;
+            let mut removed = Vec::new();
+            while let Some(row) = old.next()? {
+                let day: String = row.get(0)?;
+                match days.get(&day) {
+                    None => removed.push(day),
+                    Some(value) if *value == (row.get(1)?, row.get(2)?) => {
+                        days.remove(&day);
+                    }
+                    _ => {}
+                }
+            }
+            for day in removed {
+                remove.execute(params![scope, session, day])?;
+            }
+            for (day, &(tokens, calls)) in days.iter() {
+                save.execute(params![scope, session, day, tokens, calls])?;
+            }
+        }
+    }
+    tx.commit()
+}
+
+pub(super) fn capture(scanner: &mut Scanner, store: &Store, previous: Option<std::time::Instant>) {
+    if previous == scanner.collected.finished {
+        return;
+    }
+    let zone = &scanner.collected.zone;
+    let Some(root) = scanner.scanned_roots.get("codex") else {
+        return;
+    };
+    let enabled = || {
+        store.config.lock().is_ok_and(|s| {
+            s.prefs.codex_archive
+                && s.prefs.collects("codex")
+                && s.prefs.roots.get("codex") == Some(root)
+        })
+    };
+    if !enabled() {
+        return;
+    }
+    if zone.is_empty() || scanner.collected.fallback.contains_key("codex") {
+        // 尾行未提交、解析失败或 CLI 超时不应导致保留的完整会话被残缺数据下修。
+        scanner.archive_failed = true;
+        return;
+    }
+    scanner.archive_failed = history::open(&store.dir)
+        .and_then(|mut db| {
+            if !enabled() {
+                return Ok(());
+            }
+            reconcile(&mut db, &scope(root, zone), observations(scanner))
+        })
+        .is_err();
+}
+
+fn read(db: &Connection, scope: &str) -> Result<Vec<Day>> {
+    let mut statement = db.prepare("SELECT day,SUM(tokens),SUM(calls) FROM codex_days WHERE scope=? GROUP BY day ORDER BY day DESC")?;
+    let rows = statement.query_map([scope], |row| {
+        Ok(Day {
+            day: row.get(0)?,
+            tokens: row.get(1)?,
+            calls: row.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
+#[cfg(test)]
+pub(super) fn saved(dir: &Path, root: &Path, zone: &str) -> u64 {
+    read(&history::open(dir).unwrap(), &scope(root, zone))
+        .unwrap()
+        .iter()
+        .map(|d| d.tokens)
+        .sum()
+}
+
+#[test]
+fn exclusions_survive_replay_in_any_order_across_scopes() {
+    let days = ["2024-02-28", "2024-02-29", "2024-03-01", "2024-03-02"];
+    for mask in 0u32..16 {
+        let mut db = Connection::open_in_memory().unwrap();
+        history::init(&db).unwrap();
+        let snapshot = |n| {
+            BTreeMap::from([(
+                "session",
+                days.iter().map(|d| (d.to_string(), (n, 1usize))).collect(),
+            )])
+        };
+        reconcile(&mut db, "before", snapshot(10)).unwrap();
+        for (i, &date) in days.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                let tx = db.transaction().unwrap();
+                history::clear(&tx, date, date).unwrap();
+                tx.commit().unwrap();
+            }
+        }
+        for scope in ["before", "after"] {
+            for n in [3, 3, 12, 0, 9] {
+                reconcile(&mut db, scope, snapshot(n)).unwrap();
+                let saved = read(&db, scope).unwrap();
+                assert_eq!(saved.len(), 4 - mask.count_ones() as usize);
+                for (i, &day) in days.iter().enumerate() {
+                    let actual = saved
+                        .iter()
+                        .find(|d| d.day == day)
+                        .map(|d| (d.tokens, d.calls));
+                    assert_eq!(actual, (mask & (1 << i) == 0).then_some((n, 1)));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn corrected_days_are_replaced_and_cleared_ranges_stay_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let key = scope(root, "Asia/Shanghai");
+    let mut db = history::open(root).unwrap();
+    let day = "2024-02-29";
+    let observation =
+        |stamp: &str, n| BTreeMap::from([("key", BTreeMap::from([(stamp.into(), (n, 1))]))]);
+    reconcile(&mut db, &key, observation("2024-02-28", 1200)).unwrap();
+    reconcile(&mut db, &key, observation(day, 600)).unwrap();
+    assert_eq!(saved(root, root, "Asia/Shanghai"), 600);
+    assert_eq!(saved(root, root, "America/New_York"), 0);
+    assert_eq!(saved(root, &root.join("other"), "Asia/Shanghai"), 0);
+    reconcile(&mut db, &key, observation(day, 0)).unwrap();
+    assert_eq!(read(&db, &key).unwrap()[0].tokens, 0);
+    let tx = db.transaction().unwrap();
+    history::clear(&tx, day, "2024-03-01").unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    let mut db = history::open(root).unwrap();
+    reconcile(&mut db, &key, observation(day, 600)).unwrap();
+    assert!(read(&db, &key).unwrap().is_empty());
+}
+
+#[tauri::command]
+pub async fn codex_archive(
+    store: State<'_, Shared>,
+    scanner: State<'_, report::SharedScanner>,
+) -> std::result::Result<Archive, String> {
+    let store = store.inner().clone();
+    let scanner = scanner.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = store.snapshot();
+        let root = config
+            .prefs
+            .roots
+            .get("codex")
+            .filter(|r| r.is_absolute())
+            .ok_or("未设置日志目录")?;
+        let zone = iana_time_zone::get_timezone().map_err(|_| "无法确定时区")?;
+        let failed = scanner.lock().map_err(|_| "扫描器不可用")?.archive_failed;
+        let days = history::open(&store.dir)
+            .and_then(|db| read(&db, &scope(root, &zone)))
+            .map_err(|_| "历史读取失败")?;
+        if store.snapshot().prefs.roots.get("codex") != Some(root) {
+            return Err("设置已变更，请刷新".into());
+        }
+        Ok(Archive { days, zone, failed })
+    })
+    .await
+    .map_err(|_| "历史读取失败")?
+}

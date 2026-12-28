@@ -6,8 +6,9 @@ import { icon, message, name, providers, railItems, reorderEntries } from '../st
 import { startReorder } from '../reorder'
 import type { Account } from '../types'
 
-const dialog = ref<HTMLDialogElement>()
-onMounted(() => dialog.value?.showModal())
+defineEmits<{ close: [] }>()
+const done = ref<HTMLButtonElement>()
+onMounted(() => done.value?.focus({ preventScroll: true }))
 
 async function shift(event: Event, item: Account, offset: number) {
   const items = railItems.value
@@ -20,14 +21,13 @@ async function shift(event: Event, item: Account, offset: number) {
 </script>
 
 <template>
-  <dialog ref="dialog" :aria-label="t('细环排序')" @pointerdown.stop>
+  <section class="ring-order" :aria-label="t('细环排序')">
     <div class="between">
-      <h1>{{ t('细环排序') }}</h1>
-      <button class="action" @click="dialog?.close()">{{ t('完成') }}</button>
+      <p class="settings-note">{{ t('拖动左侧手柄或点击箭头，仅调整细环顺序。') }}</p>
+      <button ref="done" class="tm-ui-button" @click="$emit('close')">{{ t('完成') }}</button>
     </div>
-    <p>{{ t('拖动左侧手柄或点击箭头，仅调整细环顺序。') }}</p>
     <small v-if="message" class="notice" role="status">{{ message }}</small>
-    <div class="provider-list">
+    <div class="provider-list settings-page-card">
       <div
         v-for="(a, index) in railItems"
         :key="a.id"
@@ -39,7 +39,7 @@ async function shift(event: Event, item: Account, offset: number) {
         <span
           class="grip"
           :title="t('排序')"
-          @pointerdown.prevent="startReorder($event, a, railItems, false, true)"
+          @pointerdown.prevent="startReorder($event, a, railItems, true)"
         >
           <GripVertical />
         </span>
@@ -69,43 +69,29 @@ async function shift(event: Event, item: Account, offset: number) {
       </div>
       <p v-if="!railItems.length">{{ t('所有账户均已隐藏') }}</p>
     </div>
-  </dialog>
+  </section>
 </template>
 
 <style scoped>
-dialog {
-  padding: 16px;
-  width: 392px;
-  max-width: calc(100% - 28px);
-  max-height: calc(100vh - 36px);
-  border-radius: 15px;
-  color: var(--text);
-  background: var(--popup);
-  border: 1px solid var(--stroke);
-  box-shadow: 0 12px 36px var(--shadow);
-}
-dialog[open] {
+.ring-order {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  min-height: 0;
 }
-dialog::backdrop {
-  background: #0005;
-}
-.provider-list {
+.ring-order .tm-ui-button { flex: none; }
+.ring-order .provider-list {
   overflow: auto;
   user-select: none;
   overscroll-behavior: contain;
-  background: var(--card);
-  border-radius: 10px;
-  padding: 4px;
+  padding: 3px 6px;
 }
 .row {
-  height: 48px;
+  min-height: 40px;
   padding-right: 6px;
   border-radius: 7px;
   gap: 6px;
-  font-size: 13px;
+  font-size: .6875rem;
 }
 .row:hover,
 .row:focus-within {
@@ -122,8 +108,8 @@ dialog::backdrop {
 }
 .grip svg,
 .logo {
-  width: 19px;
-  height: 19px;
+  width: 16px;
+  height: 16px;
 }
 .index {
   min-width: 16px;

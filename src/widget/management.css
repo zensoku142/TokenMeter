@@ -1,0 +1,143 @@
+/* 基础工具类供布局使用，输入框、开关和按钮优先使用主面板的控件样式。 */
+@import '../controls.css' layer(meter-base);
+
+/* 保留主窗口的标题栏和原生窗口按钮。只切换正文，返回时恢复原页。 */
+.shell:has(.meter-heading) > :not(.titlebar, .meter-page),
+.shell:has(.meter-heading) .titlebar > :not(.meter-heading, .window-actions) {
+  display: none !important;
+}
+.shell:has(.meter-heading) .titlebar { padding-top: 0; flex: none; }
+.meter-heading .icon-button { flex: none; }
+.meter-heading svg { width: 14px; height: 14px; }
+.meter-page {
+  --ui-scale: 1;
+  --icon: var(--muted);
+  --tint: rgba(var(--accent-rgb), .1);
+  flex: 1;
+  min-height: 0;
+  font: .6875rem/1.45 var(--ui-font, 'Segoe UI', sans-serif);
+  color: var(--text);
+}
+.meter-page[data-theme="dark"] :is(.codex, .openai, .cursor, .nayuto, .mimo, .qoder).logo {
+  filter: brightness(0) invert(.9);
+}
+.meter-page .meter-empty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 12px;
+  flex: 1;
+  color: var(--muted);
+}
+.meter-page .settings-page, .meter-page .settings-content {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  padding: 1px 0 4px;
+}
+.meter-page .settings-page:has(.settings-content) { overflow: hidden; }
+.meter-page .settings-page-card { min-width: 0; overflow-wrap: anywhere; }
+.meter-page :is(.settings-page, .settings-content) > .settings-page-card { flex: none; }
+.meter-page :is(.settings-page, .settings-content) > section.settings-page-card {
+  display: flex;
+  flex-direction: column;
+}
+.meter-page section.settings-page-card > * + * { margin-top: 6px; }
+.meter-page section.settings-page-card > .settings-item + .settings-item { margin-top: 0; }
+.meter-page .row {
+  display: flex;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.meter-page .settings-page .row { flex-wrap: wrap; }
+.meter-page .settings-item { justify-content: space-between; }
+.meter-page .settings-item:has(input[type=checkbox]) { flex-wrap: nowrap; cursor: pointer; }
+.meter-page .settings-item-text { flex: 1; }
+.meter-page :is(p, small, .muted) {
+  color: var(--muted);
+  font-size: .625rem;
+  line-height: 1.45;
+}
+.meter-page .settings-item-desc { font-size: .59375rem; }
+.meter-page .notice { color: var(--warn); font-size: .65625rem; }
+.meter-page h2 { color: var(--text); font-size: .75rem; line-height: 1.4; font-weight: 600; }
+.meter-page .settings-group-header { color: var(--muted); font-size: .5625rem; font-weight: 500; }
+.meter-page :is(.tm-ui-button, .primary, .link, .round, .select-control-trigger) {
+  height: auto;
+  min-height: 28px;
+  font-size: .6875rem;
+  font-weight: 400;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.meter-page :is(.tm-ui-button, .primary) { gap: 5px; padding: 5px 9px; }
+.meter-page .primary:not(.danger) { color: rgb(var(--panel-rgb)); }
+.meter-page .round { width: 28px; padding: 0; border-radius: 7px; }
+.meter-page .lucide { width: 14px; height: 14px; }
+.meter-page .link { height: auto; padding: 3px 5px; }
+.meter-page .select-control-trigger { padding: 5px 9px; }
+.meter-page .settings-page .row > .select-control-trigger { flex: 1; min-width: 104px; }
+.meter-page option { background: var(--popup); color: var(--text); }
+.meter-page input.tm-ui-input {
+  height: auto;
+  min-height: 28px;
+  font: inherit;
+  padding: 5px 8px;
+}
+.meter-page input:is([type=date], [type=time]) { width: auto; max-width: 100%; }
+.meter-page input.tm-ui-input:read-only { color: var(--muted); }
+.meter-page :is(button, input, summary, [tabindex]):focus-visible {
+  outline: 1px solid rgba(var(--accent-rgb), .78);
+  outline-offset: -1px;
+}
+.meter-page .section-tabs {
+  flex: none;
+  z-index: auto;
+}
+.meter-page .section-tabs .tab {
+  min-height: 24px;
+  height: auto;
+  min-width: 0;
+  padding: 3px;
+  white-space: normal;
+  font-size: .6875rem;
+  line-height: 1.35;
+}
+.meter-page .section-tabs .tab.active { font-weight: 600; }
+.meter-page .segments { max-width: 100%; }
+.meter-page .segments button { padding-inline: 6px; }
+.meter-page details > summary.main-view-link {
+  min-height: 22px;
+  list-style: none;
+  justify-content: space-between;
+}
+.meter-page details[open] > summary.main-view-link::after { transform: none; }
+.meter-page details[open] > summary { margin-bottom: 6px; }
+
+[data-entry] {
+  position: relative;
+}
+[data-entry].sorting {
+  opacity: 0.55 !important;
+  cursor: grabbing;
+}
+[data-drop]::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  background: var(--accent);
+  border-radius: 2px;
+  inset: 0 4px auto;
+  height: 2px;
+}
+[data-drop='after']::after {
+  top: auto;
+  bottom: 0;
+}

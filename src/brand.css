@@ -1,0 +1,5 @@
+/* 仪表盘和速率卡的默认图标共用上游的单色蒙版，显示彩色应用图标时要去掉它。 */
+.row-icon.row-icon-token-monitor {
+  mask: none;
+  background: url('../assets/TokenMeter.ico') center / contain no-repeat;
+}

@@ -32,7 +32,7 @@ PET_HOST_PACK_PATH = ROOT / "dist-pet" / PET_HOST_RELEASE_ASSET_TEMPLATE.format(
 PET_RESOURCES_MANIFEST = "resources-manifest.json"
 _SEMVER_RE = re.compile(
     r"^v?(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)"
-    r"(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$"
+    r"(?:-(?P<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
 )
 
 
@@ -60,33 +60,13 @@ class SemVer:
             prerelease=tuple(parts),
         )
 
-    def __lt__(self, other: "SemVer") -> bool:
-        if (self.major, self.minor, self.patch) != (other.major, other.minor, other.patch):
-            return (self.major, self.minor, self.patch) < (
-                other.major,
-                other.minor,
-                other.patch,
-            )
-        if not self.prerelease and other.prerelease:
-            return False
-        if self.prerelease and not other.prerelease:
-            return True
-        return _compare_prerelease(self.prerelease, other.prerelease) < 0
+    def _order(self) -> tuple:
+        # 正式版高于同号预发布版。数字标识在文本前面，元组比较保留逐段数值和前缀顺序。
+        parts = tuple((isinstance(item, str), item) for item in self.prerelease)
+        return self.major, self.minor, self.patch, not self.prerelease, parts
 
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, SemVer):
-            return NotImplemented
-        return (
-            self.major,
-            self.minor,
-            self.patch,
-            self.prerelease,
-        ) == (
-            other.major,
-            other.minor,
-            other.patch,
-            other.prerelease,
-        )
+    def __lt__(self, other: "SemVer") -> bool:
+        return self._order() < other._order()
 
     def normalized(self) -> str:
         base = f"{self.major}.{self.minor}.{self.patch}"
@@ -94,22 +74,6 @@ class SemVer:
             return base
         suffix = ".".join(str(item) for item in self.prerelease)
         return f"{base}-{suffix}"
-
-
-def _compare_prerelease(left: tuple[str | int, ...], right: tuple[str | int, ...]) -> int:
-    for left_item, right_item in zip(left, right):
-        if left_item == right_item:
-            continue
-        if isinstance(left_item, int) and isinstance(right_item, int):
-            return -1 if left_item < right_item else 1
-        if isinstance(left_item, int):
-            return -1
-        if isinstance(right_item, int):
-            return 1
-        return -1 if str(left_item) < str(right_item) else 1
-    if len(left) == len(right):
-        return 0
-    return -1 if len(left) < len(right) else 1
 
 
 def normalize_version(value: str) -> str:
@@ -183,58 +147,54 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _resource_identity(resources: Path, revision: str, character: str | None = None) -> dict:
-    files = [path for path in resources.rglob("*") if path.is_file() and (
-        character is None or path.relative_to(resources).parts[:2] == ("pet", character)
-        or path.relative_to(resources).as_posix() == f"pet/{character}.lps"
-    )]
-    resource_hash = hashlib.sha256()
-    for path in sorted(files, key=lambda item: item.relative_to(resources).as_posix()):
-        # 路径参与摘要，避免同样内容被移动到另一动画槽位后仍误判为可复用资源。
-        resource_hash.update(path.relative_to(resources).as_posix().encode("utf-8"))
-        resource_hash.update(b"\0")
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                resource_hash.update(chunk)
-    return {
-        "revision": revision,
-        "files": len(files),
-        "bytes": sum(path.stat().st_size for path in files),
-        "sha256": resource_hash.hexdigest(),
-    }
+def _role_resource(name: str, role: str) -> bool:
+    return name == f"resources/pet/{role}.lps" or name.startswith(f"resources/pet/{role}/")
 
 
-def _pet_manifest(source: Path) -> dict:
+def _pet_manifest(source: Path, files: dict[str, Path]) -> dict:
     manifest = validate_pet_manifest(PET_MANIFEST)
     report = json.loads((source / PET_RESOURCES_MANIFEST).read_text(encoding="utf-8"))
     revision = report.get("revision")
-    expected = _resource_identity(source / "resources", revision)
-    if (not isinstance(expected["revision"], str)
-            or len(expected["revision"]) != 40
-            or any(character not in "0123456789abcdef" for character in expected["revision"])
-            or report.get("resource_files") != expected["files"]
-            or report.get("resource_bytes") != expected["bytes"]):
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Pet resources manifest does not match the packaged resources")
-    roles = {role: identity for role in ("vup", "whale", "bailong")
-             if (identity := _resource_identity(source / "resources", revision, role))["files"] > 0}
-    return {**manifest, "resources": expected, "character_resources": roles}
+
+    # 全量和各角色摘要按相同的相对路径顺序更新，每个文件的内容只读一遍。
+    roles = CHARACTER_PATHS.values()
+    identities = {key: {"revision": revision, "files": 0, "bytes": 0, "sha256": hashlib.sha256()}
+                  for key in ("all", *roles)}
+    for name in sorted(files):
+        if not name.startswith("resources/"):
+            continue
+        targets = [identities["all"], *(identities[r] for r in roles if _role_resource(name, r))]
+        prefix = name.removeprefix("resources/").encode("utf-8") + b"\0"
+        for item in targets:
+            item["files"] += 1
+            item["sha256"].update(prefix)
+        with files[name].open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                for item in targets:
+                    item["bytes"] += len(chunk)
+                    item["sha256"].update(chunk)
+    for item in identities.values():
+        item["sha256"] = item["sha256"].hexdigest()
+    expected = identities.pop("all")
+    if report.get("resource_files") != expected["files"] or report.get("resource_bytes") != expected["bytes"]:
+        raise ValueError("Pet resources manifest does not match the packaged resources")
+    return {**manifest, "resources": expected, "character_resources": {k: v for k, v in identities.items() if v["files"]}}
 
 
-def _write_pet_archive(source: Path, destination: Path, manifest: dict, *,
+def _write_pet_archive(files: dict[str, Path], destination: Path, manifest: dict, *,
                        include_resources: bool, character: str | None = None) -> None:
     temporary = destination.with_suffix(".zip.tmp")
     try:
         with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as pack:
-            for path in sorted(source.rglob("*")):
-                relative = path.relative_to(source)
-                if character is not None and relative.parts[:2] == ("resources", "pet"):
-                    if relative.as_posix() != f"resources/pet/{character}.lps" and relative.parts[:3] != (
-                            "resources", "pet", character):
-                        continue
-                if (path.is_file() and path.name != PACK_MANIFEST
-                        and (include_resources or relative.parts[0] != "resources")
-                        and (character is None or path.name != PET_RESOURCES_MANIFEST)):
-                    pack.write(path, relative.as_posix())
+            for name, path in files.items():
+                if not include_resources and name.startswith("resources/"):
+                    continue
+                if character is not None and name.startswith("resources/pet/") and not _role_resource(name, character):
+                    continue
+                if path.name != PACK_MANIFEST and (character is None or path.name != PET_RESOURCES_MANIFEST):
+                    pack.write(path, name)
             if character is not None:
                 identity = manifest["resources"]
                 pack.writestr(PET_RESOURCES_MANIFEST, json.dumps({
@@ -249,19 +209,20 @@ def _write_pet_archive(source: Path, destination: Path, manifest: dict, *,
 
 def package_pet_payload(source: Path) -> Path:
     validate_payload(source)
-    manifest = _pet_manifest(source)
+    files = {p.relative_to(source).as_posix(): p for p in sorted(source.rglob("*")) if p.is_file()}
+    manifest = _pet_manifest(source, files)
     if not (source / "coreclr.dll").is_file():
         raise ValueError("Release pet packs must include the .NET runtime")
     PET_PACK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _write_pet_archive(source, PET_PACK_PATH, manifest, include_resources=True)
+    _write_pet_archive(files, PET_PACK_PATH, manifest, include_resources=True)
     # 旧客户端继续下载完整包；新版客户端确认本地资源版本一致后只下载宿主小包。
-    _write_pet_archive(source, PET_HOST_PACK_PATH, manifest, include_resources=False)
+    _write_pet_archive(files, PET_HOST_PACK_PATH, manifest, include_resources=False)
     role_packs = []
     for role in manifest["character_resources"]:
         path = PET_PACK_PATH.parent / PET_CHARACTER_ASSET_TEMPLATE.format(
             character=role, version=manifest["version"])
         # 角色包各自包含宿主；首次只下载一个包即可运行，另一个角色可随后单独安装。
-        _write_pet_archive(source, path, {**manifest, "resources": manifest["character_resources"][role],
+        _write_pet_archive(files, path, {**manifest, "resources": manifest["character_resources"][role],
                                           "installed_characters": [role]},
                            include_resources=True, character=role)
         role_packs.append(path)
@@ -300,6 +261,7 @@ def main() -> None:
         subprocess.run([npm, "run", "tauri", "--", "build", "--no-bundle", "--", "--locked"], cwd=ROOT, check=True)
         app.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "src-tauri/target/release/TokenMeter.exe", app)
+        subprocess.run(["node", "scripts/tokscale.mjs", "--distribute"], cwd=ROOT, check=True)
         if args.with_vpet:
             build_pet_pack()
     if args.stage == "smoke":

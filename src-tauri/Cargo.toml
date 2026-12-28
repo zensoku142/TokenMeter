@@ -16,9 +16,10 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2.11", features = ["tray-icon", "image-ico"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
+iana-time-zone = "0.1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls", "json", "gzip"] }
 semver = "1"
@@ -32,7 +33,10 @@ rust_xlsxwriter = "0.100"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 winreg = "0.55"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Security_Credentials", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Mailslots", "Win32_System_Pipes", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
+windows = { version = "0.62", features = ["Graphics", "System", "UI_Composition_Desktop", "Win32_Graphics_Direct2D_Common", "Win32_System_WinRT_Composition", "Win32_System_WinRT_Graphics_Direct2D"] }
+windows-core = "0.62"
+windows-numerics = "0.3"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Security_Credentials", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_NetworkManagement_IpHelper", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Mailslots", "Win32_System_Pipes", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Controls"] }
 
 tempfile = "3"
 

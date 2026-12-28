@@ -60,6 +60,7 @@ a:hover { color: var(--brand); }
 .header-inner { height: var(--header); justify-content: space-between; gap: 24px; }
 .brand { gap: 9px; font-size: 21px; font-weight: 750; letter-spacing: -.055em; }
 .brand img { width: 38px; }
+:root[data-theme="dark"] .brand img { content: url("./assets/app-icon-dark.svg"); }
 nav { gap: clamp(24px, 3vw, 44px); font-weight: 550; font-size: 15px; color: var(--text); }
 nav a { padding-block: 12px; }
 .preferences { gap: 12px; }

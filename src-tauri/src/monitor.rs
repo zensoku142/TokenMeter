@@ -17,6 +17,10 @@ use tauri_plugin_notification::NotificationExt;
 
 #[derive(Clone, Serialize, Default)]
 pub struct Status {
+    #[serde(skip)]
+    pub(crate) quota_key: Option<String>,
+    #[serde(skip)]
+    pub(crate) quota_write_failed: bool,
     pub revision: String,
     pub loading: bool,
     pub error: String,
@@ -291,6 +295,8 @@ fn emit(app: &AppHandle, id: &str, status: &Status) {
     for label in ["main", "floating", "ring-details", "task-dock"] {
         let _ = app.emit_to(label, "reading", (id, status));
     }
+    // 只通知读取现有快照，不向新窗口发送原始身份，也不触发账户刷新。
+    let _ = app.emit_to(crate::dashboard::LABEL, "dashboard-state", ());
 }
 fn auth_notice(
     db: &Connection,
@@ -356,6 +362,32 @@ fn collect(app: AppHandle, account: Account, request: u64) {
         return;
     }
     status.loading = false;
+    let base = if config.prefs.active == account.id {
+        config.prefs.interval
+    } else {
+        60
+    };
+    if account.provider == "codex" {
+        let previous = monitor.status(&account.id).and_then(|s| s.quota_key);
+        status.quota_key = source
+            .as_ref()
+            .ok()
+            .map(|s| s.codex_history_key(&account.id));
+        // 只消费已经完成的查询；启动时推给窗口的缓存读数不经过这里。
+        // 独立事务失败不影响原有一小时样本、预估、缓存和低额度通知。
+        if let Some(key) = status.quota_key.as_ref().or(previous.as_ref()) {
+            status.quota_write_failed = db.as_mut().is_none_or(|db| {
+                crate::history::quota::observe(
+                    db,
+                    key,
+                    result.as_ref().ok(),
+                    base,
+                    Local::now().timestamp(),
+                )
+                .is_err()
+            });
+        }
+    }
     match result {
         Ok(data) => {
             if let Some(db) = db.as_mut().filter(|_| !scope.is_empty()) {
@@ -367,6 +399,7 @@ fn collect(app: AppHandle, account: Account, request: u64) {
             }
             if config.prefs.forecast
                 && account.provider == "codex"
+                && config.prefs.collects("codex")
                 && !scope.is_empty()
                 && !account.fields.contains_key("CC_SWITCH_ACCOUNT_ID")
             {
@@ -413,11 +446,6 @@ fn collect(app: AppHandle, account: Account, request: u64) {
         0
     } else {
         (job.failures + 1).min(6)
-    };
-    let base = if config.prefs.active == account.id {
-        config.prefs.interval
-    } else {
-        60
     };
     let delay = match status.error.as_str() {
         "" => base,
@@ -725,6 +753,30 @@ mod tests {
             [100, 200, 300, 900]
         );
     }
+    #[test]
+    fn auth_notices_follow_each_revision_independently_for_all_short_traces() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = cache(temp.path()).unwrap();
+        let tx = db.transaction().unwrap();
+        // 两个连接各有成功、断网、首次失效、连续失效四种事件，穷举四步交错。
+        for trace in 0..8usize.pow(4) {
+            tx.execute("DELETE FROM auth_notices", []).unwrap();
+            let mut notified = [false; 2];
+            for step in 0..4 {
+                let event = (trace >> (step * 3)) & 7;
+                let account = event / 4;
+                let state = event % 4;
+                let error = ["", "NETWORK_ERROR", "AUTH_EXPIRED", "AUTH_EXPIRED"][state];
+                let expected = state == 3 && !notified[account];
+                if state == 0 || expected {
+                    notified[account] = expected;
+                }
+                let actual = auth_notice(&tx, ["A", "B"][account], state == 3, error).unwrap();
+                assert_eq!(actual, expected, "trace={trace} step={step}");
+            }
+        }
+    }
+
     #[test]
     fn expired_logins_are_deduplicated_until_success() {
         let temp = tempfile::tempdir().unwrap();

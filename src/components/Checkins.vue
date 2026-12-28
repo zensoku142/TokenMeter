@@ -1,7 +1,7 @@
 <script lang="ts">
 import { computed, ref } from 'vue'
 import type { Account, CheckinReceipt } from '../types'
-// 切换平台时面板会重建，保留正在进行的操作和本次运行期间的回执。
+// 离开主页时组件会销毁，保留正在进行的操作和本次运行期间的回执。
 const results = ref(new Map<string, CheckinReceipt & { revision: string; period: number }>())
 const manualPending = ref('')
 </script>
@@ -9,16 +9,21 @@ const manualPending = ref('')
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
 import { CircleCheck, Gift, LoaderCircle, RefreshCw } from '@lucide/vue'
 import { t } from '../i18n'
 import CheckinSchedule from './CheckinSchedule.vue'
-import { active, amount, creditProviders, error, icon, now, providers, shortcuts, status } from '../state'
+import { amount, creditProviders, dark, error, icon, now, providers, shortcuts, status } from '../state'
 
+// 快捷入口可以先固定再连接，只有已配置且开启显示的账户参与签到。
 const connected = computed(() =>
   shortcuts.value.filter((a) => a.revision && creditProviders.includes(a.provider)),
 )
-const single = computed(() => connected.value.length === 1)
+function label(a: Account) {
+  const platform = providers[a.provider]
+  // 主页不露出账户名或邮箱，同平台多账户按显示顺序区分。
+  const same = connected.value.filter(item => item.provider === a.provider)
+  return same.length > 1 ? platform + ' #' + (same.indexOf(a) + 1) : platform
+}
 // 中国版签到按北京时间换日，Qoder 的每日权益在 10 点换期。
 function period(a: Account, time: number) {
   return Math.floor((time + (a.provider === 'qoder' ? -2 : 8) * 3600000) / 86400000)
@@ -79,12 +84,9 @@ watch(
   sync,
   { immediate: true },
 )
-const unsubscribe = listen('panel-shown', sync)
+// 主页由小窗在显示时重新挂载，上面的首次同步已覆盖恢复，无需重复订阅窗口事件。
 window.addEventListener('focus', sync)
-onBeforeUnmount(() => {
-  window.removeEventListener('focus', sync)
-  void unsubscribe.then((off) => off())
-})
+onBeforeUnmount(() => window.removeEventListener('focus', sync))
 defineExpose({ sync })
 const errors: Record<string, string> = {
   DEVICE_CLAIMED: '此设备今日已领，当前账户未到账',
@@ -108,12 +110,6 @@ function description(a: Account) {
   const issue = status(a)?.error
   return issue ? error(issue) : ''
 }
-const singleHint = computed(() => {
-  const a = connected.value[0]
-  if (!single.value || pending.value || done(a) || loading.value || query(a)?.state === 'unavailable')
-    return ''
-  return description(a)
-})
 async function checkin(targets: Account[]) {
   if (pending.value) return
   try {
@@ -135,24 +131,22 @@ async function checkin(targets: Account[]) {
 }
 </script>
 <template>
-  <section class="card checkins" :class="{ single }" :aria-label="t('每日签到')">
+  <section v-if="connected.length" class="card checkins" :class="{ dark }" :aria-label="t('每日签到')">
+    <h3 class="home-module-label">{{ t('每日签到') }}</h3>
     <button
-      v-if="!single"
       class="primary all"
       :disabled="!!pending || loading || !connected.some(ready)"
       @click="checkin(connected)"
     >
-      <Gift />{{ t('全部签到') }}
+      <Gift />{{ t('一键签到') }}
     </button>
-    <CheckinSchedule compact />
+    <CheckinSchedule />
     <div v-for="a in connected" :key="a.revision" class="row checkin" :data-id="a.id">
-      <img v-if="!single" class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />
-      <div v-if="!single" class="info">
-        <strong class="clip" :title="a.name">
-          {{ providers[a.provider] }}{{ a.name ? ' · ' + a.name : '' }}
-        </strong>
+      <img class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />
+      <div class="info">
+        <strong class="clip">{{ label(a) }}</strong>
         <div class="result" role="status">
-          <span v-if="a.id !== active?.id && !status(a)?.error">{{ amount(status(a)?.data) }}</span>
+          <span v-if="!status(a)?.error">{{ amount(status(a)?.data) }}</span>
           <span :class="{ success: done(a), failed: receipt(a)?.state === 'failed' }">{{
             description(a)
           }}</span>
@@ -160,7 +154,6 @@ async function checkin(targets: Account[]) {
       </div>
       <span v-if="done(a)" class="row success" role="status">
         <CircleCheck />{{ t('已签到') }}
-        <b v-if="single && receipt(a)?.state === 'claimed'" class="clip">{{ description(a) }}</b>
       </span>
       <span v-else-if="query(a)?.state === 'loading'" class="row muted" role="status">
         <LoaderCircle class="spin" />{{ t('查询中…') }}
@@ -168,6 +161,7 @@ async function checkin(targets: Account[]) {
       <button
         v-else-if="query(a)"
         class="link"
+        :class="{ unavailable: query(a)?.state === 'unavailable' }"
         :title="t('重查状态')"
         :disabled="!!pending"
         @click="syncAccount(a)"
@@ -176,17 +170,15 @@ async function checkin(targets: Account[]) {
       </button>
       <button
         v-else
-        :class="single ? 'primary' : 'action'"
-        :aria-label="t('签到') + ' · ' + (a.name || providers[a.provider])"
+        class="action"
+        :aria-label="t('签到') + ' · ' + label(a)"
         :disabled="!!pending"
         @click="checkin([a])"
       >
         <LoaderCircle v-if="pending === a.revision" class="spin" />
-        <Gift v-else-if="single" />
-        {{ t(pending === a.revision ? '签到中…' : single ? '签到领积分' : '签到') }}
+        {{ t(pending === a.revision ? '签到中…' : '签到') }}
       </button>
     </div>
-    <small v-if="singleHint" role="status" class="failed">{{ singleHint }}</small>
   </section>
 </template>
 <style scoped>
@@ -197,27 +189,11 @@ async function checkin(targets: Account[]) {
   padding: 10px 14px;
   row-gap: 10px;
 }
-.all,
-.single .checkin {
-  grid-area: 1 / 1;
-  min-width: 100px;
-  justify-content: center;
-}
-.single .checkin {
-  min-height: 28px;
-  max-width: 140px;
-}
-.single .checkin b {
-  color: inherit;
-}
-.checkins:not(.single) .checkin {
+.checkin {
   grid-column: 1 / -1;
   border-top: 1px solid var(--line);
   gap: 10px;
   padding-top: 9px;
-}
-.checkins > small {
-  grid-column: 1 / -1;
 }
 .checkin .logo {
   width: 24px;

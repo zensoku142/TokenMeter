@@ -1,5 +1,19 @@
+<script lang="ts">
+// 与主面板和仪表盘保持同一加载顺序，平台标签依赖 clientCatalog。
+import '../../third_party/token-monitor/src/shared/clientCatalog.js'
+import '../../third_party/token-monitor/src/shared/vendorPresentation.js'
+
+declare global {
+  interface Window {
+    TokenMonitorVendorPresentation: { vendorColors(): Record<string, string> }
+  }
+}
+const vendorColors = window.TokenMonitorVendorPresentation.vendorColors()
+</script>
+
 <script setup lang="ts">
-import { prefs } from '../state'
+import { accent, dark, prefs } from '../state'
+import { reducedMotion } from '../appearance'
 import type { Quota } from '../types'
 import { computed, ref, onUnmounted, watch } from 'vue'
 import { tone, compactQuotas, ringTint } from '../metrics'
@@ -7,6 +21,7 @@ const props = defineProps<{
   windows: Quota[]
   kind: 'rail' | 'ball'
   accountId?: string
+  provider?: string
   awake?: boolean
   api?: boolean
   stale?: boolean
@@ -48,12 +63,12 @@ function animate(time: number) {
   frame = requestAnimationFrame(animate)
 }
 watch(
-  [() => props.awake, () => props.kind, level],
+  [() => props.awake, () => props.kind, level, reducedMotion],
   () => {
     cancelAnimationFrame(frame)
     last = 0
     if (props.kind !== 'ball' || props.awake === false) return
-    if (remaining.value > 0 && remaining.value < 100) animate(performance.now())
+    if (!reducedMotion.value && remaining.value > 0 && remaining.value < 100) animate(performance.now())
     else {
       tilt = velocity = 0
       front.value = back.value = wave(0, 0)
@@ -62,16 +77,23 @@ watch(
   { immediate: true },
 )
 onUnmounted(() => cancelAnimationFrame(frame))
+const baseInk = computed(() => {
+  if (props.kind === 'ball') return 'var(--accent)'
+  if (prefs.value.ring_follow_theme === false) return prefs.value.ring_color
+  // 黑白预设沿用 Edge Dock 的平台色，用户指定的主题色和账户色仍优先。
+  const neutral = dark.value ? '#ecebe8' : '#1f1e1c'
+  if (prefs.value.sync_accent === false && accent.value?.toLowerCase() === neutral && props.provider) {
+    const color = vendorColors[props.provider]
+    if (color && color !== '#000000') return color
+  }
+  return 'var(--accent)'
+})
 const ink = (q: Quota) =>
   ({
     stale: 'var(--muted)',
     low: 'var(--warn)',
     'empty-quota': 'var(--red)',
-    normal:
-      ringTint(props.accountId, q) ||
-      (props.kind === 'rail' && prefs.value.ring_follow_theme === false
-        ? prefs.value.ring_color
-        : 'var(--accent)'),
+    normal: ringTint(props.accountId, q) || baseInk.value,
   })[tone(q, props.stale)]
 </script>
 <template>
@@ -120,30 +142,32 @@ const ink = (q: Quota) =>
     </g>
     <circle cx="60" cy="60" :r="radius - 0.7" fill="none" stroke="#ffffff38" />
   </svg>
-  <svg v-else viewBox="0 0 44 44" class="rings" aria-hidden="true">
+  <!-- Edge Dock 的 42px 外环。双周期保留独立内环，API 下方仍为标识留缺口。 -->
+  <svg v-else viewBox="0 0 42 42" class="rings" aria-hidden="true">
     <circle
       v-if="!pair.length"
-      cx="22"
-      cy="22"
-      r="20"
+      cx="21"
+      cy="21"
+      r="18.5"
       class="track"
       :style="{ stroke: stale ? undefined : ringTint(accountId) }"
-      :stroke-width="api ? 1.6 : 3.2"
-      :stroke-dasharray="api ? '106 20' : undefined"
-      transform="rotate(119 22 22)"
+      :stroke-width="api ? 1.6 : 4"
+      :stroke-dasharray="api ? '98 18' : undefined"
+      transform="rotate(119 21 21)"
     />
-    <g v-for="(w, i) in pair" :key="i" fill="none" :stroke-width="i ? 2.6 : 3.2">
+    <g v-for="(w, i) in pair" :key="i" fill="none" :stroke-width="i ? 2.6 : 4" :style="{ color: ink(w) }">
       <circle
-        cx="22"
-        cy="22"
-        :r="i ? 15 : 20"
+        cx="21"
+        cy="21"
+        :r="i ? 13.5 : 18.5"
         class="track"
         :class="{ empty: kind === 'rail' && tone(w, stale) === 'empty-quota' }"
       />
       <circle
-        cx="22"
-        cy="22"
-        :r="i ? 15 : 20"
+        cx="21"
+        cy="21"
+        :r="i ? 13.5 : 18.5"
+        class="ring-progress"
         pathLength="100"
         stroke-linecap="round"
         :stroke="ink(w)"
@@ -151,8 +175,8 @@ const ink = (q: Quota) =>
         :opacity="w.remaining ? 1 : 0"
         :transform="
           i && prefs.counterclockwise
-            ? 'translate(44 0) scale(-1 1) rotate(-90 22 22)'
-            : 'rotate(-90 22 22)'
+            ? 'translate(42 0) scale(-1 1) rotate(-90 21 21)'
+            : 'rotate(-90 21 21)'
         "
       />
     </g>
@@ -163,9 +187,15 @@ const ink = (q: Quota) =>
   stroke: var(--track);
   fill: none;
 }
+g > .track {
+  stroke: color-mix(in srgb, currentColor 20%, transparent);
+}
 .track.empty {
   stroke: var(--red);
   stroke-opacity: 0.59;
+}
+.ring-progress {
+  transition: stroke-dasharray 420ms cubic-bezier(.2, .8, .2, 1), filter 180ms ease;
 }
 .water {
   display: block;

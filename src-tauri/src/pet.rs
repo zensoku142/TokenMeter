@@ -660,12 +660,31 @@ mod tests {
     #[test]
     fn rejects_parent_archive_path() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("bad.zip");
-        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
-        zip.start_file("../outside.txt", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.finish().unwrap();
-        assert!(extract(&path, &tmp.path().join("stage")).is_err());
-        assert!(!tmp.path().join("outside.txt").exists());
+        for (i, name) in [
+            "../outside.txt",
+            "nested/../../outside.txt",
+            "asset:stream",
+            "pet/info.lps",
+            "动画/1.png",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = tmp.path().join(format!("{i}.zip"));
+            let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, b"fixture").unwrap();
+            zip.finish().unwrap();
+            let stage = tmp.path().join(format!("stage-{i}"));
+            if i < 3 {
+                assert!(extract(&path, &stage).is_err(), "{name}");
+                assert!(!tmp.path().join("outside.txt").exists());
+            } else {
+                extract(&path, &stage).unwrap();
+                assert_eq!(fs::read(stage.join(name)).unwrap(), b"fixture");
+                assert!(extract(&path, &stage).is_err(), "重复文件不能覆盖已有资源");
+            }
+        }
     }
 }

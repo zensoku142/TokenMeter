@@ -125,6 +125,26 @@ fn codex_rejects_invalid_records_without_losing_the_next_delta() {
     }
 }
 #[test]
+fn codex_longer_rewrite_discards_the_previous_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let roots = BTreeMap::from([("codex".into(), root.to_owned())]);
+    fs::create_dir(root.join("sessions")).unwrap();
+    let path = root.join("sessions/session.jsonl");
+    fs::write(&path, format!("{}\n", codex(1, 100))).unwrap();
+    let mut scanner = Scanner::default();
+    scanner.scan(&roots);
+    assert_eq!(scanner.rows[0].total, 100);
+    fs::write(&path, format!("{}\n{}\n", codex(2, 40), codex(3, 60))).unwrap();
+    scanner.scan(&roots);
+    assert_eq!(scanner.errors, 0);
+    assert_eq!(
+        scanner.rows.iter().map(|r| r.total).collect::<Vec<_>>(),
+        [40, 20]
+    );
+}
+
+#[test]
 fn incremental_scan_waits_for_newline_and_deduplicates_archive() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -208,6 +228,130 @@ fn claude_cache_and_replay() {
     }
 }
 #[test]
+fn each_complete_line_from_an_open_writer_is_counted_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("sessions");
+    fs::create_dir(&folder).unwrap();
+    let roots = BTreeMap::from([("codex".into(), temp.path().to_owned())]);
+    let mut file = File::create(folder.join("live.jsonl")).unwrap();
+    let mut scan = Scanner::default();
+    for n in 1..=12 {
+        writeln!(file, "{}", codex(n, 10 * n as u64)).unwrap();
+        for _ in 0..2 {
+            scan.scan(&roots);
+            assert_eq!(scan.rows.len(), n as usize);
+            assert!(scan.rows.iter().all(|row| row.total == 10));
+        }
+    }
+}
+
+#[test]
+fn longer_jsonl_rewrites_do_not_keep_the_old_prefix_or_duplicate_appends() {
+    for provider in ["gemini", "codex", "claude"] {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join(match provider {
+            "gemini" => "tmp/project/chats",
+            "codex" => "sessions",
+            _ => "projects",
+        });
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("usage.jsonl");
+        let roots = BTreeMap::from([(provider.to_owned(), temp.path().to_owned())]);
+        let event = |id: u32, n: u64| {
+            let stamp = format!("2026-12-01T02:00:{id:02}Z");
+            match provider {
+                "codex" => codex(id, n),
+                "gemini" => json!({"type":"gemini", "timestamp":stamp, "id":id.to_string(),
+                    "tokens":{"input":n}})
+                .to_string(),
+                _ => json!({"type":"assistant", "timestamp":stamp, "message":{
+                    "id":id.to_string(), "usage":{"input_tokens":n}}})
+                .to_string(),
+            }
+        };
+        for padding in [0, 1024, 4096] {
+            let body = |n| format!("{}\n{}\n", event(1, n), " ".repeat(padding));
+            fs::write(&path, body(90)).unwrap();
+            let mut scan = Scanner::default();
+            scan.scan(&roots);
+            // 重写文件头、原边界前的空行完全相同，随后又写入新的有效记录。
+            fs::write(&path, body(10) + &event(2, 20) + "\n").unwrap();
+            for more in [String::new(), event(3, 30) + "\n"] {
+                let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+                file.write_all(more.as_bytes()).unwrap();
+                drop(file);
+                scan.scan(&roots);
+                let mut fresh = Scanner::default();
+                fresh.scan(&roots);
+                let values =
+                    |s: &Scanner| s.rows.iter().map(|r| (r.at, r.total)).collect::<Vec<_>>();
+                assert_eq!(
+                    values(&scan),
+                    values(&fresh),
+                    "{provider} padding={padding}"
+                );
+                assert_eq!(scan.errors, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn identical_timestamps_keep_the_same_page_order_after_reindexing() {
+    let mut scanner = Scanner::default();
+    let mut source = Source::default();
+    for n in 1..=125 {
+        source.put(
+            n.to_string(),
+            Row {
+                provider: "codex".into(),
+                at: 1000,
+                total: n,
+                ..Default::default()
+            },
+        );
+    }
+    scanner
+        .files
+        .insert(("codex".into(), "fixture".into()), source);
+    let order = |scan: &Scanner| scan.rows.iter().map(|r| r.total).collect::<Vec<_>>();
+    scanner.index_files();
+    let expected = order(&scanner);
+    for _ in 0..8 {
+        scanner.index_files();
+        assert_eq!(order(&scanner), expected);
+    }
+}
+
+#[test]
+fn gemini_json_limit_never_accepts_a_prefix_or_keeps_stale_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let roots = BTreeMap::from([("gemini".into(), temp.path().to_owned())]);
+    let folder = temp.path().join("tmp/fixture/chats");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("session-fixture.json");
+    let data = json!({"messages":[{"type":"gemini","timestamp":"2026-11-02T12:31:02Z",
+        "model":"模型", "tokens":{"input":100,"cached":30,"output":15,"thoughts":5}}]})
+    .to_string();
+    let mut scanner = Scanner::default();
+    let limit = 16 * 1024 * 1024;
+    for (size, expected) in [
+        (data.len(), 120),
+        (limit, 120),
+        (limit + 1, 0),
+        (1, 0),
+        (data.len(), 120),
+    ] {
+        let mut bytes = data.as_bytes().to_vec();
+        bytes.resize(size, b' ');
+        fs::write(&file, bytes).unwrap();
+        scanner.scan(&roots);
+        assert_eq!(scanner.rows.iter().map(|r| r.total).sum::<u64>(), expected);
+        assert_eq!(scanner.errors, usize::from(expected == 0));
+    }
+}
+
+#[test]
 fn gemini_cache_is_included() {
     let mut source = Source::default();
     source.record("gemini",&json!({"type":"gemini","timestamp":"2026-11-02T12:31:02Z","id":"a","tokens":{"input":100,"cached":30,"output":15,"thoughts":5}})).unwrap();
@@ -281,4 +425,109 @@ fn sqlite_antigravity_reconstructs_cached_inputs() {
         (row.input, row.output, row.total, row.at),
         (17, 4, 21, 100000)
     );
+}
+
+#[test]
+fn a_longer_claude_rewrite_matches_a_fresh_scan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = BTreeMap::from([("claude".into(), tmp.path().to_owned())]);
+    fs::create_dir(tmp.path().join("projects")).unwrap();
+    let path = tmp.path().join("projects/session.jsonl");
+    let line = |id, n| {
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "timestamp":"2026-01-01T00:00:00Z","type":"assistant","sessionId":"fixture",
+                "message":{"id":id,"usage":{"input_tokens":n}}
+            })
+        )
+    };
+    let mut scanned = Scanner::default();
+    let mut content = String::new();
+    for i in 1..=8 {
+        // 交替原地压缩重写和纯追加，重写后文件比之前更长且仍在旧偏移处换行。
+        if i % 2 == 1 {
+            content = line("first", i).repeat(i);
+        } else {
+            content.push_str(&line("second", i));
+        }
+        fs::write(&path, &content).unwrap();
+        scanned.scan(&roots);
+        let mut fresh = Scanner::default();
+        fresh.scan(&roots);
+        let counts = |s: &Scanner| {
+            (
+                s.errors,
+                s.rows.len(),
+                s.rows.iter().map(|r| r.total).sum::<u64>(),
+            )
+        };
+        assert_eq!(counts(&scanned), counts(&fresh), "step {i}");
+    }
+}
+
+#[test]
+fn incremental_codex_index_matches_rescan_across_order_replay_and_deletion() {
+    let temp = tempfile::tempdir().unwrap();
+    let roots = BTreeMap::from([("codex".into(), temp.path().to_owned())]);
+    let folder = temp.path().join("sessions");
+    fs::create_dir(&folder).unwrap();
+    let files = [folder.join("a.jsonl"), folder.join("b.jsonl")];
+    let mut scan = Scanner::default();
+    let snapshot = |s: &Scanner| {
+        assert!(s.rows.is_sorted_by(|a, b| a.at <= b.at));
+        let mut values = s
+            .rows
+            .iter()
+            .map(|r| (r.at, r.total, r.model.clone()))
+            .collect::<Vec<_>>();
+        values.sort();
+        (s.errors, values)
+    };
+    let append = |i: usize, at, n| {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&files[i])
+            .unwrap();
+        if file.metadata().unwrap().len() == 0 {
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"session_meta","payload":{"id":"shared"}})
+            )
+            .unwrap();
+        }
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"turn_context","payload":{"model":format!("m{at}")}})
+        )
+        .unwrap();
+        writeln!(file, "{}", codex(at, n)).unwrap();
+    };
+    // 包含批内乱序、跨文件同一事件、同刻不同计数、回拨、删除和重建。
+    for batch in [
+        vec![(0, 1, 10)],
+        vec![(0, 3, 20), (0, 2, 30)],
+        vec![(0, 4, 40)],
+        vec![(1, 1, 10)],
+        vec![(0, 5, 50), (1, 5, 50)],
+        vec![(1, 5, 60)],
+        vec![(0, 2, 70)],
+        vec![(0, 7, 80), (1, 6, 90)],
+        vec![],
+        vec![(0, 9, 100)],
+    ] {
+        if batch.is_empty() {
+            fs::remove_file(&files[1]).unwrap();
+        }
+        for (i, at, n) in batch {
+            append(i, at, n);
+        }
+        scan.scan(&roots);
+        let mut fresh = Scanner::default();
+        fresh.scan(&roots);
+        assert_eq!(snapshot(&scan), snapshot(&fresh));
+    }
 }

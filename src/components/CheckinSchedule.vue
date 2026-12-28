@@ -4,8 +4,7 @@ import { ChevronDown, Clock3 } from '@lucide/vue'
 import { t, weekday } from '../i18n'
 import { prefs, save } from '../state'
 
-const props = defineProps<{ compact?: boolean }>()
-const expanded = ref(!props.compact)
+const expanded = ref(false)
 const week = [0, 1, 2, 3, 4, 5, 6]
 const days = computed(() => prefs.value.checkin_weekdays ?? week)
 const daily = computed(() => days.value.length === 7)
@@ -29,11 +28,10 @@ async function toggle(event: Event) {
 </script>
 
 <template>
-  <section class="checkin-schedule" :class="{ compact }">
+  <section class="checkin-schedule">
     <div class="between">
-      <h3 class="row"><Clock3 class="accent" />{{ t('自动签到') }}</h3>
+      <h3 class="row"><Clock3 class="accent" />{{ t('定时签到') }}</h3>
       <button
-        v-if="compact"
         class="link push"
         :aria-expanded="expanded"
         :title="t('签到时间') + ' · ' + t('北京时间')"
@@ -45,8 +43,8 @@ async function toggle(event: Event) {
       <input
         type="checkbox"
         role="switch"
-        class="switch"
-        :aria-label="t('自动签到')"
+        class="switch tm-ui-checkbox settings-switch"
+        :aria-label="t('定时签到')"
         :checked="prefs.auto_checkin"
         @change="toggle"
       />
@@ -81,15 +79,7 @@ async function toggle(event: Event) {
 </template>
 
 <style scoped>
-.compact {
-  display: contents;
-}
-.compact > .between {
-  grid-area: 1 / 2;
-  margin-left: 14px;
-  padding-left: 14px;
-  border-left: 1px solid var(--stroke);
-}
+.checkin-schedule { display: contents; }
 .options {
   display: grid;
   grid-column: 1 / -1;

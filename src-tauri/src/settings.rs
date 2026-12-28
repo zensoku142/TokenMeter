@@ -24,6 +24,22 @@ pub const PROVIDERS: [&str; 11] = [
     "trae",
     "qoder",
 ];
+const USAGE_CLIENTS: [&str; 7] = [
+    "codex",
+    "claude",
+    "gemini",
+    "antigravity",
+    "opencode",
+    "zcode",
+    "dsh",
+];
+
+pub(crate) fn valid_windows_backdrop(style: &str) -> bool {
+    matches!(
+        style,
+        "acrylic" | "accent" | "mica" | "mica-alt" | "frosted"
+    )
+}
 
 fn secret_fields(provider: &str) -> &'static [&'static str] {
     match provider {
@@ -119,7 +135,10 @@ impl Account {
 #[serde(default)]
 pub struct Prefs {
     pub active: String,
+    pub widget_view: String,
+    pub widget_window: String,
     pub theme: String,
+    pub palettes: BTreeMap<String, BTreeMap<String, String>>,
     pub language: String,
     pub accent: String,
     pub opacity: u8,
@@ -127,7 +146,17 @@ pub struct Prefs {
     pub dark_opacity: Option<u8>,
     pub light_transparency: u8,
     pub dark_transparency: u8,
+    pub classic_opacity: u8,
+    pub classic_transparency: u8,
+    pub classic_accent: String,
     pub glass: bool,
+    pub transparent: bool,
+    pub windows_backdrop: String,
+    pub glass_strength: u8,
+    pub glass_depth: u8,
+    pub background_opacity: u8,
+    pub text_size: String,
+    pub reduce_motion: String,
     pub sync_accent: bool,
     pub light_accent: String,
     pub dark_accent: String,
@@ -140,8 +169,11 @@ pub struct Prefs {
     pub ring_color: String,
     pub ring_colors: Values,
     pub ring_segmented: bool,
+    pub ring_recent: bool,
     pub ring_width: u32,
     pub floating: String,
+    pub ball_reading: String,
+    pub tray_reading: String,
     pub size: u32,
     pub edge_hide: bool,
     pub counterclockwise: bool,
@@ -160,6 +192,7 @@ pub struct Prefs {
     pub quiet_start: String,
     pub quiet_end: String,
     pub forecast: bool,
+    pub codex_archive: bool,
     pub updates: bool,
     pub reset_news: bool,
     pub task_monitor: crate::tasks::Preferences,
@@ -170,6 +203,7 @@ pub struct Prefs {
     pub pet_show_ball: bool,
     pub pets: Vec<String>,
     pub roots: BTreeMap<String, PathBuf>,
+    pub disabled_clients: Vec<String>,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -180,9 +214,16 @@ impl Default for Prefs {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join(default))
         };
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share"));
         Self {
             active: String::new(),
-            theme: "dark".into(),
+            widget_view: "limits".into(),
+            widget_window: "normal".into(),
+            theme: "system".into(),
+            palettes: BTreeMap::new(),
             language: "system".into(),
             accent: "#3478F6".into(),
             opacity: 70,
@@ -190,10 +231,20 @@ impl Default for Prefs {
             dark_opacity: None,
             light_transparency: 12,
             dark_transparency: 16,
+            classic_opacity: 90,
+            classic_transparency: 12,
+            classic_accent: "#B7EAD4".into(),
             glass: true,
-            sync_accent: true,
-            light_accent: "#2F72E8".into(),
-            dark_accent: "#3478F6".into(),
+            transparent: false,
+            windows_backdrop: "accent".into(),
+            glass_strength: 35,
+            glass_depth: 0,
+            background_opacity: 28,
+            text_size: "standard".into(),
+            reduce_motion: "system".into(),
+            sync_accent: false,
+            light_accent: "#1F1E1C".into(),
+            dark_accent: "#ECEBE8".into(),
             minute_interval: 5,
             minute_chart: "bar".into(),
             provider_order: Vec::new(),
@@ -203,8 +254,11 @@ impl Default for Prefs {
             ring_color: "#2F72E8".into(),
             ring_colors: Values::new(),
             ring_segmented: true,
-            ring_width: 58,
+            ring_recent: false,
+            ring_width: 64,
             floating: "ball".into(),
+            ball_reading: "primary".into(),
+            tray_reading: "icon".into(),
             size: 88,
             edge_hide: true,
             counterclockwise: false,
@@ -223,6 +277,7 @@ impl Default for Prefs {
             quiet_start: "22:00".into(),
             quiet_end: "08:00".into(),
             forecast: false,
+            codex_archive: true,
             updates: true,
             reset_news: false,
             task_monitor: Default::default(),
@@ -232,21 +287,98 @@ impl Default for Prefs {
             pet_preview: false,
             pet_show_ball: false,
             pets: Vec::new(),
+            disabled_clients: vec![],
             roots: BTreeMap::from([
                 ("codex".into(), root("CODEX_HOME", ".codex")),
                 ("claude".into(), root("CLAUDE_CONFIG_DIR", ".claude")),
                 ("zcode".into(), home.join(".zcode")),
                 ("antigravity".into(), home.join(".gemini")),
+                ("opencode".into(), data.join("opencode")),
+                (
+                    "dsh".into(),
+                    crate::tasks::sources::dsh_home().unwrap_or_else(|| home.join(".dsh")),
+                ),
             ]),
         }
     }
 }
+
+impl Prefs {
+    fn valid_widget_view(&self) -> bool {
+        matches!(self.widget_view.as_str(), "limits" | "home")
+    }
+
+    pub(crate) fn collects(&self, client: &str) -> bool {
+        !self.disabled_clients.iter().any(|name| name == client)
+    }
+
+    pub(crate) fn usage_roots(&self) -> BTreeMap<String, PathBuf> {
+        self.usage_subset(self.roots.clone())
+    }
+
+    pub(crate) fn usage_subset(
+        &self,
+        mut roots: BTreeMap<String, PathBuf>,
+    ) -> BTreeMap<String, PathBuf> {
+        // 共用目录要先展开再过滤。显式选择的子集和单独配置的 Gemini 目录不能串用。
+        if !self.roots.contains_key("gemini") {
+            if let Some(root) = roots.get("antigravity").cloned() {
+                roots.insert("gemini".into(), root);
+            }
+        }
+        roots.retain(|name, path| path.is_absolute() && self.collects(name));
+        roots
+    }
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default)]
+    pub model_prices: crate::usage::pricing::Prices,
     pub prefs: Prefs,
     pub accounts: Vec<Account>,
+    #[serde(default)]
+    pub dashboard: crate::dashboard::Options,
 }
 impl Config {
+    // 原四个目录都是系统默认值时才补齐上游另两个本机来源。显式隔离的扫描范围保持原样。
+    fn upgrade_widget(&mut self) {
+        let defaults = Prefs::default();
+        let p = &mut self.prefs;
+        if ["codex", "claude", "antigravity", "zcode"]
+            .iter()
+            .all(|key| p.roots.get(*key) == defaults.roots.get(*key))
+        {
+            for key in ["dsh", "opencode"] {
+                p.roots
+                    .entry(key.into())
+                    .or_insert_with(|| defaults.roots[key].clone());
+            }
+        }
+        // 旧版的蓝色为产品默认值。自定义主题、色板和经典主题均保留。
+        if p.palettes.is_empty()
+            && p.theme != "classic"
+            && p.sync_accent
+            && matches!(
+                p.accent.to_ascii_lowercase().as_str(),
+                "#2f72e8" | "#3478f6"
+            )
+        {
+            p.theme = defaults.theme;
+            p.sync_accent = false;
+            p.light_accent = defaults.light_accent;
+            p.dark_accent = defaults.dark_accent;
+        }
+        self.dashboard.use_monitor_defaults();
+    }
+
+    // 磁盘配置保留旧数据，所有窗口的首次读取与变更通知都只发送展示副本。
+    pub(crate) fn window_snapshot(&self) -> Self {
+        let mut snapshot = self.clone();
+        snapshot.dashboard.clear_legacy_subscriptions();
+        snapshot
+    }
+
     pub fn enabled(&self, account: &Account) -> bool {
         account.pinned
             && (!account.profile || self.prefs.multi)
@@ -258,6 +390,12 @@ impl Config {
             .any(|a| a.id == id && a.revision == revision && self.enabled(a))
     }
     fn normalize(&mut self) {
+        // 旧版可能停在已移除的页面。只重置小窗入口，保留其余设置。
+        if !self.prefs.valid_widget_view() {
+            self.prefs.widget_view = "limits".into();
+        }
+        self.prefs.disabled_clients.sort_unstable();
+        self.prefs.disabled_clients.dedup();
         self.prefs
             .ring_colors
             .retain(|id, _| self.accounts.iter().any(|a| &a.id == id));
@@ -298,7 +436,9 @@ fn legacy(dir: &Path) -> Config {
     copy("UI_LANGUAGE", &mut p.language);
     copy("UI_LIGHT_ACCENT_COLOR", &mut p.light_accent);
     copy("UI_DARK_ACCENT_COLOR", &mut p.dark_accent);
-    p.sync_accent = old["UI_SYNC_ACCENT_COLOR"].as_bool().unwrap_or(true);
+    p.sync_accent = old["UI_SYNC_ACCENT_COLOR"]
+        .as_bool()
+        .unwrap_or(p.sync_accent);
     p.glass = old["UI_GLASS_EFFECT"].as_bool().unwrap_or(true);
     // 1.x 两种主题各自保存不透明度。已安装的早期 2.0 若只有 opacity，前端继续沿用它。
     p.light_opacity = old["UI_LIGHT_PANEL_OPACITY"]
@@ -345,7 +485,7 @@ fn legacy(dir: &Path) -> Config {
     }
     p.ring_width = layout["light_ring_width"]
         .as_u64()
-        .unwrap_or(58)
+        .unwrap_or(p.ring_width as u64)
         .clamp(40, 120) as u32;
     if matches!(p.active.as_str(), "gemini" | "gemini_web") {
         p.active = "antigravity".into();
@@ -553,7 +693,12 @@ fn legacy(dir: &Path) -> Config {
             .cloned()
             .collect(),
     );
-    Config { prefs: p, accounts }
+    Config {
+        prefs: p,
+        accounts,
+        model_prices: Default::default(),
+        dashboard: Default::default(),
+    }
 }
 
 pub struct Store {
@@ -592,8 +737,14 @@ impl Store {
         fs::create_dir_all(&dir).map_err(|_| "数据目录不可写")?;
         let path = dir.join("tokenmeter-v2.json");
         let mut config: Config = if path.exists() {
-            serde_json::from_value(read_json(&path).ok_or("无法读取 2.0 设置")?)
-                .map_err(|_| "设置格式不兼容，请保留原文件")?
+            let raw = read_json(&path).ok_or("无法读取 2.0 设置")?;
+            let upgrade = raw["prefs"].get("widget_view").is_none();
+            let mut config: Config =
+                serde_json::from_value(raw).map_err(|_| "设置格式不兼容，请保留原文件")?;
+            if upgrade {
+                config.upgrade_widget();
+            }
+            config
         } else {
             legacy(&dir)
         };
@@ -649,6 +800,26 @@ impl Store {
     pub fn snapshot(&self) -> Config {
         self.config.lock().unwrap().clone()
     }
+
+    pub(crate) fn save_prices(&self, prices: crate::usage::pricing::Prices) -> Result<(), String> {
+        let mut state = self.config.lock().map_err(|_| "设置不可用")?;
+        let previous = std::mem::replace(&mut state.model_prices, prices);
+        if let Err(e) = self.save(&state) {
+            state.model_prices = previous;
+            return Err(e);
+        }
+        Ok(())
+    }
+    // 仅更新仪表盘显示项，不广播全局配置，也不触发账户或任务配置的副作用。
+    pub(crate) fn save_dashboard(&self, options: crate::dashboard::Options) -> Result<(), String> {
+        let mut state = self.config.lock().map_err(|_| "设置不可用")?;
+        let previous = std::mem::replace(&mut state.dashboard, options);
+        if let Err(error) = self.save(&state) {
+            state.dashboard = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
     pub(crate) fn update(
         &self,
         app: &AppHandle,
@@ -686,6 +857,8 @@ impl Store {
             }
             return Err(error);
         }
+        let roots_changed = next.prefs.roots != state.prefs.roots
+            || next.prefs.disabled_clients != state.prefs.disabled_clients;
         *state = next;
         if tasks_changed {
             crate::tasks::configure(app, inbox);
@@ -693,8 +866,16 @@ impl Store {
         if sources_changed {
             crate::tasks::sources::configure(app, &state.prefs.task_monitor, sources_inbox);
         }
+        let view = state.window_snapshot();
         for label in ["main", "floating", "ring-details", "task-dock"] {
-            let _ = app.emit_to(label, "configuration", &*state);
+            let _ = app.emit_to(label, "configuration", &view);
+        }
+        let _ = app.emit_to(crate::dashboard::LABEL, "dashboard-state", ());
+        if roots_changed {
+            crate::usage::rate::sources_changed(app, state.prefs.usage_roots());
+            for label in ["main", crate::dashboard::LABEL] {
+                let _ = app.emit_to(label, "dashboard-usage", ());
+            }
         }
         Ok(())
     }
@@ -717,7 +898,7 @@ fn autostart(enabled: bool) -> Result<(), String> {
 }
 #[tauri::command]
 pub fn configuration(store: State<Shared>) -> Config {
-    store.snapshot()
+    store.config.lock().unwrap().window_snapshot()
 }
 
 #[tauri::command]
@@ -734,11 +915,20 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
             v[key] = value.clone();
         }
         let mut p: Prefs = serde_json::from_value(v).map_err(|_| "设置格式无效")?;
+        if patch.get("disabled_clients").is_some()
+            && p.disabled_clients
+                .iter()
+                .any(|id| !USAGE_CLIENTS.contains(&id.as_str()))
+        {
+            return Err("未知采集来源".into());
+        }
         // 只有安装扩展能安排首次自动开启，普通设置写入不可重新安排。
         let previous = &config.prefs.task_monitor.codex;
         p.task_monitor.codex.auto_enable =
             previous.auto_enable && previous.enabled == p.task_monitor.codex.enabled;
         if !p.pricing.valid()
+            || !p.valid_widget_view()
+            || !matches!(p.widget_window.as_str(), "normal" | "desktop" | "floating")
             || p.pets.len() > 36
             || p.pets
                 .iter()
@@ -753,19 +943,49 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
                 .any(|v| !(70..=100).contains(&v))
             || p.light_transparency > 25
             || p.dark_transparency > 25
+            || p.classic_transparency > 25
+            || !(70..=100).contains(&p.classic_opacity)
+            || !valid_windows_backdrop(&p.windows_backdrop)
+            || p.glass_strength > 100
+            || p.glass_depth > 100
+            || p.background_opacity > 100
+            || !matches!(p.text_size.as_str(), "standard" | "larger" | "largest")
+            || !matches!(p.reduce_motion.as_str(), "system" | "on" | "off")
             || !(1..=60).contains(&p.minute_interval)
             || !matches!(p.minute_chart.as_str(), "bar" | "line")
             || !(40..=120).contains(&p.ring_width)
-            || [&p.light_accent, &p.dark_accent, &p.ring_color, &p.accent]
-                .into_iter()
-                .chain(p.ring_colors.values().filter(|c| c.as_str() != "auto"))
-                .any(|color| {
-                    color.len() != 7
-                        || !color.starts_with('#')
-                        || !color[1..].bytes().all(|b| b.is_ascii_hexdigit())
-                })
+            || p.palettes.iter().any(|(preset, colors)| {
+                !matches!(preset.as_str(), "light" | "dark" | "classic")
+                    || colors.len() != 4
+                    || colors
+                        .keys()
+                        .any(|k| !matches!(k.as_str(), "bg" | "text" | "muted" | "chart"))
+            })
+            || [
+                &p.light_accent,
+                &p.dark_accent,
+                &p.classic_accent,
+                &p.ring_color,
+                &p.accent,
+            ]
+            .into_iter()
+            .chain(p.palettes.values().flat_map(|palette| palette.values()))
+            .chain(p.ring_colors.values().filter(|c| c.as_str() != "auto"))
+            .any(|color| {
+                color.len() != 7
+                    || !color.starts_with('#')
+                    || !color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            })
             || !matches!(p.floating.as_str(), "ball" | "light_ring" | "hidden")
-            || !matches!(p.theme.as_str(), "dark" | "light" | "system")
+            || !matches!(
+                p.ball_reading.as_str(),
+                "primary" | "weekly" | "lowest" | "balance"
+            )
+            || !matches!(
+                p.tray_reading.as_str(),
+                "icon" | "primary" | "weekly" | "lowest" | "balance"
+            )
+            || !matches!(p.theme.as_str(), "dark" | "light" | "system" | "classic")
             || p.checkin_time.len() != 5
             || p.checkin_weekdays.is_empty()
             || p.checkin_weekdays.iter().any(|day| *day > 6)
@@ -911,6 +1131,256 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn removed_widget_views_are_invalid_for_writes_and_restore_only_the_landing_page() {
+        for view in [
+            "accounts",
+            "tool",
+            "model",
+            "project",
+            "session",
+            "device",
+            "trends",
+            "subscriptions",
+        ] {
+            let mut config: Config = serde_json::from_value(json!({
+                "prefs": {
+                    "widget_view": view, "disabled_clients": ["claude"], "roots": {"codex":"D:/example"},
+                    "task_monitor": {"codex":{"enabled":true}}
+                },
+                "accounts": [],
+                "dashboard": {
+                    "subscriptions":[{"id":"sample","provider":"codex","kind":"subscription","amountMinor":2000}],
+                    "subscriptions_updated_at":"2026-12-25T12:00:00.000Z"
+                }
+            })).unwrap();
+            assert!(!config.prefs.valid_widget_view());
+            let mut expected = serde_json::to_value(&config).unwrap();
+            expected["prefs"]["widget_view"] = json!("limits");
+            config.normalize();
+            assert_eq!(serde_json::to_value(config).unwrap(), expected);
+        }
+        for view in ["limits", "home"] {
+            let mut config = Config::default();
+            config.prefs.widget_view = view.into();
+            assert!(config.prefs.valid_widget_view());
+            config.normalize();
+            assert_eq!(config.prefs.widget_view, view);
+        }
+    }
+
+    #[test]
+    fn collection_choices_keep_shared_directories_and_unconfigured_clients_separate() {
+        let mut prefs: Prefs = serde_json::from_value(json!({
+            "roots":{"antigravity":"D:/local/shared","claude":"C:/local/custom"}
+        }))
+        .unwrap();
+        let saved = prefs.roots.clone();
+        assert!(prefs.disabled_clients.is_empty());
+        assert_eq!(prefs.usage_roots().len(), 3);
+        assert_eq!(prefs.usage_roots()["gemini"], saved["antigravity"]);
+        prefs.disabled_clients = vec!["antigravity".into(), "codex".into()];
+        let active = prefs.usage_roots();
+        assert_eq!(active.len(), 2);
+        assert_eq!(active["gemini"], saved["antigravity"]);
+        assert_eq!(active["claude"], saved["claude"]);
+        let partial = BTreeMap::from([("antigravity".into(), saved["antigravity"].clone())]);
+        assert_eq!(
+            prefs.usage_subset(partial.clone()).keys().next().unwrap(),
+            "gemini"
+        );
+        prefs.disabled_clients = vec!["gemini".into()];
+        assert_eq!(prefs.usage_subset(partial.clone()), partial);
+        assert!(!prefs.usage_roots().contains_key("gemini"));
+        prefs.disabled_clients = USAGE_CLIENTS.iter().map(|s| s.to_string()).collect();
+        assert!(prefs.usage_roots().is_empty());
+        assert_eq!(prefs.roots, saved);
+        prefs.disabled_clients.clear();
+        prefs.roots.insert("gemini".into(), "C:/separate".into());
+        assert_eq!(prefs.usage_roots()["gemini"], Path::new("C:/separate"));
+        assert!(!prefs.usage_subset(partial).contains_key("gemini"));
+        assert!(prefs.usage_subset(BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn collection_choices_round_trip_without_disabling_accounts_tasks_or_archiving() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.prefs.roots = BTreeMap::from([("codex".into(), temp.path().join("custom"))]);
+        config.prefs.disabled_clients = vec!["codex".into(), "dsh".into(), "codex".into()];
+        config.prefs.task_monitor.codex.enabled = true;
+        config.accounts.push(Account {
+            id: "example".into(),
+            revision: "r".into(),
+            provider: "codex".into(),
+            pinned: true,
+            ..Default::default()
+        });
+        config.normalize();
+        let store = Store {
+            dir: temp.path().to_path_buf(),
+            config: Mutex::new(config.clone()),
+        };
+        store.save(&config).unwrap();
+        let saved: Config =
+            serde_json::from_value(read_json(&store.dir.join("tokenmeter-v2.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved.prefs.disabled_clients, ["codex", "dsh"]);
+        assert_eq!(saved.prefs.roots, config.prefs.roots);
+        assert!(saved.prefs.usage_roots().is_empty());
+        assert!(saved.enabled_revision("example", "r"));
+        assert!(saved.prefs.task_monitor.codex.enabled && saved.prefs.codex_archive);
+    }
+
+    #[test]
+    fn widget_upgrade_completes_the_old_default_sources_and_shared_theme() {
+        let mut config: Config = serde_json::from_value(json!({
+            "prefs": { "sync_accent": true, "accent": "#3478F6", "theme": "dark" },
+            "accounts": [],
+            "dashboard": { "ribbon": "tokens", "theme": "light", "heatmap_metric": "cost" }
+        }))
+        .unwrap();
+        config.prefs.roots.remove("opencode");
+        config.prefs.roots.remove("dsh");
+        config.upgrade_widget();
+        let defaults = Prefs::default();
+        assert_eq!(config.prefs.roots, defaults.roots);
+        assert_eq!(config.prefs.widget_view, "limits");
+        assert_eq!(config.prefs.theme, "system");
+        assert!(!config.prefs.sync_accent);
+        assert_eq!(config.prefs.light_accent, defaults.light_accent);
+        assert_eq!(config.prefs.dark_accent, defaults.dark_accent);
+        let display = serde_json::to_value(config.dashboard).unwrap();
+        assert_eq!(display["ribbon"], "tools");
+        assert_eq!(display["theme"], "inherit");
+        assert_eq!(display["heatmap_metric"], "tokens");
+    }
+
+    #[test]
+    fn widget_upgrade_preserves_intentional_source_and_color_choices() {
+        let mut config: Config = serde_json::from_value(json!({
+            "prefs": { "roots": { "codex": "D:/local" }, "sync_accent": true,
+                "accent": "#ab7721", "theme": "dark", "windows_backdrop": "mica" },
+            "accounts": [],
+            "dashboard": { "theme": "dark", "backdrop": "acrylic", "stage": "2d" }
+        }))
+        .unwrap();
+        let roots = config.prefs.roots.clone();
+        config.upgrade_widget();
+        assert_eq!(config.prefs.roots, roots);
+        assert_eq!(config.prefs.theme, "dark");
+        assert!(config.prefs.sync_accent);
+        assert_eq!(config.prefs.accent, "#ab7721");
+        assert_eq!(config.prefs.windows_backdrop, "mica");
+        let display = serde_json::to_value(config.dashboard).unwrap();
+        assert_eq!(display["theme"], "dark");
+        assert_eq!(display["backdrop"], "acrylic");
+        assert_eq!(display["stage"], "2d");
+    }
+
+    #[test]
+    fn frosted_is_optional_and_preserves_existing_backdrop_choices() {
+        let mut prefs: Prefs = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(prefs.windows_backdrop, "accent");
+        for style in ["acrylic", "accent", "mica", "mica-alt", "frosted"] {
+            prefs.windows_backdrop = style.into();
+            let value: Prefs =
+                serde_json::from_value(serde_json::to_value(&prefs).unwrap()).unwrap();
+            assert_eq!(value.windows_backdrop, style);
+            assert!(valid_windows_backdrop(&value.windows_backdrop));
+        }
+        for invalid in ["inherit", "solid", "other"] {
+            assert!(!valid_windows_backdrop(invalid));
+        }
+    }
+
+    #[test]
+    fn classic_theme_round_trip_preserves_legacy_colors() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config: Config = serde_json::from_value(json!({
+            "prefs":{"theme":"system","sync_accent":false,"light_accent":"#123456",
+                "dark_accent":"#abcdef","dark_opacity":76,"light_opacity":82},
+            "accounts":[]
+        }))
+        .unwrap();
+        assert_eq!(config.prefs.theme, "system");
+        assert_eq!(config.prefs.classic_accent, "#B7EAD4");
+        assert_eq!(config.prefs.classic_opacity, 90);
+        assert_eq!(config.prefs.text_size, "standard");
+        assert_eq!(config.prefs.reduce_motion, "system");
+        assert!(config.prefs.palettes.is_empty());
+        assert_eq!(config.prefs.windows_backdrop, "accent");
+        assert_eq!(config.prefs.background_opacity, 28);
+        config.prefs.text_size = "largest".into();
+        config.prefs.reduce_motion = "on".into();
+        config.prefs.windows_backdrop = "mica-alt".into();
+        config.prefs.theme = "classic".into();
+        config.prefs.classic_accent = "#99FFEE".into();
+        config.prefs.classic_opacity = 94;
+        let store = Store {
+            dir: dir.path().into(),
+            config: Default::default(),
+        };
+        store.save(&config).unwrap();
+        let saved: Config =
+            serde_json::from_value(read_json(&dir.path().join("tokenmeter-v2.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved.prefs.theme, "classic");
+        assert_eq!(saved.prefs.classic_accent, "#99FFEE");
+        assert_eq!(saved.prefs.classic_opacity, 94);
+        assert_eq!(saved.prefs.text_size, "largest");
+        assert_eq!(saved.prefs.reduce_motion, "on");
+        assert_eq!(saved.prefs.windows_backdrop, "mica-alt");
+        assert!(!saved.prefs.sync_accent);
+        assert_eq!(saved.prefs.dark_accent, "#abcdef");
+        assert_eq!(saved.prefs.light_accent, "#123456");
+        assert_eq!(saved.prefs.dark_opacity, Some(76));
+        assert_eq!(saved.prefs.light_opacity, Some(82));
+    }
+
+    #[test]
+    fn custom_palette_round_trips_for_all_theme_and_sync_combinations() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            dir: dir.path().to_owned(),
+            config: Default::default(),
+        };
+        for theme in ["system", "light", "dark", "classic"] {
+            for sync in [true, false] {
+                for preset in ["light", "dark", "classic"] {
+                    let mut config = Config::default();
+                    let p = &mut config.prefs;
+                    p.theme = theme.into();
+                    p.sync_accent = sync;
+                    p.accent = "#3478F6".into();
+                    p.light_accent = "#123456".into();
+                    p.dark_accent = if sync { "#123456" } else { "#abcdef" }.into();
+                    p.palettes.insert(
+                        preset.into(),
+                        BTreeMap::from([
+                            ("bg".into(), "#010203".into()),
+                            ("text".into(), "#ffffff".into()),
+                            ("muted".into(), "#556677".into()),
+                            ("chart".into(), "#ff8844".into()),
+                        ]),
+                    );
+                    store.save(&config).unwrap();
+                    let mut saved: Config = serde_json::from_value(
+                        read_json(&dir.path().join("tokenmeter-v2.json")).unwrap(),
+                    )
+                    .unwrap();
+                    // 即使主色碰巧等于旧版默认蓝色，只要有自定义色板就不能被启动迁移重置。
+                    saved.upgrade_widget();
+                    assert_eq!(saved.prefs.theme, theme);
+                    assert_eq!(saved.prefs.sync_accent, sync);
+                    assert_eq!(saved.prefs.light_accent, config.prefs.light_accent);
+                    assert_eq!(saved.prefs.dark_accent, config.prefs.dark_accent);
+                    assert_eq!(saved.prefs.palettes, config.prefs.palettes);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rail_preferences_support_old_settings_and_follow_account_ids() {
         let mut config: Config = serde_json::from_value(json!({
             "prefs":{"ring_color":"#778899"},
@@ -920,6 +1390,8 @@ mod tests {
         .unwrap();
         assert!(config.prefs.ring_segmented);
         assert!(config.prefs.ring_colors.is_empty());
+        assert_eq!(config.prefs.ring_width, 64);
+        config.prefs.ring_width = 42;
         config.prefs.ring_segmented = false;
         config
             .prefs
@@ -933,6 +1405,7 @@ mod tests {
         let saved: Prefs =
             serde_json::from_value(serde_json::to_value(config.prefs).unwrap()).unwrap();
         assert!(!saved.ring_segmented);
+        assert_eq!(saved.ring_width, 42);
         assert_eq!(saved.ring_color, "#778899");
         assert_eq!(saved.ring_colors.len(), 1);
         assert_eq!(saved.ring_colors["profile-1"], "auto");

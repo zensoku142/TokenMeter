@@ -1,4 +1,6 @@
 //! 主面板和悬浮窗使用与 1.x 相同的“系统模糊 + 前景着色”。
+pub(crate) mod bubble;
+
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
@@ -9,12 +11,20 @@ use windows_sys::{
         Foundation::{HWND, POINT, RECT},
         Graphics::{
             Dwm::{
-                DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
-                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+                DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+                DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
+                DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+                DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+                DWMWCP_ROUND, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BB_TRANSITIONONMAXIMIZED,
+                DWM_BLURBEHIND,
             },
-            Gdi::{CreatePolygonRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, WINDING},
+            Gdi::{
+                CreatePolygonRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn,
+                WINDING,
+            },
         },
         System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+        UI::Controls::MARGINS,
         UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowRect,
@@ -42,13 +52,16 @@ struct Composition {
 }
 
 fn acrylic(hwnd: HWND, enable: bool) -> bool {
-    // 较新的 Tauri Acrylic 会使用带系统底色的 transient backdrop。
-    // 沿用 Qt 版的零色值策略，只让系统模糊后景，深浅色和透明度由界面绘制。
+    accent_policy(hwnd, enable, 0)
+}
+
+fn accent_policy(hwnd: HWND, enable: bool, gradient: u32) -> bool {
+    // 供 2.1 磨砂、细环底窗、实验性 Accent 和不支持系统 Acrylic 的设备使用。
     type SetComposition = unsafe extern "system" fn(HWND, *const Composition) -> i32;
     let mut policy = AccentPolicy {
         state: if enable { 4 } else { 0 },
         flags: 0,
-        gradient: 0,
+        gradient,
         animation: 0,
     };
     let data = Composition {
@@ -67,6 +80,159 @@ fn acrylic(hwnd: HWND, enable: bool) -> bool {
     }
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct BackdropOptions {
+    style: String,
+    dark: bool,
+    transparent: bool,
+}
+
+fn frame(hwnd: HWND, margin: i32) -> bool {
+    let margins = MARGINS {
+        cxLeftWidth: margin,
+        cxRightWidth: margin,
+        cyTopHeight: margin,
+        cyBottomHeight: margin,
+    };
+    unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0 }
+}
+
+// 与 Token Monitor windowsBackdrop.js 一样，在完成 Blur、Frame 和 Accent 三步后再释放区域。
+fn accent_blur(hwnd: HWND, enable: bool) -> bool {
+    unsafe {
+        let region = if enable {
+            CreateRectRgn(0, 0, -1, -1)
+        } else {
+            null_mut()
+        };
+        if enable && region.is_null() {
+            return false;
+        }
+        let blur = DWM_BLURBEHIND {
+            dwFlags: if enable {
+                DWM_BB_ENABLE | DWM_BB_BLURREGION | DWM_BB_TRANSITIONONMAXIMIZED
+            } else {
+                DWM_BB_ENABLE
+            },
+            fEnable: enable.into(),
+            hRgnBlur: region,
+            fTransitionOnMaximized: enable.into(),
+        };
+        let ok = DwmEnableBlurBehindWindow(hwnd, &blur) >= 0
+            && (!enable || (frame(hwnd, -1) && accent_policy(hwnd, true, 0x3a232323)));
+        if enable {
+            DeleteObject(region);
+        }
+        ok
+    }
+}
+
+fn clear_material(hwnd: HWND) {
+    acrylic(hwnd, false);
+    accent_blur(hwnd, false);
+    frame(hwnd, 0);
+    dwm(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE as u32);
+}
+
+fn material(
+    window: &WebviewWindow,
+    hwnd: HWND,
+    supported: bool,
+    glass: bool,
+    options: BackdropOptions,
+) -> &'static str {
+    clear_material(hwnd);
+    let panel = matches!(window.label(), "main" | "dashboard");
+    if panel && (!glass || matches!(options.style.as_str(), "accent" | "frosted")) {
+        // 只复原 WebView2 的透明画布。Tao 的 HWND 背景画刷忽略 alpha，会把玻璃挡住。
+        let _ = window
+            .as_ref()
+            .set_background_color(Some(tauri::webview::Color(0, 0, 0, 0)));
+    }
+    if !glass {
+        return if options.transparent {
+            "transparent"
+        } else {
+            "solid"
+        };
+    }
+    if !supported {
+        return "basic";
+    }
+    if panel && options.style == "frosted" {
+        // 2.1 仅让系统模糊后景，前景由页面染色。清除上个系统材质的深色标记。
+        dwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 0);
+        return if acrylic(hwnd, true) {
+            "glass"
+        } else {
+            "basic"
+        };
+    }
+    dwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, options.dark.into());
+    match options.style.as_str() {
+        "accent" => {
+            if accent_blur(hwnd, true) {
+                return "accent";
+            }
+            clear_material(hwnd);
+        }
+        "mica" | "mica-alt" => {
+            let alt = options.style == "mica-alt";
+            let kind = if alt {
+                DWMSBT_TABBEDWINDOW
+            } else {
+                DWMSBT_MAINWINDOW
+            };
+            // Windows 11 22H2 前没有此 DWM 属性。失败不改写用户选项，退回原磨砂。
+            if frame(hwnd, -1) && dwm(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, kind as u32) {
+                return if alt { "mica-alt" } else { "mica" };
+            }
+            clear_material(hwnd);
+        }
+        _ => {}
+    }
+    // 与 Token Monitor 的 setBackgroundMaterial('acrylic') 一致。
+    // 系统 Acrylic 使用 DWM 的临时窗口材质，不能与 Accent 共用同一条合成策略。
+    if frame(hwnd, -1)
+        && dwm(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            DWMSBT_TRANSIENTWINDOW as u32,
+        )
+    {
+        return "glass";
+    }
+    clear_material(hwnd);
+    if acrylic(hwnd, true) {
+        "glass"
+    } else {
+        "basic"
+    }
+}
+
+// 仪表盘由 DWM 绘制圆角和缩放边框，不使用小窗的裁剪区域。
+pub(crate) fn dashboard_material(
+    window: &WebviewWindow,
+    glass: bool,
+    backdrop: Option<BackdropOptions>,
+) -> &'static str {
+    let options = backdrop.unwrap_or_default();
+    let Ok(handle) = window.hwnd() else {
+        return if glass && options.style == "frosted" {
+            "basic"
+        } else {
+            "solid"
+        };
+    };
+    let hwnd = handle.0;
+    // Windows 10 没有 DWM 圆角，但仍能使用 Accent。圆角和边框设置只影响窗口外形。
+    dwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32);
+    dwm(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+    let supported = unsafe { GetSystemMetrics(SM_REMOTESESSION) } == 0;
+    material(window, hwnd, supported, glass, options)
+}
+
 fn dwm(hwnd: HWND, key: i32, value: u32) -> bool {
     unsafe {
         DwmSetWindowAttribute(
@@ -83,9 +249,13 @@ fn horizontal_rail(outline: &[[f64; 2]]) -> bool {
     matches!(outline, [[_, 0.], .., [_, 0.]] | [[_, 1.], .., [_, 1.]])
 }
 
-fn rail_points(width: i32, height: i32, outline: &[[f64; 2]]) -> Vec<POINT> {
+fn docked_rail(outline: &[[f64; 2]]) -> bool {
+    horizontal_rail(outline) || matches!(outline.first(), Some([_, 0.]))
+}
+
+fn outline_points(width: i32, height: i32, outline: &[[f64; 2]], bubble: bool) -> Vec<POINT> {
     let horizontal = horizontal_rail(outline);
-    let docked = horizontal || outline[0][1] == 0.;
+    let docked = !bubble && docked_rail(outline);
     let anchor = if outline[0][0] == 1. { width } else { 0 };
     let anchor_y = if outline[0][1] == 1. { height } else { 0 };
     let mut points = Vec::with_capacity(outline.len() + 2);
@@ -95,23 +265,31 @@ fn rail_points(width: i32, height: i32, outline: &[[f64; 2]]) -> Vec<POINT> {
             y: anchor_y,
         });
     }
-    // GDI 只能整像素裁剪，向外取整再留一像素，避免截断 WebView 的抗锯齿边缘。
+    // GDI 只能整像素裁剪。非整数缩放时，贴边凹弧和气泡描边的抗锯齿会占到第二个物理像素。
+    // 只放宽系统区域，磨砂和 WebView 仍按原始曲线绘制。
+    let pad = if bubble || docked { 2 } else { 1 };
     let expand = |ratio: f64, size: i32, toward_start: bool| {
         let p = ratio.clamp(0., 1.) * size as f64;
         if toward_start {
-            (p.floor() as i32 - 1).max(0)
+            (p.floor() as i32 - pad).max(0)
         } else {
-            (p.ceil() as i32 + 1).min(size)
+            (p.ceil() as i32 + pad).min(size)
         }
     };
-    // 贴边时固定首尾点，内凹曲线和外侧圆角统一向远离屏幕边缘的方向扩展。
-    for &[x, y] in outline {
-        let toward_left = if docked && !horizontal {
+    // bubbleOutline 在尖角两侧各采样一半。靠近屏幕边缘时尖角偏离中线，
+    // 仍要让两侧分别向外扩，否则其中一侧的描边会被裁掉。
+    for (i, &[x, y]) in outline.iter().enumerate() {
+        let before_tip = i < outline.len() / 2;
+        let toward_left = if bubble && horizontal {
+            before_tip
+        } else if docked && !horizontal {
             anchor == width
         } else {
             x < 0.5
         };
-        let toward_top = if horizontal {
+        let toward_top = if bubble && !horizontal {
+            before_tip
+        } else if docked && horizontal {
             anchor_y == height
         } else {
             y < 0.5
@@ -131,41 +309,41 @@ fn rail_points(width: i32, height: i32, outline: &[[f64; 2]]) -> Vec<POINT> {
 }
 
 // WebView 的 CSS 裁剪不影响系统命中测试，原生窗口也按同一路径设置可点击范围。
-fn clip(hwnd: HWND, scale: f64, main: bool, outline: &[[f64; 2]]) -> bool {
+fn clip(hwnd: HWND, scale: f64, label: &str, outline: &[[f64; 2]]) -> Option<[i32; 2]> {
     let mut rect = RECT::default();
     if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
-        return false;
+        return None;
     }
     let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
     if width <= 0 || height <= 0 {
-        return false;
+        return None;
     }
-    let region = if !main && !outline.is_empty() {
+    let region = if matches!(label, "floating" | "ring-details") && !outline.is_empty() {
         if !(3..=96).contains(&outline.len()) {
-            return false;
+            return None;
         }
-        let points = rail_points(width, height, outline);
+        let points = outline_points(width, height, outline, label == "ring-details");
         unsafe { CreatePolygonRgn(points.as_ptr(), points.len() as i32, WINDING) }
     } else {
         // 原生区域是二值裁剪，球的抗锯齿边缘由内缩后的 SVG 绘制。
-        let diameter = if main {
-            (16. * scale).round() as i32
-        } else {
+        let diameter = if label == "floating" {
             width.min(height)
+        } else {
+            (16. * scale).round() as i32
         };
         unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter) }
     };
     if region.is_null() {
-        return false;
+        return None;
     }
     // SetWindowRgn 成功时所有权转移给系统，失败才释放。
     if unsafe { SetWindowRgn(hwnd, region, 1) } == 0 {
         unsafe {
             DeleteObject(region);
         }
-        return false;
+        return None;
     }
-    true
+    Some([width, height])
 }
 
 // Windows 的亚克力会越过 SetWindowRgn 的轮廓。沿用 1.x 的做法，只在读数区域
@@ -177,13 +355,15 @@ struct Backdrop {
     insets: Option<[i32; 4]>,
 }
 
-// 应用只有一个常驻悬浮窗。窗口消息及同步 Tauri 命令都在所属 UI 线程处理。
+// 只有细环和悬浮球共用的 floating 窗口需要矩形磨砂底窗。
 thread_local! {
     static BACKDROP: std::cell::Cell<Option<Backdrop>> = const { std::cell::Cell::new(None) };
 }
 
 fn place_backdrop(owner: HWND) {
-    let Some(bg) = BACKDROP.get() else { return };
+    let Some(bg) = BACKDROP.get() else {
+        return;
+    };
     let Some([left, top, right, bottom]) = bg.insets else {
         return;
     };
@@ -241,11 +421,7 @@ fn compact_glass(owner: HWND, scale: f64, outline: &[[f64; 2]]) -> bool {
     let height = rect.bottom - rect.top;
     let px = |n: f64| (n * scale).round() as i32;
     let insets = match outline.first() {
-        // 矩形磨砂层要避开两端圆弧，吸附时还要让出 14px 的凹弧（见 railGeometry.ts）。
-        Some([_, 1.]) if horizontal_rail(outline) => [px(30.), px(3.), px(30.), px(1.)],
-        Some(_) if horizontal_rail(outline) => [px(30.), px(1.), px(30.), px(3.)],
-        Some([x, y]) if *y == 0. && *x == 1. => [px(3.), px(30.), px(1.), px(30.)],
-        Some([_, y]) if *y == 0. => [px(1.), px(30.), px(3.), px(30.)],
+        // 仅自由悬浮的细环和悬浮球使用矩形磨砂底窗。
         Some(_) => [px(4.), px(16.), px(4.), px(16.)],
         None => [(width as f64 * 0.18).ceil() as i32; 4],
     };
@@ -311,7 +487,7 @@ fn position_rail(
         return Err("细环窗口尺寸无效");
     }
     // SetWindowPos 和 SetWindowRgn 都会同步触发 WM_WINDOWPOSCHANGED。
-    // 暂停旧底窗跟随，落位时 compact_glass 再按新方向设置边距。
+    // 暂停旧底窗跟随，落位后再按新轮廓选择磨砂层。
     let previous = BACKDROP.get();
     if let Some(bg) = previous {
         BACKDROP.set(Some(Backdrop { insets: None, ..bg }));
@@ -345,6 +521,7 @@ pub fn apply_surface(
     glass: bool,
     outline: Vec<[f64; 2]>,
     bounds: Option<[i32; 4]>,
+    backdrop: Option<BackdropOptions>,
 ) -> Result<&'static str, &'static str> {
     let main = window.label() != "floating";
     if main && bounds.is_some() {
@@ -362,6 +539,8 @@ pub fn apply_surface(
         position_rail(hwnd, bounds, outline.is_empty())?;
         // 仅显式定位时的空轮廓代表临时窗口，悬浮球的空轮廓仍按圆形裁切。
         if outline.is_empty() {
+            // 转向过程中由 WebView 动画绘制，不能留下上一条边的固定轮廓。
+            bubble::clear(window.label());
             return Ok(if BACKDROP.get().is_some() {
                 "glass"
             } else if glass {
@@ -371,39 +550,51 @@ pub fn apply_surface(
             });
         }
     }
+    let bubble = window.label() == "ring-details";
     let scale = window.scale_factor().unwrap_or(1.);
-    let shaped = clip(hwnd, scale, main, &outline);
-    let supported = dwm(
+    let size = clip(hwnd, scale, window.label(), &outline);
+    let shaped = size.is_some();
+    let rounded = dwm(
         hwnd,
         DWMWA_WINDOW_CORNER_PREFERENCE,
-        if main {
+        if main && !bubble {
             DWMWCP_ROUND
         } else {
             DWMWCP_DONOTROUND
         } as u32,
-    ) && unsafe { GetSystemMetrics(SM_REMOTESESSION) } == 0;
+    );
+    let supported =
+        (rounded || window.label() == "main") && unsafe { GetSystemMetrics(SM_REMOTESESSION) } == 0;
     dwm(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-    if supported && shaped && glass {
-        let active = if main {
-            acrylic(hwnd, true)
-        } else {
-            compact_glass(hwnd, scale, &outline)
-        };
-        if active {
-            return Ok("glass");
-        }
-    }
-    if main {
-        acrylic(hwnd, false);
-    } else {
-        remove_backdrop(hwnd);
-    }
     if !shaped {
         unsafe {
             SetWindowRgn(hwnd, null_mut(), 1);
         }
     }
-    Ok(if supported && !glass {
+    let options = backdrop.unwrap_or_default();
+    if bubble || (!main && docked_rail(&outline)) {
+        // 贴边凹弧和详情尖角都按前端的路径裁剪磨砂，避免内缩矩形与弧线之间出现色带。
+        if !main {
+            remove_backdrop(hwnd);
+        }
+        if let Some(size) = size.filter(|_| supported && glass && !outline.is_empty()) {
+            if bubble::apply(window.label(), hwnd, size, &outline) {
+                return Ok("glass");
+            }
+        }
+        bubble::clear(window.label());
+    } else if main {
+        return Ok(material(&window, hwnd, supported && shaped, glass, options));
+    } else {
+        bubble::clear(window.label());
+        if supported && shaped && glass && compact_glass(hwnd, scale, &outline) {
+            return Ok("glass");
+        }
+        remove_backdrop(hwnd);
+    }
+    Ok(if !glass && options.transparent {
+        "transparent"
+    } else if supported && !glass {
         "solid"
     } else {
         "basic"
@@ -446,6 +637,109 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "隔离的 Windows WebView2 开发窗口，验证材质状态、回退、位置和圆角"]
+    fn appearance_materials_preserve_window() {
+        use tauri::Manager;
+        use windows_sys::Win32::Graphics::{Dwm::DwmGetWindowAttribute, Gdi::GetWindowRgn};
+        let profile = tempfile::tempdir().unwrap();
+        let mut context = tauri::generate_context!();
+        for w in &mut context.config_mut().app.windows {
+            w.url = tauri::WebviewUrl::External("about:blank".parse().unwrap());
+            w.data_directory = Some(profile.path().to_owned());
+            w.focus = false;
+            w.focusable = false;
+            w.always_on_top = false;
+        }
+        let mut app = tauri::Builder::default()
+            .any_thread()
+            .build(context)
+            .unwrap();
+        #[allow(deprecated)]
+        app.run_iteration(|_, _| {});
+        let main = app.get_webview_window("main").unwrap();
+        let hwnd = main.hwnd().unwrap().0;
+        main.show().unwrap();
+        let origin = main.outer_position().unwrap();
+        let size = main.outer_size().unwrap();
+        for style in [
+            "acrylic",
+            "frosted",
+            "accent",
+            "mica",
+            "mica-alt",
+            "frosted",
+            "transparent",
+            "solid",
+            "acrylic",
+        ] {
+            let options = BackdropOptions {
+                style: style.into(),
+                transparent: style == "transparent",
+                dark: true,
+            };
+            let actual = apply_surface(
+                main.clone(),
+                !matches!(style, "transparent" | "solid"),
+                vec![],
+                None,
+                Some(options),
+            )
+            .unwrap();
+            if style == "frosted" {
+                assert!(matches!(actual, "glass" | "basic"));
+            }
+            let mut kind = 0i32;
+            unsafe {
+                let hr = DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                    std::ptr::from_mut(&mut kind).cast(),
+                    4,
+                );
+                println!("requested={style} applied={actual} DWM={kind} result={hr}");
+                if matches!(actual, "mica" | "mica-alt") {
+                    assert!(hr >= 0);
+                    assert_eq!(
+                        kind,
+                        if actual == "mica" {
+                            DWMSBT_MAINWINDOW
+                        } else {
+                            DWMSBT_TABBEDWINDOW
+                        }
+                    );
+                } else if style == "acrylic" && actual == "glass" && hr >= 0 {
+                    assert_eq!(kind, DWMSBT_TRANSIENTWINDOW);
+                } else if hr >= 0 {
+                    assert_eq!(kind, DWMSBT_NONE);
+                }
+                let rgn = CreateRectRgn(0, 0, 0, 0);
+                assert_ne!(GetWindowRgn(hwnd, rgn), 0);
+                DeleteObject(rgn);
+            }
+            assert_eq!(main.hwnd().unwrap().0, hwnd);
+            assert_eq!(main.outer_size().unwrap(), size);
+            assert_eq!(main.outer_position().unwrap(), origin);
+        }
+        for style in ["mica", "frosted"] {
+            assert_eq!(
+                material(
+                    &main,
+                    hwnd,
+                    false,
+                    true,
+                    BackdropOptions {
+                        style: style.into(),
+                        ..Default::default()
+                    }
+                ),
+                "basic"
+            );
+        }
+        main.destroy().unwrap();
+        app.cleanup_before_exit();
+    }
+
+    #[test]
     #[ignore = "需要 Windows 桌面和 WebView2，使用独立空白窗口检查转场和落位"]
     fn rail_transition_updates_bounds_clip_and_backdrop() {
         use tauri::Manager;
@@ -477,11 +771,11 @@ mod tests {
             kind != 0
         };
         let bounds = Some([60, 90, 310, 240]);
-        assert!(apply_surface(main.clone(), false, vec![], bounds).is_err());
-        let glass = apply_surface(rail.clone(), true, vec![], None).unwrap() == "glass";
+        assert!(apply_surface(main.clone(), false, vec![], bounds, None).is_err());
+        let glass = apply_surface(rail.clone(), true, vec![], None, None).unwrap() == "glass";
         assert!(clipped());
         rail.show().unwrap();
-        apply_surface(rail.clone(), true, vec![], bounds).unwrap();
+        apply_surface(rail.clone(), true, vec![], bounds, None).unwrap();
         assert!(!clipped());
         assert_eq!(
             rail.outer_position().unwrap(),
@@ -497,12 +791,26 @@ mod tests {
             assert_eq!(unsafe { IsWindowVisible(bg.hwnd) }, 0);
         }
         let top = vec![[0., 0.], [0.1, 0.95], [0.9, 0.95], [1., 0.]];
-        apply_surface(rail.clone(), true, top, Some([60, 90, 310, 78])).unwrap();
+        let material =
+            apply_surface(rail.clone(), true, top, Some([60, 90, 310, 78]), None).unwrap();
         assert!(clipped());
         assert_eq!(
             rail.outer_size().unwrap(),
             tauri::PhysicalSize::new(310, 78)
         );
+        // 贴边后矩形底窗必须销毁，转回悬浮球时才能再次出现。
+        assert!(BACKDROP.get().is_none());
+        if glass {
+            assert_eq!(material, "glass");
+        }
+        apply_surface(rail.clone(), true, vec![], bounds, None).unwrap();
+        let side = vec![[1., 0.], [0., 0.2], [0., 0.8], [1., 1.]];
+        assert_eq!(
+            apply_surface(rail.clone(), true, side, Some([60, 90, 64, 206]), None).unwrap(),
+            material
+        );
+        assert!(clipped() && BACKDROP.get().is_none());
+        apply_surface(rail.clone(), true, vec![], None, None).unwrap();
         if glass {
             let bg = BACKDROP.get().unwrap();
             assert!(bg.insets.is_some());
@@ -511,6 +819,25 @@ mod tests {
         rail.destroy().unwrap();
         main.destroy().unwrap();
         app.cleanup_before_exit();
+    }
+
+    #[test]
+    fn off_center_bubble_keeps_both_sides_of_the_tip() {
+        // 贴近左上角，尖角前后的两个同坐标点必须向不同的方向取整。
+        let side = [
+            [0., 0.1],
+            [0.95, 0.1],
+            [1., 0.2],
+            [1., 0.2],
+            [0.95, 0.3],
+            [0., 0.9],
+        ];
+        let vertical = outline_points(292, 200, &side, true);
+        let horizontal = outline_points(200, 292, &side.map(|[x, y]| [y, x]), true);
+        assert_eq!(vertical.len(), side.len());
+        assert_eq!(horizontal.len(), side.len());
+        assert_eq!((vertical[2].y, vertical[3].y), (38, 42));
+        assert_eq!((horizontal[2].x, horizontal[3].x), (38, 42));
     }
 
     #[test]
@@ -526,9 +853,9 @@ mod tests {
         let right = left.map(|[x, y]| [1. - x, y]);
         for (side, anchor) in [(left, 0), (right, 73)] {
             let horizontal = side.map(|[x, y]| [y, x]);
-            let points = rail_points(275, 73, &horizontal);
+            let points = outline_points(275, 73, &horizontal, false);
             let coords: Vec<_> = points.iter().map(|p| (p.x, p.y)).collect();
-            let expected: Vec<_> = rail_points(73, 275, &side)
+            let expected: Vec<_> = outline_points(73, 275, &side, false)
                 .iter()
                 .map(|p| (p.y, p.x))
                 .collect();

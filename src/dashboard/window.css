@@ -1,0 +1,145 @@
+@import '../brand.css';
+
+/* 玻璃染色直接沿用上游 styles.css 的 --glass，避免重复叠加主窗旧版不透明度。 */
+:root[data-wallpaper]:not([data-frosted]) body {
+  background: var(--wallpaper) center / cover no-repeat;
+}
+:root[data-wallpaper]:not([data-frosted]) .dash-shell {
+  background: rgba(var(--glass-rgb), calc(1 - var(--image-opacity, .28)));
+}
+.dash-header { user-select: none; }
+.dash-header .dash-brand-mark { width: 20px; height: 20px; opacity: 1; }
+#meterError { margin: 0 22px 8px; color: var(--red); font-size: 12px; }
+/* 等首份本机统计时仍可使用设置和额度，不把空占位误读成零用量。 */
+:root[data-no-usage] :is(#dashEmpty, .dash-card-v, .dash-hero-tracks, .dash-hero-activity),
+:root:is([data-no-usage], [data-summary-only]) .dash-lower-band {
+  visibility: hidden;
+}
+:root[data-no-usage] #dashHeroTokens { color: var(--muted); }
+:root:is([data-no-usage], [data-summary-only]) #dashTopology,
+#dashActivityCol:not([data-stage="flow"]) #meterFlowPending { display: none; }
+#meterFlowPending { align-items: center; gap: 12px; }
+[aria-busy="true"] #meterFlowPending::before {
+  content: '';
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  border-top-color: var(--text);
+  animation: meter-read 800ms linear infinite;
+}
+@keyframes meter-read { to { transform: rotate(1turn); } }
+#meterLocal { margin-inline-start: 5px; }
+/* 英文等较长标签在最小窗宽也要能看到末尾的总计。 */
+@media (max-width: 820px) {
+  html:not(:lang(zh)) .dash-period-seg .seg-btn { padding-inline: 4px; }
+  html:not(:lang(zh)) .dash-tabs .dash-tab { padding-inline: 6px; }
+}
+:root[data-still-flow] #dashTopology *, :root[data-suspended] .dash-shell * {
+  animation-play-state: paused !important;
+}
+:root[data-still-flow] #dashTopology canvas { display: none; }
+
+.dash-tooltip:has(.tt-kline) { --popup-surface-alpha: .92; font-size: 12px; }
+.tt-kline {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 5px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.tt-kline .tt-date { color: var(--readable-muted); }
+.tt-kline .tt-val { padding-left: 0; text-align: right; }
+
+.dash-intraday-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+.dash-day-picker input {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.dash-day-picker .seg-btn { font-size: 18px; line-height: 1; padding: 2px 8px 4px; }
+.dash-day-picker .seg-btn:disabled { opacity: .25; cursor: default; }
+/* 分时沿用旧面板的图表和缩放条，只在仪表盘内衔接两套样式。 */
+#dashIntradayPlot {
+  --sub: var(--readable-muted);
+  --value: var(--text);
+  --control: rgba(var(--overlay-rgb), .08);
+  --track: var(--line);
+  --bar: rgba(var(--overlay-rgb), .28);
+}
+#dashIntradayPlot .activity-plot { height: 100%; gap: 12px; }
+#dashIntradayPlot .row { display: flex; align-items: center; padding: 0; border: none; }
+#dashIntradayPlot .push { margin-inline-start: auto; }
+#dashIntradayPlot .legend button {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border: none;
+  border-radius: 5px;
+  background: none;
+  cursor: pointer;
+}
+#dashIntradayPlot .legend button[aria-pressed="true"] { background: var(--control); color: var(--text); }
+#dashIntradayPlot .legend i, .usage-tip i { background: var(--chart-color); }
+#dashIntradayPlot .clip, .usage-tip .clip { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#dashIntradayPlot .tick { color: var(--readable-muted); }
+.usage-tip { --popup: rgba(var(--glass-rgb), .95); --shadow: rgba(0, 0, 0, .18); font-size: 12px; }
+.usage-tip .between { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.usage-tip .between b { white-space: nowrap; }
+.dash-trend-summary {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--readable-muted);
+  font-size: 11px;
+}
+.dash-speed-models { display: flex; gap: 4px; min-width: 0; max-width: 100%; overflow-x: auto; }
+.dash-speed-models .seg-btn { flex: none; max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
+.dash-speed-models [aria-pressed="true"] { background: rgba(var(--overlay-rgb), .09); color: var(--text); opacity: 1; }
+.dash-trend-summary strong { margin-inline-start: 4px; font-size: 13px; color: var(--text); }
+.dash-ledger { --day-action: 80px; }
+.dash-ledger-item { display: grid; grid-template-columns: minmax(0, 1fr) var(--day-action); align-items: center; }
+.dash-ledger-item.is-current { border-radius: 7px; background: rgba(var(--overlay-rgb), .07); }
+.dash-ledger.has-speed .dash-ledger-row { grid-template-columns: 90px minmax(0, 1fr) 94px 86px 114px 78px; }
+.dash-ledger-row:is(.is-head, .is-ghost) { margin-inline-end: var(--day-action); }
+.dash-ledger-tool > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.dash-day-link {
+  justify-self: end;
+  padding: 4px 8px;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  color: var(--readable-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.dash-day-link:hover, .is-current > .dash-day-link { background: rgba(var(--overlay-rgb), .09); color: var(--text); }
+@media (max-width: 820px) {
+  .dash-ledger { --day-action: 72px; }
+  .dash-ledger-row { grid-template-columns: 52px minmax(0, 1fr) 74px 74px 66px; gap: 6px; }
+  .dash-ledger.has-speed .dash-ledger-row { grid-template-columns: 52px minmax(0, 1fr) 74px 74px 88px 66px; }
+  .dash-ledger-row:not(.is-head) { font-size: 11px; }
+  .dash-intraday-controls { margin-inline-start: 0; }
+}
+
+/* 2D 格子和图例共用同一色阶，随主题向文字色加深或提亮。 */
+.dash-activity-col[data-stage="2d"] {
+  --readable-muted: color-mix(in srgb, var(--text) 70%, var(--muted));
+  --heat-ink: rgb(var(--chart-heat-1-rgb));
+  & .lvl-0 { --heat-cell: rgba(var(--overlay-rgb), .08); }
+  & .lvl-1 { --heat-cell: rgba(var(--chart-heat-1-rgb), .52); }
+  & .lvl-2 { --heat-cell: color-mix(in srgb, var(--heat-ink) 85%, var(--text)); }
+  & .lvl-3 { --heat-cell: color-mix(in srgb, var(--heat-ink) 60%, var(--text)); }
+  & .lvl-4 { --heat-cell: color-mix(in srgb, var(--heat-ink) 35%, var(--text)); }
+  & .heat { fill: var(--heat-cell); }
+  & .heat-bright { fill: color-mix(in srgb, var(--heat-cell) 85%, var(--text)); }
+  & .dash-heat-legend-swatch { background: var(--heat-cell); }
+  & .heat-month { fill: var(--readable-muted); font-size: 11px; }
+  & .dash-heat-summary, & .dash-heat-legend { font-size: .75rem; opacity: 1; }
+}

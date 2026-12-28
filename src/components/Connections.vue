@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { t } from '../i18n'
-import { computed, nextTick, ref } from 'vue'
+import { nativeDialog } from '../widget/management'
+import { readView } from '../widget/display'
+import { restoreQuotaProvider } from '../widget/bridge'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open as pick } from '@tauri-apps/plugin-dialog'
-import { ChevronDown, ChevronRight, FolderOpen, Check, GripVertical } from '@lucide/vue'
+import { Bell, FolderOpen, GripVertical, Plus, Users } from '@lucide/vue'
 import type { Account } from '../types'
 import { startReorder } from '../reorder'
 import {
-  choose,
   config,
+  accounts,
   creditProviders,
+  extraPins,
   active,
   error,
   icon,
@@ -17,21 +21,29 @@ import {
   message,
   notify,
   option,
-  page,
   prefs,
   providers,
   platformEntries,
   reorderEntries,
   shortName,
-  extraPins,
-  toggleExtra,
+  status,
 } from '../state'
 
-const emit = defineEmits<{ edit: [account?: Account, provider?: string, add?: boolean] }>()
-const advanced = ref(false),
-  adding = ref(false)
-const visible = ref(false)
-const dialog = ref<HTMLDialogElement>()
+const props = defineProps<{
+  editor?: { id?: string; provider?: string }
+  choosing?: boolean
+}>()
+const emit = defineEmits<{
+  edit: [account?: Account, provider?: string]
+  select: [account: Account]
+  multi: []
+  add: []
+  alerts: []
+  done: []
+}>()
+const advanced = ref(false)
+// 新增时沿用细环快捷入口的原有默认值，只在确认保存后写入账户。
+const newPinned = ref(extraPins.value.includes(props.editor?.provider || ''))
 const query = ref('')
 const provider = ref('')
 const saving = ref(false)
@@ -60,11 +72,12 @@ async function signIn() {
         pinned: formPinned.value,
       })
       if (run === generation) {
-        cancel()
-        page.value = 'overview'
+        // finish_login 已关闭授权窗。卸载表单时不能再按平台取消下一次登录。
+        signingIn.value = false
+        saved()
       }
     } else {
-      await invoke('start_login', { provider: key })
+      await nativeDialog(() => invoke('start_login', { provider: key }))
       if (run !== generation) {
         await invoke('cancel_login', { provider: key })
         return
@@ -181,12 +194,31 @@ function matches(a: Account) {
     .split(/\s+/)
     .every((word) => terms.includes(word))
 }
-const connected = computed(() => platformEntries.value.filter((a) => a.revision))
-const existing = computed(() => connected.value.filter(matches))
-const available = computed(() => platformEntries.value.filter((a) => !a.revision && matches(a)))
-const rows = computed(() => [...existing.value, ...available.value])
+const savedHidden = readView().hiddenLimitProviders
+const hidden = ref(new Set<string>(Array.isArray(savedHidden) ? savedHidden : []))
+const rows = computed(() => {
+  if (!props.choosing) return platformEntries.value.filter(a => accounts.value.includes(a) && matches(a))
+  // 普通添加只提供未连接的平台，新增同平台档案时每个平台只列一次。
+  const seen = new Set<string>()
+  return platformEntries.value.filter(a => {
+    if ((!prefs.value.multi && a.revision) || seen.has(a.provider)) return false
+    seen.add(a.provider)
+    return matches({ ...a, name: '' })
+  })
+})
+function shown(a: Account) {
+  return a.pinned && !hidden.value.has(a.provider)
+}
 const selected = ref('')
 const list = ref<HTMLElement>()
+const cancelButton = ref<HTMLButtonElement>()
+const removeButton = ref<HTMLButtonElement>()
+// 列表切到删除确认时原按钮会卸载，让 Esc 和键盘焦点留在确认区域。
+watch(removing, account => {
+  if (account) cancelButton.value?.focus()
+  else if (props.editor) removeButton.value?.focus({ preventScroll: true })
+  else search.value?.focus()
+}, { flush: 'post' })
 function showRow(a?: Account) {
   selected.value = a?.id || ''
   const button = Array.from(list.value?.querySelectorAll<HTMLElement>('.provider-entry') || []).find(
@@ -195,11 +227,17 @@ function showRow(a?: Account) {
   button?.scrollIntoView({ block: 'nearest' })
 }
 function shift(a: Account, offset: number) {
-  const group = a.revision ? existing.value : available.value
+  if (props.choosing) return
+  const group = rows.value
   const other = group[group.indexOf(a) + offset]
   if (other) void reorderEntries(group, a, other)
 }
 function handleListKey(e: KeyboardEvent) {
+  if (removing.value && e.key === 'Escape') {
+    e.preventDefault()
+    cancelRemoval()
+    return
+  }
   if (removing.value || e.isComposing) return
   const index = Math.max(
     0,
@@ -219,15 +257,13 @@ function handleListKey(e: KeyboardEvent) {
     list.value?.focus({ preventScroll: true })
   } else if (e.key === 'Enter' && (searching || e.target === list.value)) {
     e.preventDefault()
-    if (a.revision) selectAccount(a)
-    else selectNew(a.provider)
-  } else if (e.key === 'Delete' && !searching && a.revision) {
+    selectAccount(a)
+  } else if (e.key === 'Delete' && !searching && !props.choosing) {
     e.preventDefault()
     removing.value = a
-  } else if (e.ctrlKey && e.key.toLowerCase() === 'd') {
+  } else if (!props.choosing && e.ctrlKey && e.key.toLowerCase() === 'd') {
     e.preventDefault()
-    if (a.revision) void option(a, { pinned: !a.pinned })
-    else void toggleExtra(a.provider, !a.pinned)
+    void setPinned(a)
   }
 }
 const formLocal = computed(() => ['codex', 'cursor', 'claude', 'antigravity'].includes(provider.value))
@@ -241,91 +277,58 @@ const endpoints: Record<string, string> = {
 const formPinned = computed(() =>
   current.value
     ? config.value?.accounts.find((a) => a.id === current.value?.id)?.pinned
-    : extraPins.value.includes(provider.value),
+    : newPinned.value,
 )
 const headings: Record<string, string> = {
   API_KEY: 'API Key（可选）',
   API_PLATFORM_PH: 'api-platform_ph',
 }
-async function setPinned(event: Event, a?: Account) {
-  const field = event.target as HTMLInputElement
-  const next = field.checked
-  const ok = a?.revision
-    ? await option(a, { pinned: next })
-    : await toggleExtra(a?.provider || provider.value, next)
-  // IPC 失败后没有新的配置事件会触发渲染，必须撤销浏览器先行切换的勾选。
-  if (!ok) field.checked = !next
-}
-function editExisting(a: Account) {
-  emit('edit', a)
-  advanced.value = true
+async function setPinned(a: Account, event?: Event) {
+  const next = !shown(a)
+  const input = event?.target as HTMLInputElement | undefined
+  if (a.pinned !== next && !await option(a, { pinned: next })) {
+    if (input) input.checked = !next
+    return
+  }
+  if (next && hidden.value.has(a.provider)) {
+    restoreQuotaProvider(a.provider)
+    hidden.value.delete(a.provider)
+  }
 }
 function resetSelection() {
   selected.value = ''
   if (list.value) list.value.scrollTop = 0
 }
-function open() {
-  visible.value = true
-  failure.value = ''
+function saved() {
+  if (!current.value && newPinned.value) restoreQuotaProvider(provider.value)
+  emit('done')
+}
+function cancelRemoval() {
+  if (!removing.value) return false
   removing.value = undefined
-  query.value = ''
-  if (!dialog.value?.open) dialog.value?.showModal()
-  nextTick(() => {
-    search.value?.focus()
-    if (list.value) list.value.scrollTop = 0
-    selected.value = active.value?.id || rows.value[0]?.id || ''
-  })
+  failure.value = ''
+  return true
 }
-function close() {
-  dialog.value?.close()
-  visible.value = false
-}
+defineExpose({ cancelRemoval })
 function cancel() {
   cancelLogin()
   fields.value = {}
-  close()
-}
-function edit(account?: Account, id = '', add = false) {
-  cancel()
-  failure.value = ''
-  adding.value = add
-  current.value = account
-  title.value = account?.name || ''
-  provider.value = account?.provider || id
-  fields.value = { ...account?.fields }
-  advanced.value = !!account?.profile || !!Object.keys(fields.value).length
-  page.value = 'connections'
 }
 function setSource(event: Event) {
   // 测试连接会合并旧配置。切回自动时用空值显式覆盖已保存的来源。
   fields.value.ANTIGRAVITY_SOURCE = (event.target as HTMLSelectElement).value
   verified.value = false
 }
-function selectSource(id: string) {
-  const existing = adding.value
-    ? undefined
-    : connected.value.find((a) => a.provider === id && !a.profile)
-  edit(existing, id, adding.value)
-}
 function selectAccount(a: Account) {
-  if (page.value !== 'connections' && !a.pinned) {
-    notify('请先打开该账户的“显示”开关')
-    return
-  }
-  close()
-  if (page.value === 'connections') edit(a)
-  else void choose(a)
-}
-function selectNew(id: string) {
-  close()
-  if (page.value === 'connections') selectSource(id)
-  else emit('edit', undefined, id)
+  if (props.choosing) return emit('edit', undefined, a.provider)
+  if (!shown(a)) return notify('请先打开该账户的“显示”开关')
+  emit('select', a)
 }
 function nameFor(id: string) {
   return ({ claude: 'Claude', mimo: 'MiMo' } as Record<string, string>)[id] || providers[id]
 }
 async function browse(k: string) {
-  const path = await pick({ directory: !k.endsWith('_FILE'), multiple: false })
+  const path = await nativeDialog(() => pick({ directory: !k.endsWith('_FILE'), multiple: false }))
   if (path) {
     fields.value[k] = path
     verified.value = false
@@ -338,6 +341,7 @@ async function submit() {
     if (!verified.value) return
   }
   saving.value = true
+  const run = ++generation
   try {
     await invoke('save_connection', {
       accountId: current.value?.id,
@@ -346,13 +350,12 @@ async function submit() {
       pinned: formPinned.value,
       fields: fields.value,
     })
-    cancel()
-    page.value = 'overview'
+    // 保存过程中可能已经切换了来源或离开表单，不能关闭后来打开的页面。
+    if (run === generation) saved()
   } catch (e) {
-    notify(e)
-    failure.value = String(e)
+    if (run === generation) failure.value = String(e)
   } finally {
-    saving.value = false
+    if (run === generation) saving.value = false
   }
 }
 const failure = ref('')
@@ -360,38 +363,37 @@ async function remove() {
   try {
     await invoke('remove_connection', { id: removing.value!.id })
     removing.value = undefined
+    if (props.editor) emit('done')
   } catch (e) {
     failure.value = String(e)
   }
 }
-defineExpose({ open, edit, visible, cancel, close })
+onMounted(() => {
+  if (!props.editor) {
+    selected.value = props.choosing ? '' : active.value?.id || ''
+    void nextTick(() => search.value?.focus())
+    return
+  }
+  const { id } = props.editor
+  // 多账户关闭后，已保存的档案仍可从管理页编辑，但不会重新启用采集。
+  const account = id ? config.value?.accounts.find(a => a.id === id) : undefined
+  if (id && !account) return emit('done')
+  current.value = account
+  provider.value = account?.provider || props.editor.provider || ''
+  title.value = account?.name || ''
+  fields.value = { ...account?.fields }
+  advanced.value = !!account
+})
+onBeforeUnmount(cancel)
 </script>
 <template>
-  <form v-if="page === 'connections'" class="settings-page connection" @submit.prevent="submit">
-    <section class="card">
-      <div class="row source">
-        <label>{{ t('数据来源') }}</label>
-        <button type="button" class="outline" :disabled="!!current?.profile" @click="open">
-          <img class="logo" :class="provider" :src="icon(provider)" alt="" />{{ nameFor(provider)
-          }}<ChevronDown class="push" />
-        </button>
-        <button
-          type="button"
-          class="outline"
-          @click="
-            () => {
-              cancelLogin()
-              page = 'multi'
-            }
-          "
-        >
-          {{ t('管理多账户') }}
-        </button>
-      </div>
-      <p v-if="!formLocal">{{ t('选择平台并按提示配置，再点“测试连接”。凭据仅在本机保存。') }}</p>
-    </section>
-    <section class="card account-fields">
-      <h2>{{ formLocal ? t('本机登录') : providers[provider] + ' ' + t('凭据') }}</h2>
+  <form v-if="editor" v-show="!removing" class="settings-page connection" :data-authorizing="signingIn || undefined" @submit.prevent="submit">
+    <div class="source row">
+      <img class="logo" :class="provider" :src="icon(provider)" alt="" />
+      <h2>{{ nameFor(provider) }}</h2>
+    </div>
+    <section class="settings-page-card account-fields">
+      <h2 class="settings-group-header">{{ formLocal ? t('本机登录') : providers[provider] + ' ' + t('凭据') }}</h2>
       <p v-if="formLocal">{{ builtIn ? 'CC Switch' : t(hints[provider]) }}</p>
       <p v-else-if="['nayuto', 'qoder'].includes(provider)">{{ t(hints[provider]) }}</p>
       <button
@@ -402,7 +404,7 @@ defineExpose({ open, edit, visible, cancel, close })
       >
         {{ t(provider === 'qoder' ? '打开 Qoder 令牌设置' : '打开官方用量页面') }}
       </button>
-      <label v-if="provider === 'antigravity'">
+      <label v-if="provider === 'antigravity'" class="tm-ui-row settings-item">
         {{ t('额度来源') }}
         <select :value="fields.ANTIGRAVITY_SOURCE || ''" :disabled="saving" @change="setSource">
           <option value="">{{ t('自动识别') }}</option>
@@ -413,13 +415,14 @@ defineExpose({ open, edit, visible, cancel, close })
       <button
         type="button"
         v-if="formLocal && !builtIn"
-        class="link disclosure"
+        class="main-view-link advanced"
+        :aria-expanded="advanced"
         @click="advanced = !advanced"
       >
-        <ChevronRight :class="{ down: advanced }" />{{ t('高级设置') }}
+        <span class="main-view-link-title">{{ t('高级设置') }}</span>
       </button>
-      <label v-if="advanced || adding || current?.profile || current?.name || prefs.multi"
-        >{{ t('显示名称') }}<input v-model="title" :placeholder="providers[provider]" maxlength="80"
+      <label v-if="advanced || current?.profile || current?.name || prefs.multi"
+        >{{ t('显示名称') }}<input class="tm-ui-input" v-model="title" :placeholder="providers[provider]" maxlength="80"
       /></label>
       <template v-if="(!formLocal || advanced) && !builtIn">
         <template
@@ -434,12 +437,12 @@ defineExpose({ open, edit, visible, cancel, close })
             }}
             <span class="row">
               <input
+                class="tm-ui-input"
                 v-model="fields[k]"
                 :type="secret(k) ? 'password' : 'text'"
                 autocomplete="off"
                 spellcheck="false"
                 :disabled="saving || signingIn"
-                :class="{ cookie: k === 'COOKIE' }"
                 @input="fieldChanged"
                 :placeholder="
                   secret(k) && current
@@ -452,7 +455,7 @@ defineExpose({ open, edit, visible, cancel, close })
               <button
                 type="button"
                 v-if="isPath(k)"
-                class="outline"
+                class="tm-ui-button"
                 :title="t('选择路径')"
                 @click="browse(k)"
               >
@@ -461,7 +464,7 @@ defineExpose({ open, edit, visible, cancel, close })
             </span>
           </label>
           <div
-            class="between"
+            class="authorization row"
             v-if="
               (provider === 'deepseek' && k === 'AUTH') ||
               (provider === 'openai' && k === 'ORGANIZATION') ||
@@ -470,7 +473,7 @@ defineExpose({ open, edit, visible, cancel, close })
             "
           >
             <small>{{ t(signingIn ? '登录后，在此验证并保存本次会话。' : hints[provider]) }}</small>
-            <button type="button" class="outline" :disabled="saving" @click="signIn">
+            <button type="button" class="tm-ui-button" :disabled="saving" @click="signIn">
               {{ t(signingIn ? '验证并保存' : '浏览器授权…') }}
             </button>
             <button v-if="signingIn" type="button" class="link" @click="cancelLogin">
@@ -479,282 +482,169 @@ defineExpose({ open, edit, visible, cancel, close })
           </div>
         </template>
         <label v-if="endpoints[provider]"
-          >{{ t('平台地址') }}<input :value="endpoints[provider]" readonly
+          >{{ t('平台地址') }}<input class="tm-ui-input" :value="endpoints[provider]" readonly
         /></label>
       </template>
     </section>
     <p class="notice" v-if="failure">{{ failure }}</p>
-    <div class="row controls">
-      <button
-        v-if="!builtIn && !(verifyOnSave && signingIn)"
-        type="button"
-        class="action"
-        :disabled="saving || signingIn"
-        @click="verify"
-      >
-        {{ t(verified ? '验证通过' : '测试连接') }}
-      </button>
-      <button
-        v-if="
-          !builtIn && !(verifyOnSave && signingIn) &&
-          (!current || advanced || !formLocal || current.profile || provider === 'antigravity')
-        "
-        class="action"
-        :disabled="saving || signingIn"
-      >
-        {{ t(verifyOnSave ? '验证并保存' : '保存并连接') }}
-      </button>
-      <label class="push"
-        >{{ t('显示并自动采集')
-        }}<input
-          type="checkbox"
-          class="switch"
-          :checked="formPinned"
-          @change="setPinned($event, current)"
-      /></label>
-    </div>
-    <small v-if="creditProviders.includes(provider) && !formPinned">
-      {{ t('开启显示后，可在积分面板手动签到。') }}
-    </small>
+    <section v-if="!builtIn && !(verifyOnSave && signingIn)" class="settings-page-card">
+      <label v-if="!current" class="tm-ui-row settings-item">
+        <span class="settings-item-text">{{ t('显示并自动刷新') }}</span>
+        <input type="checkbox" class="tm-ui-checkbox settings-switch" v-model="newPinned" />
+      </label>
+      <small v-if="creditProviders.includes(provider) && !formPinned">
+        {{ t('开启显示后，可在积分面板手动签到。') }}
+      </small>
+      <div class="controls">
+        <button type="button" class="tm-ui-button" :disabled="saving || signingIn" @click="verify">
+          {{ t(verified ? '验证通过' : '测试连接') }}
+        </button>
+        <button
+          v-if="!current || advanced || !formLocal || current.profile || provider === 'antigravity'"
+          class="primary"
+          :disabled="saving || signingIn"
+        >
+          {{ t(verifyOnSave ? '验证并保存' : '保存并连接') }}
+        </button>
+      </div>
+    </section>
+    <button v-if="current" ref="removeButton" type="button" class="remove link" :disabled="saving || signingIn"
+      @click="removing = current">{{ t('删除连接') }}</button>
   </form>
-  <dialog
-    ref="dialog"
-    class="picker"
-    :class="{ confirming: removing }"
-    @cancel.prevent="removing ? (removing = undefined) : close()"
-    @keydown="handleListKey"
-    @click.self="close"
-  >
-    <div v-if="removing" class="confirm">
+  <section v-if="!editor || removing" class="picker inline" @keydown="handleListKey">
+    <div v-if="removing" class="confirm settings-page-card">
       <h2>{{ t('删除连接') }}</h2>
       <p v-if="failure" class="notice">{{ failure }}</p>
       <p>{{ t('删除') }} {{ name(removing) }} {{ t('的连接？本机 CLI 登录和用量历史会保留。') }}</p>
       <div class="row end">
-        <button class="outline" @click="removing = undefined">{{ t('取消') }}</button>
+        <button ref="cancelButton" class="tm-ui-button" @click="cancelRemoval">{{ t('取消') }}</button>
         <button class="primary danger" @click="remove">{{ t('删除') }}</button>
       </div>
     </div>
     <div class="picker-body" v-else>
-      <div class="between picker-title">
-        <h1>{{ t('切换 AI 平台') }}</h1>
-        <input ref="search" :placeholder="t('搜索 AI 平台')" v-model="query" @input="resetSelection" />
+      <div class="toolbar">
+        <div class="settings-list-search">
+          <input ref="search" type="search" class="tm-ui-input settings-list-search-input"
+            :aria-label="t(choosing ? '搜索 AI 平台' : '搜索平台或账户')"
+            :placeholder="t(choosing ? '搜索 AI 平台' : '搜索平台或账户')" v-model="query" @input="resetSelection" />
+        </div>
+        <button v-if="!choosing" class="tm-ui-button" @click="emit('add')"><Plus />{{ t('添加账户') }}</button>
       </div>
       <small v-if="message" role="status" class="notice">{{ message }}</small>
-      <div class="provider-list" ref="list" tabindex="0" :aria-label="t('切换 AI 平台')">
-        <template v-for="(group, i) in [existing, available]" :key="i">
-          <div v-if="group.length" class="group heading">
-            <b>{{ t(i ? '可添加' : '已配置') }} · {{ group.length }}</b>
-            <b :title="t('显示并自动采集')">{{ t('显示') }}</b>
-          </div>
-          <div
-            v-for="a in group"
-            :key="a.id"
-            class="group provider-entry"
-            :data-entry="a.id"
-            :class="{ highlighted: selected === a.id }"
-            @focusin="selected = a.id"
-            @pointerdown="startReorder($event, a, group)"
-          >
-            <button
-              class="grip"
-              :title="t('拖动排序，调整顶部选项卡顺序')"
-              :aria-label="t('排序') + ' ' + shortName(a)"
-              :disabled="group.length < 2"
-            >
+      <div class="provider-list settings-page-card" ref="list" tabindex="0" :aria-label="t(choosing ? '选择平台' : '额度账户')">
+        <div v-if="!choosing && rows.length" class="group heading settings-group-header">
+          <span>{{ t('已连接') }} · {{ rows.length }}</span>
+          <span :title="t('显示并自动刷新')">{{ t('显示') }}</span>
+        </div>
+        <template v-for="a in rows" :key="a.id">
+          <button v-if="choosing" class="main-view-link provider-entry add" :data-entry="a.id"
+            :class="{ highlighted: selected === a.id }" @focus="selected = a.id" @click="selectAccount(a)">
+            <img class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />
+            <span class="main-view-link-title">{{ nameFor(a.provider) }}</span>
+          </button>
+          <div v-else class="group provider-entry" :data-entry="a.id" :class="{ highlighted: selected === a.id }"
+            @focusin="selected = a.id" @pointerdown="startReorder($event, a, rows)">
+            <button class="grip" :title="t('拖动排序')" :aria-label="t('排序') + ' ' + shortName(a)" :disabled="rows.length < 2">
               <GripVertical />
             </button>
-            <button
-              class="identity"
-              :disabled="!!a.fields.CC_SWITCH_ACCOUNT_ID && !prefs.cc_switch"
-              @click="a.revision ? selectAccount(a) : selectNew(a.provider)"
-            >
+            <button class="identity" @click="selectAccount(a)">
               <img class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />
-              <strong class="clip">{{ shortName(a) }}</strong>
-              <span v-if="active?.id === a.id">{{ t('当前') }}</span>
+              <strong class="clip" :title="shortName(a)">{{ shortName(a) }}</strong>
+              <span v-if="shown(a) && (status(a)?.error || status(a)?.data?.warning)" class="issue">{{ t('未更新') }}</span>
+              <span v-else-if="active?.id === a.id && shown(a)">{{ t('当前') }}</span>
             </button>
-            <input
-              type="checkbox"
-              class="switch"
-              :aria-label="shortName(a) + ' ' + t('显示')"
-              :checked="a.pinned"
-              @pointerdown.stop
-              @change="setPinned($event, a)"
-            />
-            <template v-if="a.revision">
-              <button @pointerdown.stop @click="editExisting(a)">{{ t('编辑') }}</button>
-              <button @pointerdown.stop @click="removing = a">{{ t('删除') }}</button>
-            </template>
-            <button v-else class="add link" @pointerdown.stop @click="selectNew(a.provider)">
-              {{ t('添加连接') }}
-            </button>
+            <input type="checkbox" class="switch tm-ui-checkbox settings-switch"
+              :aria-label="shortName(a) + ' ' + t('显示')" :title="t('显示并自动刷新')"
+              :checked="shown(a)" @pointerdown.stop @change="setPinned(a, $event)" />
+            <button class="link" @pointerdown.stop @click="emit('edit', a)">{{ t('编辑') }}</button>
           </div>
         </template>
-        <p v-if="!available.length && !existing.length">{{ t('没有找到匹配的平台') }}</p>
+        <p v-if="!rows.length" class="empty">{{ t(query ? '没有找到匹配的平台' : choosing ? '所有平台均已添加' : '还没有额度账户') }}</p>
       </div>
+      <button v-if="!choosing" class="settings-page-card main-view-link secondary" @click="emit('alerts')">
+        <Bell aria-hidden="true" /><span class="main-view-link-title">{{ t('刷新与提醒') }}</span>
+        <span class="main-view-link-meta">{{ prefs.interval }} {{ t('秒') }}</span>
+      </button>
+      <button v-else class="settings-page-card main-view-link secondary" @click="emit('multi')">
+        <Users aria-hidden="true" /><span class="main-view-link-title">{{ t('管理多账户') }}</span>
+      </button>
     </div>
-  </dialog>
+  </section>
 </template>
 <style scoped>
-.picker {
-  position: fixed;
-  top: 49px;
-  bottom: auto;
-  margin: 0 auto;
-  padding: 0;
-  max-height: calc(100vh - 49px);
-  width: 440px;
-  max-width: calc(100% - 14px);
-  color: var(--text);
-  border: 1px solid var(--stroke);
-  border-radius: 15px;
-  background: var(--popup);
-  box-shadow: 0 10px 40px var(--shadow);
-  overflow: hidden;
-}
-.picker::backdrop {
-  background: transparent;
-}
-.picker.confirming {
-  inset: 0;
-  margin: auto;
-  width: 355px;
-}
-.confirm {
-  padding: 20px;
-}
-.confirm p {
-  margin: 14px 0;
-}
-.picker-body {
-  padding: 14px;
+.picker, .picker-body {
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 51px);
+  min-height: 0;
+  gap: 8px;
 }
-.picker-title {
-  padding-left: 10px;
-  margin-bottom: 8px;
-}
-.picker-title input {
-  height: 33px;
-  width: 50%;
-}
-.provider-list {
+.confirm p { margin: 10px 0; }
+.picker-body .provider-list {
+  min-height: 0;
+  padding: 4px 6px;
   overflow: auto;
-  min-height: 90px;
+  overscroll-behavior: contain;
 }
+.picker .settings-list-search-input {
+  padding: 5px 9px 5px 24px;
+  font-size: .6875rem;
+}
+.toolbar { display: flex; align-items: center; gap: 8px; }
+.toolbar .settings-list-search { flex: 1; min-width: 0; }
+.toolbar .tm-ui-button { flex: none; color: var(--accent); }
+.picker .empty { padding: 16px 6px; text-align: center; }
+.picker .secondary { flex: none; min-height: 38px; margin: 0; gap: 8px; }
+.secondary svg { color: var(--muted); }
 .group {
   display: grid;
   align-items: center;
-  grid-template-columns: minmax(0, 1fr) 42px 65px 65px;
-  padding: 0 8px 0 10px;
+  grid-template-columns: 18px minmax(0, 1fr) 48px max(42px, 2.85rem);
+  padding-inline: 4px;
 }
-.group.heading {
-  height: 30px;
-  background: var(--control);
-  border-radius: 8px;
-}
-.heading b {
-  color: var(--muted);
-}
-.heading b + b {
-  text-align: center;
-}
-.provider-entry {
-  grid-template-columns: 19px minmax(0, 1fr) 42px 65px 65px;
-  padding-left: 3px;
-  height: 44px;
-  border-radius: 8px;
-}
-.provider-list:focus {
-  outline: none;
-}
+.group.heading { min-height: 27px; grid-template-columns: minmax(0, 1fr) 48px max(42px, 2.85rem); }
+.heading span + span { text-align: center; letter-spacing: normal; }
+.provider-entry { min-height: 39px; }
+.provider-entry + .provider-entry, .heading + .provider-entry { border-top: 1px solid var(--row-divider); }
+.provider-entry.add { width: 100%; margin: 0; padding-inline: 7px; gap: 8px; border-radius: 0; }
+.provider-entry > button { min-width: 0; padding: 3px 2px; white-space: normal; overflow-wrap: anywhere; }
 .provider-entry .grip {
   width: 18px;
   padding: 0;
   color: var(--muted);
   cursor: grab;
-  opacity: 0.66;
+  opacity: .72;
   touch-action: none;
 }
-.provider-entry.sorting .grip {
-  cursor: grabbing;
-}
+.provider-entry.sorting .grip { cursor: grabbing; }
 .provider-list:focus .highlighted,
-.provider-entry:hover {
-  background: var(--control);
-}
-.identity {
-  min-width: 0;
-  padding: 0;
-  gap: 10px;
-  justify-content: start;
-}
-.provider-entry .identity:hover:not(:disabled) {
-  background: transparent;
-}
-.identity strong {
-  font-size: 13px;
-  line-height: 18px;
-}
+.provider-entry:hover { background: var(--control); }
+.provider-entry .identity { gap: 5px; justify-content: start; }
+.provider-entry .identity:hover:not(:disabled) { background: transparent; }
+.identity strong { font-size: .6875rem; line-height: 1.4; font-weight: 500; }
 .identity span {
-  font-size: 11px;
-  color: var(--link);
-  padding: 1px 10px;
-  border-radius: 12px;
+  flex: none;
+  font-size: .5625rem;
+  color: var(--accent);
+  padding: 1px 4px;
+  border-radius: 6px;
   background: var(--tint);
-  margin-left: -3px;
 }
-.identity .logo {
-  width: 22px;
-  height: 22px;
-}
-.provider-entry .switch {
-  transform: scale(0.86);
-  transform-origin: left center;
-}
-.provider-entry .add {
-  grid-column: 4/6;
-}
-.source .outline:first-of-type {
-  flex: 1;
-  justify-content: start;
-  font-size: 13px;
-}
-.source .logo {
-  width: 20px;
-  height: 20px;
-}
-.connection .card {
-  padding-block: 14.5px;
-}
-.connection .account-fields {
-  gap: 10px;
-}
-.connection {
-  gap: 8px;
-}
-.account-fields label {
-  align-items: stretch;
+.identity .issue { color: var(--warn); background: var(--control); }
+.provider-entry .switch { justify-self: center; }
+.source { padding: 4px 8px; }
+.source .logo, .provider-entry .logo { width: 16px; height: 16px; }
+.connection .remove { align-self: center; color: var(--red); }
+.advanced { min-height: 25px; }
+.advanced[aria-expanded=true]::after { transform: none; }
+.account-fields label:not(.settings-item) {
+  display: flex;
   flex-direction: column;
   gap: 4px;
+  color: var(--muted);
 }
-.account-fields input {
-  width: 100%;
-}
-.account-fields .row input {
-  flex: 1;
-}
-.account-fields input.cookie {
-  height: 60px;
-}
-.controls label {
-  font-size: 12px;
-}
-.disclosure {
-  align-self: start;
-}
-.down {
-  transform: rotate(90deg);
-}
+.account-fields .row input { flex: 1; }
+.account-fields .disclosure { align-self: flex-start; padding-inline: 0; }
+.authorization small { flex-basis: 100%; }
+.controls { display: flex; gap: 6px; }
+.controls button { flex: 1 1 0; }
 </style>

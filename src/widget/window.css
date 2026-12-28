@@ -1,0 +1,287 @@
+@import '../brand.css';
+
+/* 窗口按钮常驻右上角。设置页没有页签，保留单行标题栏。 */
+.shell:not(.settings-open):not(:has(.meter-heading)) .titlebar {
+  flex: none;
+  padding-top: 36px;
+}
+.titlebar .window-actions {
+  -webkit-app-region: no-drag;
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}
+#pinButton {
+  display: inline-grid;
+  place-items: center;
+}
+.meter-settings-title,
+.shell.settings-open .title-controls { display: none; }
+#dashboardButton {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  color: var(--muted);
+}
+#dashboardButton:is(:hover,:focus-visible) { color: var(--text); }
+#dashboardButton:focus-visible { outline: 1px solid var(--accent); }
+.shell.settings-open .app-title {
+  align-items: center;
+  text-shadow: none;
+}
+.shell.settings-open .meter-settings-title {
+  display: inline;
+  margin-left: 8px;
+  font: 600 .8125rem/1.35 var(--display-font);
+}
+
+/* 返回按钮和标题与额度账户共用样式，右侧留给窗口按钮。 */
+:is(.meter-heading, .settings-page-heading) {
+  order: -1;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: calc(100% - 122px);
+  color: var(--text);
+}
+:is(.meter-heading, .settings-page-heading) .main-view-back {
+  flex: none;
+  margin: 0;
+  padding: 6px;
+  -webkit-app-region: no-drag;
+}
+.meter-heading h1, #settingsPageTitle {
+  margin: 0;
+  font: 600 .8125rem/1.35 var(--display-font);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.settings-page-heading { display: none; }
+.shell.settings-open > section:not(.settings-panel, .meter-page),
+.shell.settings-open:has(#settingsPanel[data-page]) > .footer,
+.shell.settings-open:has(#settingsPanel[data-page]) .titlebar > :not(.settings-page-heading, .meter-heading, .window-actions) {
+  display: none !important;
+}
+.shell.settings-open:has(#settingsPanel[data-page]) .settings-page-heading { display: flex; }
+.shell.settings-open .titlebar { flex: none; }
+.shell.settings-open .settings-panel { flex: 1; min-height: 0; }
+.settings-section-toggle .settings-section-disclosure { transform: rotate(-90deg); }
+.settings-panel[data-page] > .settings-collapsible-group:not(.expanded),
+.settings-panel[data-page] .settings-section-toggle,
+.settings-panel:not([data-page]) .settings-section-details {
+  display: none !important;
+}
+.settings-panel[data-page] > .settings-collapsible-group.expanded {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: none;
+  overflow: visible;
+}
+#settingsPanel[data-page] .settings-section-details { margin-top: 0; transition: none; }
+.settings-panel[data-page] .settings-section-details-inner { padding: 0; overflow: visible; }
+#settingsPanel[data-page] .settings-section-details-inner > :is(:first-child, .display-settings) { margin-top: 0; }
+#settingsPanel[data-page] .settings-tools-subgroup { padding: 6px 9px; }
+#settingsPanel[data-page] .settings-main-screen-group { border-radius: 12px; }
+
+.meter-tasks {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  color: var(--text);
+  -webkit-app-region: no-drag;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 7px;
+  background: rgba(var(--overlay-rgb), .055);
+  cursor: pointer;
+  white-space: nowrap;
+  gap: 4px;
+}
+.meter-tasks:hover { background: rgba(var(--overlay-rgb), .12); }
+.meter-tasks.attention { color: var(--accent); }
+.meter-tasks svg { width: 15px; height: 15px; }
+.shell.settings-open .meter-tasks { display: none; }
+
+/* 隐藏上游图标和文字标题，保留采集状态灯及其速率交互。 */
+.app-title-mark, .app-title-text,
+#appearanceLegacyDetails .settings-item:has(#titleIconInput),
+.settings-sync-group, .settings-plugins-group,
+#generalSettingsDetails .settings-subgroup:not(.settings-general-preferences, .app-update-settings, .meter-management),
+#automaticAppUpdatesRow,
+#windowSettingsDetails :is(.settings-presence-group, .settings-shortcut-item, #keepAboveTaskbarRow),
+#toolsSettingsDetails .settings-subgroup:not(.roots, .settings-tools-subgroup, .usage-collection-settings),
+#toolsSettingsDetails .usage-collection-settings > :not(.settings-group-header, .full-usage-scan-setting),
+#limitsSettingsDetails {
+  display: none !important;
+}
+/* 折叠时按标题的实际高度排布，避免每组下方多出点不到的空白。 */
+.settings-panel { align-content: start; }
+.settings-panel > .settings-limits-group { border-radius: 0 0 12px 12px; }
+
+.settings-limits-group > .meter-accounts { margin-top: 0; }
+#toolsSettingsDetails .settings-tools-subgroup { border-radius: 12px; }
+#mainViewInspector .quota-items summary,
+#toolsSettingsDetails .roots summary { justify-content: space-between; list-style: none; cursor: pointer; }
+#mainViewInspector .quota-items[open] summary::after,
+#toolsSettingsDetails .roots[open] summary::after { transform: none; }
+#mainViewInspector .limit-provider-usage-items { padding: 5px 0; border: 0; border-radius: 0; border-top: 1px solid var(--row-divider); background: none; }
+#mainViewInspector .limit-provider-usage-items-list { display: flex; flex-wrap: wrap; gap: 3px 12px; }
+#mainViewInspector .limit-provider-usage-items-list .client-checkbox { min-height: 22px; gap: 5px; pointer-events: auto; cursor: pointer; }
+#mainViewInspector .limit-provider-usage-items-list input { width: 14px; height: 14px; margin: 0; }
+#toolsSettingsDetails .roots button { display: inline-flex; align-items: center; min-width: 0; max-width: 68%; gap: 6px; }
+#toolsSettingsDetails .roots button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#toolsSettingsDetails .roots svg { width: 13px; height: 13px; flex: none; }
+
+/* 与同组的字段标题对齐，整行都可进入。 */
+.settings-section-details-inner > .meter-management {
+  gap: 0;
+  padding-block: 2px;
+}
+#windowSettingsDetails .settings-section-details-inner > .meter-management { margin-top: 0; }
+.meter-management .main-view-link, .meter-surface .main-view-link {
+  min-height: 34px;
+  gap: 8px;
+  margin: 0;
+  padding-inline: 0;
+  width: 100%;
+}
+.meter-management .main-view-link + .main-view-link {
+  margin-top: 0;
+  box-shadow: 0 -1px var(--row-divider);
+}
+:is(.meter-management, .meter-surface) .main-view-link svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  stroke-width: 1.75;
+  flex: none;
+}
+:is(.meter-management, .meter-surface) .main-view-link:is(:hover, :focus-visible) svg { color: inherit; }
+.meter-surface .main-view-link { border-top: 1px solid var(--row-divider); border-radius: 0; }
+
+/* 签到跟随主页的字体、分隔线和开关样式。 */
+#homePanel .checkins {
+  --green: var(--success);
+  --warn: light-dark(#995100, #ffb86c);
+  --link: var(--accent);
+  --action-width: 5.5rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-width: 0;
+  padding: 0 0 8px;
+  row-gap: 6px;
+  color: var(--text);
+  font-size: .6875rem;
+  font-variant-numeric: tabular-nums;
+}
+#homePanel .checkins :where(.row, .between, button) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+#homePanel .checkins h3 { margin: 0; font-size: .6875rem; font-weight: 600; line-height: 1.3; }
+#homePanel .checkins svg { width: 13px; height: 13px; flex: none; }
+#homePanel .checkins .logo { width: 17px; height: 17px; flex: none; object-fit: contain; }
+#homePanel .checkins .trae { padding: 2px; background: #101413; border-radius: 4px; }
+#homePanel .checkins.dark .qoder { filter: brightness(0) invert(.92); }
+#homePanel .checkins .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#homePanel .checkins :is(.muted, .result, small) { color: var(--muted); }
+#homePanel .checkins button {
+  justify-content: center;
+  padding-inline: 10px;
+  border-radius: 8px;
+  font: inherit;
+  line-height: 1.3;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+#homePanel .checkins .all, #homePanel .checkin > :is(button, [role="status"]) {
+  flex: none;
+  min-width: var(--action-width);
+  justify-content: center;
+  white-space: nowrap;
+}
+#homePanel .checkins .all {
+  grid-area: 1 / 2;
+  background: var(--accent);
+  color: rgb(var(--panel-rgb));
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .1);
+}
+#homePanel .all svg { width: 14px; height: 14px; }
+#homePanel .checkins .checkin { padding-top: 6px; border-top: 1px solid var(--row-divider); gap: 8px; }
+#homePanel .checkin .info { gap: 2px; }
+#homePanel .checkin .result { font-size: .625rem; }
+#homePanel .checkin button {
+  height: 26px;
+  background: rgba(var(--accent-rgb), .07);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), .17);
+  font-weight: 500;
+}
+#homePanel .checkin .unavailable { color: var(--muted); box-shadow: none; background: transparent; }
+#homePanel .checkins button:disabled { opacity: .52; cursor: default; }
+#homePanel .checkins button:enabled:hover { background: rgba(var(--accent-rgb), .14); }
+#homePanel .checkins .all:enabled:hover { background: color-mix(in srgb, var(--accent) 86%, rgb(var(--panel-rgb))); }
+#homePanel .checkins button:enabled:active { transform: translateY(1px); }
+#homePanel .checkins button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#homePanel .checkin-schedule > .between {
+  grid-area: auto / 1 / auto / -1;
+  margin: 0;
+  gap: 8px;
+}
+#homePanel .checkin-schedule .push { margin-left: auto; min-height: 26px; color: var(--muted); }
+#homePanel .checkin-schedule .options { min-width: 0; gap: 6px; padding-block: 4px; }
+#homePanel .checkin-schedule label { justify-content: space-between; }
+#homePanel .checkin-schedule input[type="time"] {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px;
+  background: rgba(var(--overlay-rgb), .07);
+  color: inherit;
+  font: inherit;
+}
+#homePanel .checkin-schedule .segments { display: flex; height: 26px; gap: 2px; }
+#homePanel .checkin-schedule .segments button { height: 100%; padding: 0; font-size: .625rem; }
+#homePanel .checkin-schedule .selected { background: rgba(var(--accent-rgb), .15); }
+/* 原版仍会同步 Electron 专用控件，保留其 DOM，仅展示本机可用的设置。 */
+#windowSettingsDetails :is(#display-page-edgeDock, #display-page-floatingBubble, #display-page-tray)
+  > :is(.display-settings-hero, .display-settings-cards):not(.meter-surface) { display: none; }
+#windowSettingsDetails:has(#meterRingEnabled:checked) #display-tab-edgeDock .display-settings-tile-dot,
+#windowSettingsDetails:has(#meterBallEnabled:checked) #display-tab-floatingBubble .display-settings-tile-dot {
+  background: var(--success);
+  box-shadow: 0 0 6px rgba(var(--success-rgb), .55);
+}
+#widgetNotice {
+  position: fixed;
+  z-index: 30;
+  inset: auto 14px 54px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 8px 12px;
+  color: var(--text);
+  background: rgb(var(--panel-rgb));
+}
+
+/* 上游这几项仍直接检查 Windows 的动画开关。显式开启动效时恢复原来的时长，
+   正在拖动的行和刚落位的列表仍需要即时跟手。 */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-reduce-motion="off"] .tool-preference-main .cursor-disclosure-icon {
+    transition: transform 140ms ease;
+  }
+  :root[data-reduce-motion="off"] :is(.tool-preference-row, .limit-provider-row, .view-preference-row,
+    .home-limit-provider-row, .status-provider-row):not(.dragging, .is-landing *) {
+    transition: transform 170ms cubic-bezier(.22, 1, .36, 1), background 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
+  }
+}

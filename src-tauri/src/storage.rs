@@ -87,6 +87,7 @@ fn migrate(src: &Path, dest: &Path) -> Result<()> {
     let stage = tempfile::tempdir_in(parent).map_err(|_| "无法创建迁移临时目录")?;
     for name in [
         "tokenmeter-v2.json",
+        crate::background::FILE_NAME,
         "usage.db",
         "monitor-v2.db",
         "reset-notices-v2.json",
@@ -193,6 +194,15 @@ mod tests {
         let db = Connection::open(dir.join("usage.db")).unwrap();
         db.execute_batch("PRAGMA journal_mode=WAL;CREATE TABLE t(n);INSERT INTO t VALUES(7);")
             .unwrap();
+        let monitor = crate::history::open(&dir).unwrap();
+        monitor
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+            INSERT INTO codex_days VALUES('scope','s','2024-02-29',1200,1);
+            INSERT INTO history_exclusions VALUES('2024-02-01','2024-02-10');
+            INSERT INTO quota_runs VALUES('k','5h','2024-02-29',1,2,70,9900,300,'%',60,0);",
+            )
+            .unwrap();
         let file = dir.join("tokenmeter-v2.json");
         fs::write(
             &file,
@@ -201,6 +211,25 @@ mod tests {
         .unwrap();
         migrate(&dir, &target).unwrap();
         assert!(file.is_file());
+        let moved = crate::history::open(&target).unwrap();
+        for table in ["codex_days", "history_exclusions", "quota_runs"] {
+            let count = format!("SELECT COUNT(*) FROM {table}");
+            for database in [&monitor, &moved] {
+                assert_eq!(
+                    database
+                        .query_row(&count, [], |r| r.get::<_, usize>(0))
+                        .unwrap(),
+                    1
+                );
+            }
+        }
+        moved.execute("DELETE FROM codex_days", []).unwrap();
+        assert_eq!(
+            monitor
+                .query_row("SELECT tokens FROM codex_days", [], |r| r.get::<_, u64>(0))
+                .unwrap(),
+            1200
+        );
         let copy = Connection::open(target.join("usage.db")).unwrap();
         assert_eq!(
             copy.query_row("SELECT n FROM t", [], |r| r.get::<_, u32>(0))

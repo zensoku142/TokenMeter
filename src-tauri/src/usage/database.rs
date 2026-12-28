@@ -1,27 +1,13 @@
 use super::*;
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
+use std::os::windows::fs::MetadataExt;
 use std::time::Duration;
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 pub(super) fn read(provider: &str, path: &Path, source: &mut Source) -> Result<(), ()> {
-    let mut url = tauri::Url::from_file_path(path)?;
-    url.set_query(Some("mode=ro"));
-    if provider == "antigravity" && !path.with_extension("db-shm").exists() {
-        // 无共享内存时禁止 SQLite 创建旁文件，有未合并的 WAL 就等客户端提交。
-        if fs::metadata(path.with_extension("db-wal")).is_ok_and(|m| m.len() > 0) {
-            return Err(());
-        }
-        url.set_query(Some("mode=ro&immutable=1"));
-    }
-    let db = Connection::open_with_flags(
-        url.as_str(),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|_| ())?;
-    db.busy_timeout(Duration::from_millis(250))
-        .map_err(|_| ())?;
-    db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
-        .map_err(|_| ())?;
+    // 旧读取器回退时同样不能在用户工具目录新建 SQLite 旁文件。
+    let db = open_readonly(path, true)?;
     if provider == "zcode" {
         zcode(&db, source)
     } else {
@@ -30,18 +16,60 @@ pub(super) fn read(provider: &str, path: &Path, source: &mut Source) -> Result<(
     .map_err(|_| ())
 }
 
+pub(super) fn open_readonly(path: &Path, avoid_sidecars: bool) -> Result<Connection, ()> {
+    let mut url = tauri::Url::from_file_path(path)?;
+    url.set_query(Some("mode=ro"));
+    let sidecar = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let shm = sidecar("-shm");
+    let wal = sidecar("-wal");
+    // 只读打开仍会跟随 SQLite 的旁文件，拒绝被换成重解析点的清单项。
+    if [path, &shm, &wal].iter().any(|p| {
+        fs::symlink_metadata(p)
+            .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }) {
+        return Err(());
+    }
+    if avoid_sidecars && !shm.exists() {
+        // 无共享内存时禁止 SQLite 创建旁文件，有未合并的 WAL 就等客户端提交。
+        if fs::metadata(wal).is_ok_and(|m| m.len() > 0) {
+            return Err(());
+        }
+        url.set_query(Some("mode=ro&immutable=1"));
+    }
+    let db = Connection::open_with_flags(
+        url.as_str(),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| ())?;
+    db.busy_timeout(Duration::from_millis(250))
+        .map_err(|_| ())?;
+    db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
+        .map_err(|_| ())?;
+    Ok(db)
+}
+
 fn zcode(db: &Connection, source: &mut Source) -> rusqlite::Result<()> {
     let mut query=db.prepare("SELECT CAST(m.id AS TEXT),s.directory,m.model_id,m.started_at,
         m.input_tokens,m.output_tokens,m.cache_read_input_tokens,m.cache_creation_input_tokens,m.computed_total_tokens,CAST(s.id AS TEXT)
         FROM model_usage m JOIN session s ON s.id=m.session_id
         WHERE m.status='completed' AND m.computed_total_tokens>0")?;
     let values = query.query_map([], |r| {
+        let dir = r.get::<_, Option<String>>(1)?.unwrap_or_default();
+        let session = r.get::<_, String>(9)?;
         Ok((
             r.get::<_, String>(0)?,
             Row {
                 provider: "zcode".into(),
-                session_tag: session_tag(&r.get::<_, String>(9)?),
-                project: project(&r.get::<_, Option<String>>(1)?.unwrap_or_default()),
+                session_tag: session_tag(&session),
+                session_key: tokscale::session_key("zcode", &session),
+                project: project(&dir),
+                project_key: tokscale::project_key(&dir),
                 model: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 at: r.get(3)?,
                 input: r.get(4)?,

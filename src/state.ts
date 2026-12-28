@@ -1,9 +1,14 @@
 import { t, locale } from './i18n'
-import { overviewDay } from './overview'
-import { computed, ref, shallowRef, watchEffect } from 'vue'
+import { readView } from './widget/display'
+import { offsetDay, overviewDay } from './overview'
+import { applyPalette, frostedLevel, isFrosted, materialKind, surfaceAlpha, type NativeMaterial } from './appearance'
+import { computed, onUnmounted, ref, shallowRef, watchEffect } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { emitTo, listen } from '@tauri-apps/api/event'
+import type { Edge } from './railGeometry'
 import type { Account, Config, Preferences, Reading, Status } from './types'
+
+export { surfaceAlpha } from './appearance'
 
 export const providers: Record<string, string> = {
   codex: 'Codex',
@@ -21,6 +26,8 @@ export const providers: Record<string, string> = {
 export const creditProviders = ['workbuddy', 'trae', 'qoder']
 export const local: Record<string, string> = {
   codex: 'Codex',
+  opencode: 'OpenCode',
+  dsh: 'DeepSeek Harness',
   claude: 'Claude Code',
   gemini: 'Gemini CLI',
   antigravity: 'Antigravity',
@@ -77,32 +84,42 @@ interface Notices {
 export const notices = ref<Notices>({})
 export const message = ref('')
 export const now = ref(Date.now())
-export const page = ref('overview')
-export const analyticalDate = ref<{ day: string; provider: string }>()
-export const analyticsFilter = shallowRef<{
-  provider: string
-  model: string
-  project: string
-  start: string
-  end: string
-  period: number
-}>()
 export const dark = ref(true)
-export const material = ref<'glass' | 'solid' | 'basic'>('basic')
+export const classicDefaults = {
+  classic_accent: '#B7EAD4',
+  classic_opacity: 90,
+  classic_transparency: 12,
+}
+export const accent = computed(() => {
+  const p = prefs.value
+  if (p.theme === 'classic') return p.classic_accent ?? classicDefaults.classic_accent
+  if (p.sync_accent !== false) return p.accent
+  return (dark.value ? p.dark_accent : p.light_accent) ?? p.accent
+})
+export const nativeMaterial = ref<NativeMaterial>('basic')
+export const material = computed(() => materialKind(nativeMaterial.value))
+const mainSurface = !location.hash
+const frosted = computed(() => mainSurface && isFrosted(prefs.value))
+export const backdrop = computed(() => ({
+  style: !mainSurface && prefs.value.windows_backdrop === 'frosted' ? 'accent' : prefs.value.windows_backdrop || 'accent',
+  dark: dark.value,
+  transparent: !!prefs.value.transparent,
+}))
 export const surfaceLevel = computed(() => {
   const p = prefs.value
-  return material.value === 'basic'
-    ? dark.value
-      ? (p.dark_transparency ?? 16)
-      : (p.light_transparency ?? 12)
-    : ((dark.value ? p.dark_opacity : p.light_opacity) ?? p.opacity)
+  if (p.theme === 'classic' && !frosted.value)
+    return material.value === 'basic'
+      ? (p.classic_transparency ?? classicDefaults.classic_transparency)
+      : (p.classic_opacity ?? classicDefaults.classic_opacity)
+  return frostedLevel(p, dark.value, material.value === 'basic')
 })
 
 let surfaceRevision = 0
 export async function applySurface(outline: number[][] = [], bounds?: number[]) {
   const revision = ++surfaceRevision
-  const result = await invoke<'glass' | 'solid' | 'basic'>('apply_surface', {
+  const result = await invoke<NativeMaterial>('apply_surface', {
     glass: prefs.value.glass,
+    backdrop: backdrop.value,
     outline,
     bounds,
   }).catch((error) => {
@@ -111,7 +128,10 @@ export async function applySurface(outline: number[][] = [], bounds?: number[]) 
     return 'basic' as const
   })
   // 快速换样式或主题时较早的回调可能晚到，不能覆盖正在显示的材质。
-  if (revision === surfaceRevision) material.value = result || 'basic'
+  if (revision === surfaceRevision) {
+    nativeMaterial.value = result || 'basic'
+    document.documentElement.dataset.backdrop = nativeMaterial.value
+  }
 }
 let timer: number
 export function notify(text: unknown) {
@@ -136,7 +156,7 @@ export async function rendered(selector: string) {
 }
 export let tasksAvailable = false
 export async function start() {
-  if (!location.hash || location.hash === '#floating') {
+  if (mainSurface || location.hash === '#floating') {
     tasksAvailable = await invoke<boolean>('tasks_available')
   }
   await listen<Config>('configuration', (e) => (config.value = e.payload))
@@ -159,21 +179,12 @@ export async function start() {
     locale.value = p.language || 'system'
     const root = document.documentElement
     root.lang = locale.value === 'system' ? navigator.language : locale.value
-    dark.value = p.theme === 'system' ? osDark.value : p.theme === 'dark'
-    root.dataset.theme = dark.value ? 'dark' : 'light'
-    root.style.setProperty(
-      '--accent',
-      p.sync_accent === false ? (dark.value ? p.dark_accent : p.light_accent) : p.accent,
-    )
-    // 原版的磨砂不透明度只映射到背景染色；卡片、数字和图标保持独立。
-    const minimum = dark.value ? 143 : 163
-    const maximum = dark.value ? 204 : 214
-    const alpha =
-      material.value === 'glass'
-        ? (minimum + ((maximum - minimum) * (surfaceLevel.value - 70)) / 30) / 255
-        : material.value === 'solid'
-          ? 1
-          : 1 - surfaceLevel.value / 100
+    // 经典沿用深色图标和原生控件，但独立保存配色，不改写用户的深浅预设。
+    dark.value = p.theme === 'system' ? osDark.value : p.theme !== 'light'
+    // 上游主面板的原生材质和 CSS 变量由自身渲染器统一应用。
+    if (mainSurface) return
+    applyPalette(p, dark.value, accent.value, frosted.value)
+    const alpha = surfaceAlpha(material.value, surfaceLevel.value, p.theme === 'classic' && !frosted.value, dark.value)
     root.dataset.material = material.value
     root.style.setProperty('--surface-alpha', String(alpha))
   })
@@ -181,6 +192,28 @@ export async function start() {
     now.value = Date.now()
   }, 15000)
 }
+// 两个设置入口都由浮窗按实际屏幕计算位置，直接拖动也要同步到仍挂载的设置页。
+export function useRailDock() {
+  const key = 'tokenmeter.window.rail.edge'
+  const edge = ref(localStorage.getItem(key) ?? 'right')
+  function sync(event: StorageEvent) {
+    if (event.key === key) edge.value = event.newValue ?? 'right'
+  }
+  window.addEventListener('storage', sync)
+  onUnmounted(() => window.removeEventListener('storage', sync))
+  async function dock(target: Edge) {
+    try {
+      await emitTo('floating', 'rail-dock', target)
+      edge.value = target
+      return true
+    } catch (error) {
+      notify(error)
+      return false
+    }
+  }
+  return { edge, dock }
+}
+
 export function save(patch: Partial<Preferences>) {
   return invoke('save_preferences', { patch }).then(
     () => true,
@@ -191,7 +224,6 @@ export function save(patch: Partial<Preferences>) {
   )
 }
 export function choose(a: Account) {
-  page.value = 'overview'
   return save({ active: a.id })
 }
 export function refresh(id?: string) {
@@ -319,7 +351,12 @@ export const platformEntries = computed(() => {
       profile: false,
       legacy: false,
     }))
-  return sorted([...connected, ...available], prefs.value.provider_order)
+  const entries = sorted([...connected, ...available], prefs.value.provider_order)
+  // 旧版可单独拖动额度页的平台。首次在统一列表排序前沿用它，同平台内仍按账户顺序。
+  const saved = readView().limitProviderOrder
+  if (typeof saved !== 'string' || !saved) return entries
+  const rank = new Map(saved.split(',').map((id, index) => [id, index]))
+  return entries.sort((a, b) => (rank.get(a.provider) ?? rank.size) - (rank.get(b.provider) ?? rank.size))
 })
 export const shortcuts = computed(() =>
   platformEntries.value.filter((a) => a.pinned && (!a.revision || accounts.value.includes(a))),
@@ -334,7 +371,8 @@ export function reorderEntries(items: Account[], from: Account, to: Account, rin
   if (start < 0 || end < 0 || start === end) return
   // 只交换当前筛选结果占用的位置，隐藏项和另一分组保留自己的顺序。
   const all = (ring ? railItems.value : platformEntries.value).map(entryKey)
-  const order = [...new Set([...(prefs.value[key] || []), ...all])]
+  const saved = prefs.value[key] ?? []
+  const order = [...new Set(!ring && readView().limitProviderOrder ? [...all, ...saved] : [...saved, ...all])]
   if (
     all.filter((id) => ids.includes(id)).some((id, i) => id !== ids[i]) ||
     ids.some((id) => !all.includes(id))
@@ -354,10 +392,7 @@ export function shortName(a: Account) {
 // 时钟每 15 秒更新，日历和日期筛选只需在本地日期变化时重新计算。
 const currentDay = computed(() => overviewDay(new Date(now.value)))
 export function dayKey(offset = 0, base = currentDay.value) {
-  if (!offset) return base
-  const d = new Date(base + 'T12:00:00')
-  d.setDate(d.getDate() + offset)
-  return overviewDay(d)
+  return offsetDay(base, offset)
 }
 export const interval = computed(() => prefs.value.minute_interval || 5)
 export const chartType = computed(() => prefs.value.minute_chart || 'bar')
