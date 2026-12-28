@@ -17,7 +17,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  quality:
+  browser:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # 主程序、浏览器测试和宿主编译都不需要桌宠扩展的动画素材。
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/pet_host/whale/
+            !/pet_host/bailong/webm/
+      - run: npm ci --no-audit
+      # 按用例分片，避免大文件集中在一台机器。每台机器仍只运行一个 Chrome worker。
+      - name: Exercise Vue interactions in Chrome
+        run: npm test -- --fully-parallel --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  desktop:
     runs-on: windows-latest
     timeout-minutes: 35
 
@@ -25,6 +47,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/pet_host/whale/
+            !/pet_host/bailong/webm/
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Install desktop dependencies
         run: npm ci
@@ -36,9 +69,6 @@ jobs:
           cargo fmt --manifest-path src-tauri/Cargo.toml --check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml
-
-      - name: Exercise Vue interactions in Chrome
-        run: npm test
 
       - name: Build and smoke test both WebViews
         run: |
@@ -55,3 +85,12 @@ jobs:
 
       - name: Build pet host and bundled core
         run: dotnet build pet_host/TokenMeter.Pet.csproj --no-restore --configuration Release
+
+  # 保留分支保护使用的检查名。任何分片失败、取消或跳过时都不能报告成功。
+  quality:
+    needs: [desktop, browser]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all checks
+        run: test "${{ needs.desktop.result }}" = success && test "${{ needs.browser.result }}" = success
