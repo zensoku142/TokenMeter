@@ -210,14 +210,14 @@ mod panel_tests {
             assert_eq!(active(), main.hwnd().unwrap().0);
             let before = foreground();
             for _ in 0..2 {
-                set_ring_details(preview.clone(), RingMode::Preview).unwrap();
+                set_ring_details(preview.clone(), RingMode::Preview, None).unwrap();
                 assert!(preview.is_visible().unwrap());
                 assert_eq!(foreground(), before);
                 assert_eq!(active(), main.hwnd().unwrap().0);
             }
-            set_ring_details(preview.clone(), RingMode::Pinned).unwrap();
+            set_ring_details(preview.clone(), RingMode::Pinned, None).unwrap();
             assert_eq!(active(), preview.hwnd().unwrap().0);
-            set_ring_details(preview.clone(), RingMode::Hidden).unwrap();
+            set_ring_details(preview.clone(), RingMode::Hidden, None).unwrap();
             assert!(!preview.is_visible().unwrap());
         }
         preview.destroy().unwrap();
@@ -326,7 +326,7 @@ fn show_panel(app: AppHandle, page: Option<String>) {
             }
         }
         if let Some(card) = app.get_webview_window("ring-details") {
-            let _ = set_ring_details(card, RingMode::Hidden);
+            let _ = set_ring_details(card, RingMode::Hidden, None);
         }
         if let Some(dock) = app.get_webview_window("task-dock") {
             let _ = dock.hide();
@@ -712,11 +712,22 @@ enum RingMode {
 }
 
 #[tauri::command]
-fn set_ring_details(window: tauri::WebviewWindow, mode: RingMode) -> Result<(), String> {
+fn set_ring_details(
+    window: tauri::WebviewWindow,
+    mode: RingMode,
+    velocity: Option<bool>,
+) -> Result<(), String> {
     let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
     if window.label() == "ring-details" {
         let pinned = matches!(mode, RingMode::Pinned);
         let hidden = matches!(mode, RingMode::Hidden);
+        // 只在显示可测速的账户时复用速率采样。主窗强制收起详情时也必须退订。
+        if !hidden && velocity == Some(true) {
+            let store = window.state::<settings::Shared>();
+            usage::rate::sync(&window, &store, true, true);
+        } else {
+            usage::rate::stop(window.app_handle(), "ring-details");
+        }
         let target = window.clone();
         window
             .run_on_main_thread(move || {
@@ -1152,10 +1163,12 @@ fn main() {
         })
         .on_page_load(|webview, payload| {
             // WebView 重载时 pagehide IPC 可能未能送达，确保旧的速率监听已释放。
-            if webview.label() == "main"
-                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
-            {
-                usage::rate::stop(webview.app_handle(), "main");
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                match webview.label() {
+                    "main" => usage::rate::stop(webview.app_handle(), "main"),
+                    "ring-details" => usage::rate::stop(webview.app_handle(), "ring-details"),
+                    _ => {}
+                }
             }
         })
         .on_window_event(|window, event| {
@@ -1163,6 +1176,9 @@ fn main() {
                 && matches!(event, WindowEvent::Destroyed)
             {
                 surface::bubble::clear(window.label());
+                if window.label() == "ring-details" {
+                    usage::rate::stop(window.app_handle(), "ring-details");
+                }
             }
             // 仪表盘走原生关闭，销毁 WebView 和订阅。小面板与悬浮窗仍保留。
             if window.label().starts_with("login-") || window.label() == dashboard::LABEL {
@@ -1187,7 +1203,7 @@ fn main() {
                 } else if window.label() == "ring-details" {
                     // Alt+F4 同时解除前端的固定状态，允许下次悬停。
                     if let Some(card) = window.get_webview_window("ring-details") {
-                        let _ = set_ring_details(card, RingMode::Hidden);
+                        let _ = set_ring_details(card, RingMode::Hidden, None);
                     }
                     let _ = window.emit_to("ring-details", "ring-target", ());
                 } else {

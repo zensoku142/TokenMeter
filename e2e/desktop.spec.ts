@@ -111,6 +111,7 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
       (handlers[event] || []).forEach((id) => callbacks[id]({ event, payload }))
     window.addEventListener('fixture-notice', (e) => emit('notice-account', (e as CustomEvent).detail))
     window.addEventListener('fixture-hover', (e) => emit('ring-target', (e as CustomEvent).detail))
+    window.addEventListener('fixture-rate', (e) => emit('dashboard-rate', (e as CustomEvent).detail))
     window.addEventListener('fixture-pet-active', (e) => emit('pet_active', (e as CustomEvent).detail))
     window.addEventListener('fixture-toggle-float', () => emit('toggle_float', null))
     window.addEventListener('fixture-dock', (e) => emit('rail-dock', (e as CustomEvent).detail))
@@ -310,6 +311,7 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
               Object.assign(window,{openedSession:args})
               return
             case 'set_ring_details':
+              Object.assign(window, { cardVelocity: args.mode !== 'hidden' && !!args.velocity })
               Object.assign(window, { cardPinned: args.mode === 'pinned', cardVisible: args.mode !== 'hidden' })
               return
             case 'reset_post':
@@ -1244,6 +1246,43 @@ test('M15 细环不再展示周期曲线，读取用量时不请求平台、不�
   await expect(page.locator('.hover-card')).not.toContainText('周期曲线')
   await expect(page.locator('.quota-history')).toHaveCount(0)
   expect(await page.evaluate(()=>(window as any).cardQueries)).toEqual([])
+  expect(issues).toEqual([])
+})
+
+test('细环有速度时替换本月，切换平台或没有读数时保留本月', async ({ page }, info) => {
+  const issues = await launch(page, true)
+  await page.setViewportSize({ width: detailsWidth, height: 500 })
+  await page.goto('/?fixture=speed#ring-details')
+  await page.waitForFunction(() => !!(window as any).ringReady)
+  const hover = (id: string) => page.evaluate(id => window.dispatchEvent(
+    new CustomEvent('fixture-hover', { detail: id ? { id, top: 70 } : null }),
+  ), id)
+  const rate = (provider: string) => page.evaluate(provider => window.dispatchEvent(
+    new CustomEvent('fixture-rate', { detail: [{
+      provider, model: 'test', timedTokens: 1200, timedOutputTokens: 245,
+      timedDurationMs: 10000, at: Date.now(), recent: true,
+    }] }),
+  ), provider)
+  const watching = () => page.evaluate(() => (window as any).cardVelocity)
+  const tiles = page.locator('.hover-card .usage')
+  await hover('codex')
+  await expect.poll(watching).toBe(true)
+  await rate('claude')
+  await expect(tiles.locator('small')).toHaveText(['今日', '本月'])
+  await rate('codex')
+  await expect(tiles.locator('small')).toHaveText(['今日', '速度'])
+  await expect(tiles.locator('b')).toHaveText(['7.18亿', '24.5 tok/s'])
+  await expect(tiles.locator('span')).toHaveText(['$563.35', '当前速度'])
+  await page.locator('.details-body').screenshot({ path: info.outputPath('ring-speed.png') })
+  await hover('deepseek')
+  await expect.poll(watching).toBe(false)
+  await expect(tiles.locator('small')).toHaveText(['今日', '本月'])
+  await expect(tiles).toContainText('¥23.89')
+  await hover('codex')
+  await expect(tiles.locator('span')).toHaveText(['$563.35', '上次速度'])
+  await expect(tiles.locator('b').last()).toHaveText('24.5 tok/s')
+  await hover('')
+  await expect.poll(watching).toBe(false)
   expect(issues).toEqual([])
 })
 

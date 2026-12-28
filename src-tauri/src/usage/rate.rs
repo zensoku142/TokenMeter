@@ -273,7 +273,7 @@ fn start_worker(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: R
     std::thread::spawn(move || observe(&app, roots, active, wake));
 }
 
-// 保存时立即替换共享监听，不依赖窗口重新获焦。保留两扇窗口各自的显隐和测速设置。
+// 保存时立即替换共享监听，不依赖窗口重新获焦。保留各窗口的显隐和测速设置。
 pub(crate) fn sources_changed(app: &AppHandle, roots: Roots) {
     let service = app.state::<Service>();
     let Ok(mut state) = service.0.lock() else {
@@ -294,6 +294,7 @@ pub fn sync(window: &WebviewWindow, store: &crate::settings::Store, visible: boo
     let app = window.app_handle();
     let label = match window.label() {
         "main" => "main",
+        "ring-details" => "ring-details",
         crate::dashboard::LABEL => crate::dashboard::LABEL,
         _ => return,
     };
@@ -561,6 +562,10 @@ mod tests {
         assert!(wake.try_recv().is_ok());
         assert!(!state.windows["main"]);
         assert!(state.windows["dashboard"]);
+        assert!(state.set("ring-details", Some(&roots), true).is_none());
+        assert!(state.set("ring-details", None, false).is_none());
+        assert!(state.windows["dashboard"]);
+        assert!(!state.windows.contains_key("ring-details"));
         assert!(state.set("main", None, false).is_none());
         assert_eq!(timed(), Some(true));
         assert!(state.set("main", Some(&roots), true).is_none());

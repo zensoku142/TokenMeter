@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { History } from '@lucide/vue'
 import { languageTag, t } from '../i18n'
@@ -12,13 +12,13 @@ interface Summary {
   sessions: Recent[]
   usage: { today: number; month: number; today_cost: Charge; month_cost: Charge } | null
 }
-const props = defineProps<{ provider: string; showUsage: boolean }>()
+const props = defineProps<{ provider?: string; speed?: { speed: number; at: number }; live: boolean }>()
 const emit = defineEmits<{ opened: [] }>()
 const summary = shallowRef<Summary>()
 const opening = ref(false)
 const unavailable = ref(false)
 const loading = ref(true)
-const periods = [['today', 'today_cost'], ['month', 'month_cost']] as const
+const periods = computed(() => props.speed ? ['today'] as const : ['today', 'month'] as const)
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 // 对齐 Edge Dock 的 usageCostNode。只知道部分价格时标记小计并提示未计价的数量。
 function estimate({ priced_usd: value, unpriced_tokens: missing }: Charge) {
@@ -36,13 +36,14 @@ function tokenCount(value: number) {
 }
 
 // 近期活动按工具统计。只查询现有报表，切换账户、日期或目录后不能回填旧的会话。
-watch([() => props.provider, () => prefs.value.roots[props.provider], () => dayKey(),
+watch([() => props.provider, () => props.provider && prefs.value.roots[props.provider], () => dayKey(),
   () => prefs.value.ring_recent], async ([provider], _, cleanup) => {
   let active = true
   cleanup(() => { active = false })
   summary.value = undefined
   unavailable.value = false
-  loading.value = true
+  loading.value = !!provider
+  if (!provider) return
   try {
     const result = await invoke<Summary>('ring_recent_sessions', { provider })
     if (active) summary.value = result
@@ -68,7 +69,7 @@ async function open(row: Recent) {
 </script>
 
 <template>
-  <section v-if="prefs.ring_recent" class="recent">
+  <section v-if="provider && prefs.ring_recent" class="recent">
     <header class="between">
       <strong>{{ t('近期会话') }}</strong>
       <small>{{ t('近 7 天本机历史 · 不区分账户') }}</small>
@@ -84,17 +85,24 @@ async function open(row: Recent) {
     </button>
   </section>
   <!-- 先给两栏留位，快照返回后只更新数字，换账户的位移动画不会被重复定位打断。 -->
-  <div v-if="showUsage" class="usage" :aria-busy="loading"
-    :title="t(loading ? '正在读取本机用量…' : summary?.usage ? '本机用量 · 按工具汇总，不区分账户' : '所选范围没有本机用量记录')">
-    <div v-for="[period, cost] in periods" :key="period">
-      <small>{{ t(period === 'today' ? '今日' : '本月') }}</small>
-      <template v-if="summary?.usage">
-        <b :title="summary.usage[period].toLocaleString(languageTag) + ' Token'">
-          {{ tokenCount(summary.usage[period]) }}
-        </b>
-        <span :title="costHint(summary.usage[cost])">{{ estimate(summary.usage[cost]) }}</span>
-      </template>
-      <template v-else><b>—</b><span>—</span></template>
+  <div class="usage" :aria-busy="loading">
+    <slot>
+      <div v-for="period in periods" :key="period"
+        :title="t(loading ? '正在读取本机用量…' : summary?.usage ? '本机用量 · 按工具汇总，不区分账户' : '所选范围没有本机用量记录')">
+        <small>{{ t(period === 'today' ? '今日' : '本月') }}</small>
+        <template v-if="summary?.usage">
+          <b :title="summary.usage[period].toLocaleString(languageTag) + ' Token'">
+            {{ tokenCount(summary.usage[period]) }}
+          </b>
+          <span :title="costHint(summary.usage[`${period}_cost`])">{{ estimate(summary.usage[`${period}_cost`]) }}</span>
+        </template>
+        <template v-else><b>—</b><span>—</span></template>
+      </div>
+    </slot>
+    <div v-if="speed" :title="new Date(speed.at).toLocaleString(languageTag)">
+      <small>{{ t('速度') }}</small>
+      <b>{{ speed.speed.toFixed(1) }} tok/s</b>
+      <span>{{ t(live ? '当前速度' : '上次速度') }}</span>
     </div>
   </div>
 </template>

@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronDown, Link, Ticket, TicketCheck } from '@lucide/vue'
 import RingRecent from './RingRecent.vue'
+import { useAccountSpeed } from '../accountSpeed'
+import type { RatePoint } from '../tokenRate'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, emitTo } from '@tauri-apps/api/event'
 import { languageTag, t } from '../i18n'
@@ -43,6 +45,13 @@ const outline = computed(() => bubble.value ? bubbleOutline(bubble.value) : [])
 const target = ref<RingTarget>()
 const pinned = ref(false)
 const item = computed(() => railItems.value.find((a) => a.id === target.value?.id))
+const rateSink = { onRate: null as ((points: RatePoint[]) => void) | null }
+const { lastSpeed, live } = useAccountSpeed(item, rateSink)
+const localProvider = computed(() => {
+  const a = item.value
+  if (a?.revision && ['codex', 'claude'].includes(a.provider) && !prefs.value.disabled_clients?.includes(a.provider))
+    return a.provider
+})
 // 桌面悬停时遮住邮箱用户名，账户设置仍保留完整名称以便区分。
 const displayName = computed(() => item.value?.name.replace(/^([^@\s])[^@\s]*@/, '$1***@'))
 const snapshot = computed(() => status(item.value))
@@ -144,7 +153,7 @@ const usage = computed(() => {
   return [
     { label: t('今日'), cost: metrics.today_cost, tokens: metrics.today_tokens },
     { label: t('本月'), cost: metrics.month_cost, tokens: metrics.month_tokens },
-  ].filter((r) => r.cost != null || r.tokens != null)
+  ].filter((r, i) => (i === 0 || !lastSpeed.value) && (r.cost != null || r.tokens != null))
 })
 const points = computed(() => {
   // 旧版只绘制当前主额度窗口自带的历史，本机定时采样只用于预测。
@@ -192,7 +201,7 @@ async function pin(value: boolean) {
   stopMotion()
   pinned.value = value
   try {
-    await invoke('set_ring_details', { mode: value ? 'pinned' : 'preview' })
+    await invoke('set_ring_details', { mode: value ? 'pinned' : 'preview', velocity: !!rateSink.onRate })
   } catch {
     if (value && pinned.value) hide()
   }
@@ -277,7 +286,7 @@ async function place() {
     incoming.pause()
   }
   try {
-    await invoke('set_ring_details', { mode: 'preview' })
+    await invoke('set_ring_details', { mode: 'preview', velocity: !!rateSink.onRate })
   } catch {
     if (current === revision) hide(true)
     return
@@ -297,6 +306,7 @@ async function place() {
 }
 onMounted(async () => {
   window.addEventListener('keydown', escape)
+  await listen<RatePoint[]>('dashboard-rate', ({ payload }) => rateSink.onRate?.(payload))
   // 首次创建和快速划过多个图标时，只显示最后仍指向的那一项。
   await listen<RingTarget | null>('ring-target', ({ payload }) => {
     if (!payload) return hide(true)
@@ -494,18 +504,19 @@ onUnmounted(() => {
             <small>{{ t('社区动态，不代表个人额度到账') }}</small>
           </template>
         </div>
-        <RingRecent v-if="item.revision && ['codex','claude'].includes(item.provider) && !prefs.disabled_clients?.includes(item.provider)"
-          :key="item.id" :provider="item.provider" :show-usage="!usage.length" @opened="hide(true)" />
-        <div v-if="usage.length && data" class="usage">
-          <div v-for="row in usage" :key="row.label">
-            <small>{{ row.label }}</small>
-            <template v-if="row.tokens != null">
-              <b :title="row.tokens.toLocaleString(languageTag) + ' Token'">{{ tokens(row.tokens) }}</b>
-              <span v-if="row.cost != null">{{ money(row.cost, data.currency) }}</span>
-            </template>
-            <b v-else>{{ money(row.cost, data.currency) }}</b>
-          </div>
-        </div>
+        <RingRecent v-if="localProvider || usage.length || lastSpeed" :key="item.id" :provider="localProvider"
+          :speed="lastSpeed" :live="live" @opened="hide(true)">
+          <template v-if="usage.length && data" #default>
+            <div v-for="row in usage" :key="row.label">
+              <small>{{ row.label }}</small>
+              <template v-if="row.tokens != null">
+                <b :title="row.tokens.toLocaleString(languageTag) + ' Token'">{{ tokens(row.tokens) }}</b>
+                <span v-if="row.cost != null">{{ money(row.cost, data.currency) }}</span>
+              </template>
+              <b v-else>{{ money(row.cost, data.currency) }}</b>
+            </div>
+          </template>
+        </RingRecent>
       </section>
     </div>
   </div>
