@@ -20,6 +20,7 @@ use tauri::{AppHandle, Emitter, State};
 const API: &str = "https://api.github.com/repos/zensoku142/TokenMeter/releases";
 const RELEASES: &str = "https://github.com/zensoku142/TokenMeter/releases/download";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+const CHECK_INTERVAL_SECS: i64 = 60 * 60;
 static BUSY: Mutex<()> = Mutex::new(());
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 type Result<T> = std::result::Result<T, String>;
@@ -43,12 +44,30 @@ struct Asset {
     digest: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
-pub struct Info {
+struct Info {
     version: String,
     notes: String,
     size: u64,
     newer: bool,
     hash: String,
+}
+#[derive(Serialize)]
+pub struct UpdateCheck {
+    #[serde(flatten)]
+    info: Info,
+    checked_at: i64,
+    next_check_at: i64,
+}
+
+impl Info {
+    fn checked(self, at: i64) -> UpdateCheck {
+        // 缓存命中时保留原来的检查时间，避免重启延后下一次检查。前端使用毫秒。
+        UpdateCheck {
+            info: self,
+            checked_at: at * 1000,
+            next_check_at: (at + CHECK_INTERVAL_SECS) * 1000,
+        }
+    }
 }
 fn client() -> Result<Client> {
     crate::proxy::Setting::resolve()
@@ -302,35 +321,39 @@ impl Release {
     }
 }
 
-fn cached_info(path: &Path, now: i64) -> Option<Info> {
+fn cached_info(path: &Path, now: i64) -> Option<UpdateCheck> {
     let bytes = fs::read(path).ok().filter(|v| v.len() < 65536)?;
     let (at, info): (i64, Info) = serde_json::from_slice(&bytes).ok()?;
     (now.checked_sub(at)
-        .is_some_and(|age| (0..86400).contains(&age)))
-    .then_some(info)
+        .is_some_and(|age| (0..CHECK_INTERVAL_SECS).contains(&age)))
+    .then(|| info.checked(at))
 }
 
 #[tauri::command]
-pub async fn check_update(store: State<'_, Shared>, preview: bool, auto: bool) -> Result<Info> {
+pub async fn check_update(
+    store: State<'_, Shared>,
+    preview: bool,
+    auto: bool,
+) -> Result<UpdateCheck> {
     let dir = store.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // 自动检查沿用 24 小时缓存，通道与当前安装包分别隔离。手动检查及安装前始终重新查询。
+        // 自动检查按通道和当前安装包隔离缓存。手动检查及安装前始终重新查询。
         let receipt = installed_hash()
             .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
             .unwrap_or_else(|| "dev".into());
         let path = dir.join(format!("update-v3-{VERSION}-{preview}-{receipt}.json"));
-        let now = chrono::Utc::now().timestamp();
         if auto {
-            if let Some(info) = cached_info(&path, now) {
+            if let Some(info) = cached_info(&path, chrono::Utc::now().timestamp()) {
                 return Ok(info);
             }
         }
         let client = client()?;
         let (_, info) = main_update(&client, preview)?;
+        let now = chrono::Utc::now().timestamp();
         if let Ok(data) = serde_json::to_vec(&(now, &info)) {
             let _ = fs::write(path, data);
         }
-        Ok(info)
+        Ok(info.checked(now))
     })
     .await
     .map_err(|_| "检查更新失败")?
@@ -476,12 +499,16 @@ mod tests {
             hash: "a".repeat(64),
         };
         fs::write(&path, serde_json::to_vec(&(100, &info)).unwrap()).unwrap();
-        for elapsed in [i64::MIN, -1, 0, 1, 86_399, 86_400, 86_401, i64::MAX - 100] {
+        for elapsed in [i64::MIN, -1, 0, 1, 3599, 3600, 3601, i64::MAX - 100] {
             assert_eq!(
                 cached_info(&path, 100 + elapsed).is_some(),
-                (0..86_400).contains(&elapsed)
+                (0..3600).contains(&elapsed)
             );
         }
+        let cached = serde_json::to_value(cached_info(&path, 3699).unwrap()).unwrap();
+        assert_eq!(cached["checked_at"], 100_000);
+        assert_eq!(cached["next_check_at"], 3_700_000);
+        assert_eq!(cached["version"], VERSION);
     }
     #[test]
     fn ambiguous_checksum_is_rejected() {

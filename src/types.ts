@@ -190,6 +190,7 @@ export interface DashboardState extends Appearance {
   dark: string
   threshold: number
   accounts: {
+    id?: string
     key: string
     provider: string
     alias: string

@@ -1,7 +1,7 @@
 export type WidgetSettings = Record<string, unknown>
 export const widgetKey = 'tokenmeter.widget'
 const uiFields = new Set([
-  'showLiveDot', 'showToolIcons', 'titleIconOnly', 'settingsInTitlebar', 'tokenNumberAnimation',
+  'showToolIcons', 'titleIconOnly', 'settingsInTitlebar', 'tokenNumberAnimation',
   'showCompactTotalTokens', 'compactTokenUnits', 'showLiveTokenRate', 'liveTokenRateScope', 'tokenRateMode',
   'periodMonthMode', 'periodTabOrder', 'vendorColors', 'interfaceFontFamily', 'displayFontFamily', 'zoomFactor',
   'homeLimitDisplayMode', 'homeLimitAccountCount',

@@ -2,7 +2,6 @@
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { Database, FolderOpen, ListChecks, PawPrint, Pin } from '@lucide/vue'
 import { t } from '../i18n'
-import { update } from '../updates'
 import { accounts, dark, local, material, prefs, save, surfaceLevel, tasksAvailable, useRailDock } from '../state'
 import { surfaceAlpha } from '../appearance'
 import RingSettings from '../components/RingSettings.vue'
@@ -42,9 +41,10 @@ const pinTitle = computed(() => pinned.value ? t('取消置顶后可调整')
 
 // 磨砂和普通玻璃各自保留参数。系统不支持磨砂时，改调背景透明度。
 const basic = computed(() => material.value === 'basic')
-const defaultLevel = computed(() => basic.value ? (dark.value ? 16 : 12) : 70)
+const classicBasic = computed(() => prefs.value.theme === 'classic' && prefs.value.windows_backdrop !== 'frosted')
+const defaultLevel = computed(() => basic.value ? (dark.value && !classicBasic.value ? 16 : 12) : 70)
 const levelField = computed(() => basic.value
-  ? (dark.value ? 'dark_transparency' : 'light_transparency')
+  ? (classicBasic.value ? 'classic_transparency' : dark.value ? 'dark_transparency' : 'light_transparency')
   : (dark.value ? 'dark_opacity' : 'light_opacity'))
 const levelPreview = ref<number>()
 const shownLevel = computed(() => levelPreview.value ?? surfaceLevel.value)
@@ -82,8 +82,7 @@ async function toggle(event: Event, key: Switch | 'floating') {
 
 async function changeChannel(event: Event) {
   const input = event.target as HTMLSelectElement
-  if (await save({ preview: input.value === 'preview' })) update.value = undefined
-  else input.value = prefs.value.preview ? 'preview' : 'stable'
+  if (!await save({ preview: input.value === 'preview' })) input.value = prefs.value.preview ? 'preview' : 'stable'
 }
 
 async function reading(event: Event, key: 'ball_reading' | 'tray_reading') {
@@ -106,6 +105,9 @@ async function resize(event: Event, key: Size) {
 </script>
 
 <template>
+  <Teleport to="#totalPanel .label-row" v-if="quotaPanel.usageStatus">
+    <span id="meterUsageStatus" role="status">{{ t(quotaPanel.usageStatus) }}</span>
+  </Teleport>
   <Teleport to="#meterPinSlot">
     <button id="pinButton" type="button" class="icon-button" :class="{ active: keepOpen }"
       :title="pinTitle" :aria-label="pinTitle" :aria-pressed="keepOpen" :disabled="pinned"
@@ -163,9 +165,9 @@ async function resize(event: Event, key: Size) {
     <Checkins ref="checkins" />
   </Teleport>
   <Teleport to="#generalSettingsDetails .app-update-settings">
-    <!-- 桌面端只在启动时检查，下载和安装仍需用户确认。 -->
+    <!-- 自动检查只提示新版本，下载和安装仍需用户确认。 -->
     <label class="checkbox-label settings-item">
-      <span class="settings-item-text">{{ t('启动后自动检查') }}</span>
+      <span class="settings-item-text">{{ t('自动检查更新（每小时）') }}</span>
       <input type="checkbox" class="settings-switch" :checked="prefs.updates" @change="toggle($event, 'updates')" />
     </label>
     <div class="settings-item">

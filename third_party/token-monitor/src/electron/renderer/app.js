@@ -44,7 +44,6 @@ const fontSettingsApi = window.TokenMonitorFontSettings;
 const wslStatusPresentationApi = window.TokenMonitorWslStatusPresentation;
 const statsRenderSchedulerApi = window.TokenMonitorStatsRenderScheduler;
 const tokenRateApi = window.TokenMonitorTokenRate;
-const { tokenRatePerSecond, tokenBurnPerMinute } = tokenRateApi;
 const reducedMotionMedia = window.matchMedia?.('(prefers-reduced-motion: reduce)');
 const vendorPresentationApi = window.TokenMonitorVendorPresentation;
 // Limits can also show marks that have no vendor colour of their own.
@@ -273,7 +272,7 @@ state.animateBarsFromZero = false;
 state.periodMenuOpen = false;
 state.settingsSections = Object.fromEntries(SETTINGS_SECTION_IDS.map((id) => [id, false]));
 // Mirrors defaultSettings(): Linux keeps denser glass because it has no system blur.
-const defaultAppearance = { glassOpacity: /\bLinux\b/.test(navigator.userAgent) ? 68 : 35, glassBlur: 0, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showLiveDot: true, showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
+const defaultAppearance = { glassOpacity: /\bLinux\b/.test(navigator.userAgent) ? 68 : 35, glassBlur: 0, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
 const nativeGlassTintSettings = [['macGlassTint', 'liquid-glass'], ['macClearGlassTint', 'liquid-glass-clear']];
 let nativeMaterialState = glassRenderingApi.normalizeNativeMaterialState();
 let nativeMaterialRevision = 0;
@@ -287,7 +286,7 @@ const pendingSettingsPatches = new Set();
 const els = {
   liveTokenRateCard: document.getElementById('liveTokenRateCard'),
   liveTokenRateCardBody: document.getElementById('liveTokenRateCardBody'),
-  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
+  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
 };
 Object.assign(els, {
   glassInputNote: document.getElementById('glassInputNote'),
@@ -300,7 +299,6 @@ Object.assign(els, {
   periodMonthModeInput: document.getElementById('periodMonthModeInput')
 });
 Object.assign(els, {
-  appTitleMark: document.querySelector('.app-title-mark'),
   systemGlassInputs: Array.from(document.querySelectorAll('input[name="systemGlassOption"]')),
   floatingBubbleOptions: document.getElementById('floatingBubbleOptions'),
   notchFeature: document.getElementById('notchFeature'),
@@ -551,9 +549,6 @@ window.addEventListener('pagehide', () => {
   for (const select of document.querySelectorAll('.device-icon-select, #deviceIconInput')) deviceIconsApi.destroyDeviceIconSelect(select);
 }, { once: true });
 
-document.addEventListener('pointerup', releaseTokenRateBoost);
-document.addEventListener('pointercancel', cancelTokenRateBoost);
-
 function preferredLanguages() {
   return navigator.languages?.length ? navigator.languages : [navigator.language || 'en'];
 }
@@ -619,9 +614,15 @@ function translatedLimitProviderTag(tagInfo) {
   return translatedLimitCapabilityTag(tagInfo?.label || '');
 }
 
+let translatedLocale;
 function applySettingsTranslations() {
   if (els.languageInput) els.languageInput.value = currentLanguage();
-  i18n.applyTranslations(document, currentLocale(), state.appInfo?.platform);
+  // 模板常驻，动态行创建时自行翻译。重复写入所有选项会触发下拉框重建。
+  const locale = currentLocale();
+  if (translatedLocale !== locale) {
+    i18n.applyTranslations(document, locale, state.appInfo?.platform);
+    translatedLocale = locale;
+  }
   if (els.settingsPanel.dataset.page) updateSettingsPageTitle();
   setThirdPartyAdapterFields();
   diagnosticsPanel?.render();
@@ -657,7 +658,7 @@ function setSettingsSectionExpanded(section, expanded) {
   if (id === 'sync' && next) void syncContentForm?.refresh();
   if (id === 'general' && next) void refreshAboutStars();
   if (id === 'plugins' && next) void pluginSettingsPanel?.refresh().then(renderSettingsSummaries);
-  if (id === 'tools' && next) loadUntrackedClientsWithData();
+  if (next) syncSettingsPage(id);
 }
 
 const SETTINGS_SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Tab']);
@@ -690,6 +691,8 @@ function showSettingsSection(section) {
   settingsScrollInteractionRevision += 1;
   if (section) {
     if (!previous) settingsMenuScroll = panel.scrollTop;
+    // 老版 WebView2 不支持 :has()，标题栏和底栏跟随实际打开的设置子页。
+    els.shell.classList.add('settings-subpage');
     panel.dataset.page = section;
     panel.setAttribute('aria-labelledby', 'settingsPageTitle');
     setSettingsSectionExpanded(section, true);
@@ -698,6 +701,7 @@ function showSettingsSection(section) {
     settingsPageBack.focus({ preventScroll: true });
   } else {
     setSettingsSectionExpanded(previous, false);
+    els.shell.classList.remove('settings-subpage');
     delete panel.dataset.page;
     panel.removeAttribute('aria-labelledby');
     settingsPageTitle.textContent = '';
@@ -832,21 +836,6 @@ function hideTotalCompact() {
   els.totalTokensCompact.textContent = '';
   els.totalTokensCompact.classList.add('hidden');
 }
-function currentTokenRateValue() {
-  const period = state.stats?.periods?.[state.period];
-  const burn = state.settings?.tokenRateMode === 'burn';
-  return {
-    burn,
-    mode: burn ? 'burn' : 'speed',
-    rate: burn ? tokenBurnPerMinute(period) : tokenRatePerSecond(period)
-  };
-}
-const tokenRateBoost = tokenRateApi.createTokenRateBoostController({
-  readValue: currentTokenRateValue,
-  canStart: () => els.shell?.classList.contains('title-icon-only') || els.shell?.classList.contains('title-collapsed'),
-  prefersReducedMotion,
-  onChange: renderTitleTokenRate
-});
 let widgetLiveRate = { sample: null, history: [] };
 let liveTokenRateRenderPending = false;
 const displayLiveTokenRateTrackers = new Map();
@@ -997,7 +986,7 @@ function bindLiveTokenRateCard(button, card, body, prepareCard) {
   const closeOutside = ({ relatedTarget, type }) => {
     if (relatedTarget instanceof Node && (button.contains(relatedTarget) || card.contains(relatedTarget))) return;
     const keepOpen = type === 'pointerleave'
-      ? !pointerInteraction && matches(':focus-visible, :has(:focus-visible)')
+      ? !pointerInteraction && (matches(':focus-visible') || !!card.querySelector(':focus-visible'))
       : matches(':hover');
     if (keepOpen) return;
     if (type === 'pointerleave') dismiss();
@@ -1100,71 +1089,17 @@ function syncLiveTokenRateFooterState() {
   if (!enabled || obscured) els.liveTokenRateCard?.hidePopover();
 }
 
-function tokenRateText(rate, burn) {
-  // formatCompact rounds, so a sub-0.5 rate would render as a bare "0". Treat that as no
-  // data and stay hidden rather than claim a zero pace.
-  return Math.round(rate) > 0
-    ? t(burn ? 'home.tokenRateBurn' : 'home.tokenRate', {
-      value: formatCompact(rate, effectiveCompactTokenUnits(), currentLocale())
-    })
-    : '';
-}
-function renderTitleTokenRate() {
-  if (!els.tokenRateReveal) return;
-  tokenRateBoost.refresh();
-  const { burn, rate } = currentTokenRateValue();
-  const boost = tokenRateBoost.getSnapshot();
-  const displayRate = boost ? boost.displayRate : rate;
-  const text = tokenRateText(displayRate, boost ? boost.mode === 'burn' : burn);
-  els.tokenRateReveal.textContent = text;
-  els.tokenRateReveal.classList.toggle('has-value', Boolean(text));
-  els.tokenRateReveal.classList.toggle('boosting', boost?.phase === 'boosting');
-  els.tokenRateReveal.classList.toggle('settling', boost?.phase === 'settling');
-}
-function renderTokenRate() {
-  renderTitleTokenRate();
-  renderLiveTokenRate();
-}
-function startTokenRateBoost(event) {
-  if (!tokenRateBoost.start(event)) return;
-  try { event.currentTarget?.setPointerCapture?.(event.pointerId); } catch (_) {}
-}
-function releaseTokenRateBoost(event) {
-  tokenRateBoost.release(event);
-}
-function cancelTokenRateBoost(event, options) {
-  tokenRateBoost.cancel(event, options);
-}
-function suppressTokenRateClickAfterHold(event) {
-  if (!tokenRateBoost.consumeClick()) return;
-  event.stopImmediatePropagation();
-}
-// The title mark is the only pixel of the reveal that can take a click: a drag region does
-// not deliver mouse events, so this control and its hover target are the same no-drag island.
-//
-// The title affordance is deliberately pointer-only, and the mark stays a non-focusable
-// aria-hidden span. The persistent footer reading is the separate keyboard-accessible path.
-// A focusable
-// control here is worse than no keyboard path: the window assigns focus to a control when it
-// is shown, and Chromium then derives :focus-visible from that activation rather than from
-// any click, so the reveal reopens with a focus ring on a window the user just summoned with
-// the pointer nowhere near the title. Visibility cancellation keeps transient state from
-// surviving a hide/show, but it does not make this hover-only reading a useful keyboard control.
-// Short clicks still switch the reading; a sustained pointer hold is the transient boost affordance.
 function toggleTokenRateMode() {
-  // A mode switch during settling would relabel the old reading with the new unit. End the
-  // transient state first; the next render then starts from the selected framing's real rate.
-  tokenRateBoost.cancel(undefined, { suppressClick: false });
   const next = state.settings?.tokenRateMode === 'burn' ? 'speed' : 'burn';
   // Repaint before the settings round trip. saveSettings re-syncs the entire settings form,
   // which is orders of magnitude heavier than this label and would make the switch lag.
   if (state.settings) state.settings.tokenRateMode = next;
-  renderTokenRate();
+  renderLiveTokenRate();
   // Repaint again if the write failed: saveSettings re-reads settings from the main process on
   // rejection, so state has already reverted to the persisted framing while the label is still
   // showing the one the click asked for. Without this the label stays wrong until some later
   // tick silently flips it back.
-  saveSettings({ tokenRateMode: next }).catch(() => renderTokenRate());
+  saveSettings({ tokenRateMode: next }).catch(() => renderLiveTokenRate());
 }
 // Scale the exact total to fit the width it is actually given instead of clipping
 // it to an ellipsis. The compact chip (when shown) is flex:0 0 auto and claims its
@@ -1929,7 +1864,6 @@ function prefersReducedMotion() {
 }
 
 function settleMotionAnimations() {
-  cancelTokenRateBoost(undefined, { suppressClick: false });
   // A visible headline at rest already reads its final value, which can be "—"
   // for a total not known yet; only one mid-animation needs settling onto its
   // number. A built-in view repaints its headline before it is shown again.
@@ -2670,7 +2604,8 @@ function openSettingsPanel(section) {
   syncPluginLimitsDemand();
   resetMainViewSettings();
   state.untrackedWithDataProbed = null;
-  syncSettingsForm();
+  if (settingsDomSyncPending) syncSettingsForm();
+  else renderSettingsSummaries();
   showSettingsSection(section === 'notch' ? 'window' : section);
   if (section === 'notch') displaySettings?.open('notch');
   els.shell.style.transform = 'translateZ(0)';
@@ -3428,7 +3363,6 @@ function renderAppContent() {
       }
       animateTotalNumber(els.totalTokens, animationFrom, nextTotal, state.periodMotionActive ? 800 : 1000,
         { synchronized: state.periodMotionActive });
-      pulseLiveDot();
     } else if (!headlineNumberIsAnimatingTo(nextTotal)) {
       cancelNumberAnimation();
       numberAnimValue = nextTotal;
@@ -3438,7 +3372,7 @@ function renderAppContent() {
     state.currentTotal = nextTotal;
     setTotalCost(period.costUsd || 0, period.unpricedTokens);
   }
-  renderTokenRate();
+  renderLiveTokenRate();
   if (!state.refreshBusy && !state.refreshFeedbackTimer) setRefreshButtonState('idle');
   els.shell.classList.add('home-mode');
   els.homePanel.classList.remove('hidden');
@@ -3483,40 +3417,6 @@ function statusTextFor(mode, connected) {
   if (mode === 'sync') return connected ? 'Live' : 'Offline';
   if (mode === 'local') return connected ? 'Local' : 'Collecting…';
   return 'Starting…';
-}
-
-function liveDotTitle(mode, connected) {
-  if (mode === 'sync') {
-    if (state.settings?.hubMode === 'icloud') {
-      const status = String(state.icloudStatus?.state || 'waiting');
-      return status === 'available'
-        ? t('settings.sync.icloudAvailable')
-        : t('settings.sync.icloudWaiting');
-    }
-    if (connected) return t('status.hubStreamLive');
-    const reason = streamFailureText(state.streamFailure);
-    return reason ? `${t('status.hubStreamOffline')}: ${reason}` : t('status.hubStreamOffline');
-  }
-  if (mode === 'local') return connected ? 'Local collector running' : 'Local collector starting…';
-  return 'Idle';
-}
-
-function setLiveDot(connected) {
-  els.liveDot.classList.toggle('live', Boolean(connected));
-  els.liveDot.setAttribute('aria-label', liveDotTitle(state.mode, connected));
-  if (!connected) for (const animation of els.liveDot.getAnimations()) animation.cancel();
-}
-
-// A single opacity cue acknowledges fresh data without animating a shadow or
-// forcing layout to restart a CSS animation.
-function pulseLiveDot() {
-  const dot = els.liveDot;
-  if (!dot || !dot.classList.contains('live') || prefersReducedMotion() || isRendererWindowHidden()) return;
-  for (const animation of dot.getAnimations()) animation.cancel();
-  dot.animate([{ opacity: 0.4 }, { opacity: 1 }], {
-    duration: 420,
-    easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
-  });
 }
 
 function refreshButtonIdleTitle() {
@@ -3580,9 +3480,6 @@ async function refreshStats(options = {}) {
     maybeUpdateBarsIcon({ coalesceLiveRate: options.streamCache === true });
     if (feedback) settleRefreshButtonState('refreshed');
   } catch (error) {
-    // The dot colour shows the offline state and the reason lives in the
-    // live-dot tooltip + sync settings line, so keep the header status pill
-    // hidden instead of surfacing the raw hub error (e.g. a 404 HTML page).
     console.log(`[refresh] getStats failed: ${error.message}`);
     if (!isRendererWindowHidden() && !state.floatingBubble.collapsed) {
       setStatus(statusTextFor(state.mode, state.streamConnected));
@@ -3706,9 +3603,11 @@ function applyAppearanceSettings(settings) {
   document.documentElement.classList.toggle('system-glass-disabled', systemGlassDisabled);
   const nativeMaterial = glassRenderingApi.usesNativeMaterial(nativeMaterialState);
   const nativeTint = nativeMaterialState.type === 'liquid-glass';
-  els.glassOpacityRow?.classList.toggle('hidden', nativeTint || !!frosted);
-  els.blurInput.closest('.settings-slider-item').classList.toggle('hidden', !!frosted);
-  document.getElementById('frostedControls').classList.toggle('hidden', !frosted);
+  // 原生模糊不可用时直接调基础背景，保留用户的玻璃强度和深度。
+  const useSurfaceLevel = !!frosted || document.documentElement.dataset.backdrop === 'basic';
+  els.glassOpacityRow?.classList.toggle('hidden', nativeTint || useSurfaceLevel);
+  els.blurInput.closest('.settings-slider-item').classList.toggle('hidden', useSurfaceLevel);
+  document.getElementById('frostedControls').classList.toggle('hidden', !useSurfaceLevel);
   for (const [key, mode] of nativeGlassTintSettings) {
     const active = nativeTint && macGlass.backdropMode === mode;
     els[`${key}Row`]?.classList.toggle('hidden', !active);
@@ -3758,11 +3657,10 @@ function applyAppearanceSettings(settings) {
     applyThemeColors(themePresetsApi.themePalette(settings, key), frosted);
     if (changed) {
       invalidateThemeCodeFeedback();
-      buildAppearanceColorControls(true);
+      if (state.settingsSections?.appearance) buildAppearanceColorControls(true);
       renderSettingsSummaries();
     }
   }
-  els.liveDot.style.display = (settings?.showLiveDot !== false) ? '' : 'none';
   renderLiveTokenRate();
   els.shell.classList.toggle('desktop-mode', settings?.windowBehavior === 'desktop');
   els.shell.classList.toggle('title-icon-only', settings?.titleIconOnly === true);
@@ -3925,8 +3823,9 @@ function resolvedThemeColor(key) {
 
 function buildAppearanceColorControls(paletteChanged = false) {
   renderThemePresetChips();
-  renderThemeColorGrid();
-  renderVendorColorList();
+  // 品牌色可能有几十行，折叠时不创建色块，也不随每次外观调整重绘。
+  if (!els.themeAdvancedDetails.classList.contains('hidden')) renderThemeColorGrid();
+  if (!els.themeVendorDetails.classList.contains('hidden')) renderVendorColorList();
   if (els.themeCodeInput && (paletteChanged || document.activeElement !== els.themeCodeInput)) {
     const code = themePresetsApi.encodeThemeCode(themePresetsApi.themePalette(state.settings, activeThemeKey));
     if (els.themeCodeInput.value !== code) {
@@ -4607,7 +4506,6 @@ function appearancePatchFromControls() {
     macBackdrop: macBackdropApi.normalizeMacBackdropMode(els.macBackdropInput?.value),
     reduceMotion: els.reduceMotionInputs?.find((input) => input.checked)?.value || 'system',
     tokenNumberAnimation: tokenNumberAnimationApi.normalize(els.tokenNumberAnimationInput?.value),
-    showLiveDot: Boolean(els.liveDotInput.checked),
     showToolIcons: Boolean(els.toolIconsInput.checked),
     titleIconOnly: Boolean(els.titleIconInput.checked),
     showCompactTotalTokens: Boolean(els.showCompactTotalTokensInput.checked),
@@ -5915,8 +5813,52 @@ function syncSettingsForm() {
   // while the Settings panel is closed.
   syncWindowBehaviorControls();
   if (!isSettingsSurfaceVisible()) return;
-  syncHubModeUi();
-  if (els.languageInput) els.languageInput.value = currentLanguage();
+  renderSettingsSummaries();
+  if (els.settingsPanel.dataset.page) syncSettingsPage(els.settingsPanel.dataset.page);
+}
+
+// 菜单只需要各项摘要。进入子页再同步控件，避免每次打开都重建隐藏的列表和调色板。
+function syncSettingsPage(section) {
+  if (section === 'general') {
+    renderAutomaticAppUpdateControl();
+    renderSettingsAppUpdateRow();
+    syncNetworkProxyControls();
+    renderTokscaleStatus();
+    els.discordRpcInput.checked = Boolean(state.settings.discordRpcEnabled);
+    if (els.startAtLoginInput) {
+      els.startAtLoginInput.disabled = !state.appInfo?.loginItemSupported;
+      els.startAtLoginInput.checked = Boolean(state.settings.startAtLogin && state.appInfo?.loginItemSupported);
+    }
+    if (els.startupNote) {
+      els.startupNote.textContent = t(state.appInfo?.loginItemSupported
+        ? 'settings.startup.launchAtSignIn'
+        : 'settings.startup.available');
+    }
+  } else if (section === 'main') {
+    syncMainSettings();
+  } else if (section === 'appearance') {
+    syncAppearanceSettings();
+  } else if (section === 'tools') {
+    syncToolSettings();
+  } else if (section === 'window') {
+    // TokenMeter 的细环、悬浮球和托盘使用自己的控件。
+    if (window.tokenMonitor.setTrayIcons) syncTraySettings();
+    displaySettings?.sync();
+  } else if (section === 'sync') {
+    syncHubModeUi();
+    syncHubDraftFields();
+    if (els.syncUploadIntervalInput) {
+      const value = Number(state.settings.syncUploadIntervalMs);
+      const allowed = Array.from(els.syncUploadIntervalInput.options, (option) => Number(option.value));
+      els.syncUploadIntervalInput.value = String(allowed.includes(value) ? value : 0);
+    }
+  } else if (section === 'limits') {
+    syncLimitSettings();
+  }
+  syncSettingResets();
+}
+
+function syncMainSettings() {
   if (els.periodMonthModeInput) {
     els.periodMonthModeInput.value = fixedPeriodRangesApi.normalizeMonthMode(state.settings?.periodMonthMode);
     els.periodMonthModeInput.closest('.period-default-setting').classList.toggle('hidden', Boolean(state.settings.periodTabOrder?.length));
@@ -5924,20 +5866,13 @@ function syncSettingsForm() {
   syncPeriodTabSettings();
   if (els.currencyInput) els.currencyInput.value = currentCurrency();
   syncCurrencyRateControls();
-  syncNetworkProxyControls();
-  syncHubDraftFields();
-  els.limitsRefreshInput.value = state.settings.limitsRefreshMode === 'adaptive'
-    ? 'adaptive'
-    : String(LIMIT_REFRESH_OPTIONS.includes(Number(state.settings.limitsRefreshMs)) ? state.settings.limitsRefreshMs : 300000);
-  els.showLimitSourceInput.checked = Boolean(state.settings.showLimitSource);
-  els.maskLimitAccountEmailsInput.checked = Boolean(state.settings.maskLimitAccountEmails);
+  // 已用/剩余额度选项随主画面设置一起显示。
   const showLimitUsed = state.settings.showLimitUsed ? 'used' : 'remaining';
   for (const input of els.showLimitUsedInputs || []) input.checked = input.value === showLimitUsed;
-  if (els.syncUploadIntervalInput) {
-    const value = Number(state.settings.syncUploadIntervalMs);
-    const allowed = Array.from(els.syncUploadIntervalInput.options, (option) => Number(option.value));
-    els.syncUploadIntervalInput.value = String(allowed.includes(value) ? value : 0);
-  }
+  renderViewPreferences();
+}
+
+function syncToolSettings() {
   if (els.collectionCadenceInput) {
     const value = Number(state.settings.collectionIntervalMs);
     const allowed = [300000, 900000, 1800000];
@@ -5948,7 +5883,6 @@ function syncSettingsForm() {
         : 'live';
   }
   if (els.wslScanInput) els.wslScanInput.checked = state.settings.wslScanEnabled === true;
-  renderAutomaticAppUpdateControl();
   const exportAutoOn = Boolean(state.settings.exportAutoEnabled);
   const exportDir = state.settings.exportDir || '';
   if (els.exportAutoInput) els.exportAutoInput.checked = exportAutoOn;
@@ -5964,12 +5898,16 @@ function syncSettingsForm() {
       : t('settings.export.statusNeedsFolder');
   }
   renderWslPanel();
+  renderToolPreferences();
+  renderCursorStatus();
+}
+
+function syncAppearanceSettings() {
   const systemGlass = state.settings.systemGlass === false ? 'off' : 'system';
   for (const input of els.systemGlassInputs || []) input.checked = input.value === systemGlass;
   if (els.macBackdropInput) els.macBackdropInput.value = macBackdropApi.normalizeMacBackdropMode(state.settings.macBackdrop);
   const reduceMotion = motionPreferenceApi.normalize(state.settings.reduceMotion);
   for (const input of els.reduceMotionInputs || []) input.checked = input.value === reduceMotion;
-  els.liveDotInput.checked = state.settings.showLiveDot !== false;
   els.toolIconsInput.checked = state.settings.showToolIcons !== false;
   els.titleIconInput.checked = state.settings.titleIconOnly === true;
   if (els.tokenNumberAnimationInput) {
@@ -5992,7 +5930,18 @@ function syncSettingsForm() {
     !supportsLocalizedCompactTokenUnits(currentLocale())
   );
   els.swapSettingsRefreshInput.checked = state.settings.settingsInTitlebar === true;
-  els.discordRpcInput.checked = Boolean(state.settings.discordRpcEnabled);
+  els.glassInput.value = String(state.settings.glassOpacity ?? 35);
+  for (const [key, mode] of nativeGlassTintSettings) {
+    if (els[`${key}Input`]) els[`${key}Input`].value = String(macBackdropApi.normalizeLiquidGlassTint(state.settings[key], mode));
+  }
+  els.blurInput.value = String(state.settings.glassBlur ?? 0);
+  if (els.backgroundImageOpacityInput) els.backgroundImageOpacityInput.value = String(state.settings.backgroundImageOpacity ?? defaultAppearance.backgroundImageOpacity);
+  els.zoomInput.value = String(Math.round((Number(state.settings.zoomFactor) || 1) * 100));
+  syncSliderRows();
+  buildAppearanceColorControls();
+}
+
+function syncTraySettings() {
   els.floatingBubbleInput.checked = state.settings.floatingBubbleEnabled === true;
   const floatingBubbleTrigger = state.settings.floatingBubbleTrigger === 'hover' ? 'hover' : 'click';
   for (const input of els.floatingBubbleTriggerInputs || []) input.checked = input.value === floatingBubbleTrigger;
@@ -6012,43 +5961,25 @@ function syncSettingsForm() {
   els.trayOptions?.classList.toggle('hidden', !showTrayIcon || !state.settings.trayMode);
   refreshTrayComposers();
   syncWindowShortcutStatus();
-  if (els.startAtLoginInput) {
-    els.startAtLoginInput.disabled = !state.appInfo?.loginItemSupported;
-    els.startAtLoginInput.checked = Boolean(state.settings.startAtLogin && state.appInfo?.loginItemSupported);
-  }
-  if (els.startupNote) {
-    els.startupNote.textContent = t(state.appInfo?.loginItemSupported
-      ? 'settings.startup.launchAtSignIn'
-      : 'settings.startup.available');
-  }
-  els.glassInput.value = String(state.settings.glassOpacity ?? 35);
-  for (const [key, mode] of nativeGlassTintSettings) {
-    if (els[`${key}Input`]) els[`${key}Input`].value = String(macBackdropApi.normalizeLiquidGlassTint(state.settings[key], mode));
-  }
-  els.blurInput.value = String(state.settings.glassBlur ?? 0);
-  if (els.backgroundImageOpacityInput) els.backgroundImageOpacityInput.value = String(state.settings.backgroundImageOpacity ?? defaultAppearance.backgroundImageOpacity);
-  els.zoomInput.value = String(Math.round((Number(state.settings.zoomFactor) || 1) * 100));
-  syncSliderRows();
+}
+
+function syncLimitSettings() {
+  els.limitsRefreshInput.value = state.settings.limitsRefreshMode === 'adaptive'
+    ? 'adaptive'
+    : String(LIMIT_REFRESH_OPTIONS.includes(Number(state.settings.limitsRefreshMs)) ? state.settings.limitsRefreshMs : 300000);
+  els.showLimitSourceInput.checked = Boolean(state.settings.showLimitSource);
+  els.maskLimitAccountEmailsInput.checked = Boolean(state.settings.maskLimitAccountEmails);
   renderAntigravityStatus();
   renderWorkbuddyStatus();
   renderMimoStatus();
-  renderViewPreferences();
-  renderToolPreferences();
   renderLimitProviderCheckboxes();
   renderExternalProviderStatus('volcengine');
   renderExternalProviderStatus('kimi');
   for (const form of state.settings?.limitAccountForms || []) {
     if (limitProviderAccountGroup(form.id)) renderExternalProviderStatus(form.id);
   }
-  renderSettingsSummaries();
-  // TokenMeter 由本机账户管理页统一管理登录与凭据，不挂接 Electron 账户编辑器。
-  buildAppearanceColorControls();
-  renderTokscaleStatus();
-  renderSettingsAppUpdateRow();
   renderCodexAccounts();
   renderCursorStatus();
-  displaySettings?.sync();
-  syncSettingResets();
 }
 
 function applyVisibleSettingsAppearance() {
@@ -8885,9 +8816,8 @@ function updateTitleFit() {
     els.shell.classList.remove('title-collapsed');
     return;
   }
-  const dotSpace = (els.liveDot?.offsetWidth || 4) + 5;
   // 4px buffer so the swap happens just before clipping would visibly start.
-  const collapse = measure.scrollWidth + 4 > container.clientWidth - dotSpace;
+  const collapse = measure.scrollWidth + 4 > container.clientWidth;
   els.shell.classList.toggle('title-collapsed', collapse);
 }
 
@@ -8896,7 +8826,6 @@ if (typeof ResizeObserver === 'function') {
   if (tb) new ResizeObserver(updateTitleFit).observe(tb);
 }
 
-window.addEventListener('blur', () => cancelTokenRateBoost());
 
 function renderNotchPageChoices() {
   window.TokenMonitorNotchPageSettings?.render({ document, container: document.getElementById('notchPageChoices'),
@@ -9241,7 +9170,10 @@ async function init() {
   flushPendingTrayOpen();
   // The first snapshot can still be scanning when the window shows; paint each
   // view's loading shape now rather than the page's static zeros.
-  if (!state.stats) renderAppContent();
+  if (!state.stats) {
+    state.stats = window.tokenMonitor.initialStats?.() ?? null;
+    renderAppContent();
+  }
   const hibernateReveal = new URLSearchParams(window.location.search).get('hibernateReveal') === '1';
   if (hibernateReveal) {
     // Do not reveal the recreated popover on the static zero defaults. Wait for
@@ -9292,7 +9224,6 @@ async function init() {
       state.streamConnected = Boolean(status.connected);
       state.mode = status.mode || state.mode;
       state.streamFailure = status.connected ? null : (status.reason ? { reason: status.reason, detail: status.detail ?? null } : null);
-      setLiveDot(state.streamConnected);
       renderSyncPanel();
     }
   } catch (_) {}
@@ -9388,12 +9319,18 @@ els.pinButton.addEventListener('click', (event) => {
 });
 initFooterActionDisclosure();
 els.settingsButton.addEventListener('click', (event) => {
+  // 慢启动时沿用托盘的待打开请求，避免在配置和翻译就绪前显示模板。
+  if (!initialSettingsApplied || !state.settings) {
+    handleTrayOpenRequest('settings');
+    return;
+  }
   showSettingsSection();
   els.settingsPanel.classList.toggle('hidden');
   const settingsOpen = isSettingsPanelOpen();
   if (settingsOpen) {
     resetMainViewSettings();
-    syncSettingsForm();
+    if (settingsDomSyncPending) syncSettingsForm();
+    else renderSettingsSummaries();
   } else {
     syncModeSelect?.close();
     syncContentForm?.closeHelp();
@@ -9538,25 +9475,6 @@ els.hubModeOptions.addEventListener('change', async (event) => {
   await refreshStats();
 });
 
-// Both, not just the mark: either one reveals the reading on hover, so a click or hold that
-// only worked on one of them would leave the other looking broken. The suppression listener
-// must be registered before the existing toggle listener so a long hold does not also toggle
-// the persisted speed/burn framing when its pointerup synthesizes a click.
-els.appTitleMark?.addEventListener('pointerdown', startTokenRateBoost);
-els.liveDot?.addEventListener('pointerdown', startTokenRateBoost);
-els.appTitleMark?.addEventListener('lostpointercapture', (event) => {
-  // A normal pointerup has already entered settling before capture is released. Only an
-  // unexpected loss while boosting is a cancellation; otherwise the release animation would
-  // be cut off immediately by the browser's follow-up lostpointercapture event.
-  cancelTokenRateBoost(event, { preserveSettling: true });
-});
-els.liveDot?.addEventListener('lostpointercapture', (event) => {
-  cancelTokenRateBoost(event, { preserveSettling: true });
-});
-els.appTitleMark?.addEventListener('click', suppressTokenRateClickAfterHold);
-els.liveDot?.addEventListener('click', suppressTokenRateClickAfterHold);
-els.appTitleMark?.addEventListener('click', toggleTokenRateMode);
-els.liveDot?.addEventListener('click', toggleTokenRateMode);
 if (els.liveTokenRate && els.liveTokenRateCard && els.liveTokenRateCardBody) {
   bindLiveTokenRateCard(els.liveTokenRate, els.liveTokenRateCard, els.liveTokenRateCardBody, () => renderLiveTokenRate(true));
 }
@@ -9828,11 +9746,10 @@ function setupSettingsAccordion(group, toggle, details, onExpandedChange) {
 
 setupSettingsAccordion(els.appUpdateNotes, els.appUpdateNotesToggle, els.appUpdateNotesDetails);
 setupSettingsAccordion(els.advancedSettingsGroup, els.advancedSettingsToggle, els.advancedSettingsDetails);
-function closeAppearanceColorPickerOnCollapse(expanded) {
-  if (!expanded) appearanceColorPicker.close();
-}
-setupSettingsAccordion(els.themeAdvancedGroup, els.themeAdvancedToggle, els.themeAdvancedDetails, closeAppearanceColorPickerOnCollapse);
-setupSettingsAccordion(els.themeVendorGroup, els.themeVendorToggle, els.themeVendorDetails, closeAppearanceColorPickerOnCollapse);
+setupSettingsAccordion(els.themeAdvancedGroup, els.themeAdvancedToggle, els.themeAdvancedDetails,
+  expanded => expanded ? renderThemeColorGrid() : appearanceColorPicker.close());
+setupSettingsAccordion(els.themeVendorGroup, els.themeVendorToggle, els.themeVendorDetails,
+  expanded => expanded ? renderVendorColorList() : appearanceColorPicker.close());
 setupSettingsAccordion(els.appearanceLegacyGroup, els.appearanceLegacyToggle, els.appearanceLegacyDetails);
 setupSettingsAccordion(els.edgeDockMoreOptionsGroup, els.edgeDockMoreOptionsToggle, els.edgeDockMoreOptionsDetails);
 setupSettingsAccordion(els.notchMoreOptionsGroup, els.notchMoreOptionsToggle, els.notchMoreOptionsDetails);
@@ -9854,7 +9771,6 @@ for (const input of els.reduceMotionInputs || []) {
     await saveAppearanceFromControls();
   });
 }
-els.liveDotInput.addEventListener('change', saveAppearanceFromControls);
 
 els.toolIconsInput.addEventListener('change', async () => {
   state.settings.showToolIcons = els.toolIconsInput.checked;
@@ -10517,7 +10433,6 @@ window.tokenMonitor.onHubPush?.((payload) => {
 
 function renderConnectionStatus(surface = visibleStatsSurface()) {
   if (surface !== 'main') return;
-  setLiveDot(state.streamConnected);
   setStatus(statusTextFor(state.mode, state.streamConnected));
   if (isSettingsSurfaceVisible()) renderSyncPanel();
 }
@@ -10537,7 +10452,7 @@ function renderStatsUpdate() {
     refreshAccountOwnerReadings();
     renderSettingsSummaries();
     renderLimitProviderCheckboxes();
-    renderToolPreferences();
+    if (state.settingsSections.tools) renderToolPreferences();
     renderWslPanel();
     renderExternalProviderStatus('volcengine');
     renderExternalProviderStatus('kimi');
@@ -10558,8 +10473,7 @@ function handleWindowVisibilityChange() {
   pluginViewHost?.refreshDemand();
   if (els.syncPanelSignal) els.syncPanelSignal.dataset.windowHidden = String(isRendererWindowHidden());
   if (!statsRenderScheduler.visibilityChanged()) return;
-  if (isRendererWindowHidden()) cancelTokenRateBoost();
-  else applyFloatingBubbleState(state.floatingBubble, { renderContent: false });
+  if (!isRendererWindowHidden()) applyFloatingBubbleState(state.floatingBubble, { renderContent: false });
   if (!isRendererWindowHidden() && state.settings?.hubMode === 'client' && hubBuildStatusRefreshDue()) {
     void refreshHubBuildStatus();
   }
@@ -11813,6 +11727,8 @@ function syncCustomTrayClockTimer() {
 }
 
 function refreshTrayComposers(options) {
+  // TokenMeter 的托盘和悬浮窗由原生设置接管，不创建上游隐藏的图标编辑器。
+  if (!window.tokenMonitor.setTrayIcons) return;
   if (isSettingsSurfaceVisible()) syncTrayProviderIconDemand();
   const surfaces = [
     { id: 'tray', root: els.trayComposer, visible: true },

@@ -22,6 +22,10 @@ const panels: Record<string, () => Promise<{ default: Component }>> = {
 }
 
 async function mount() {
+  // 旧版 WebView2 不识别 :popover-open，渲染器会在首次请求用量前中断。
+  if (route !== '#floating' && route !== '#ring-details' && typeof HTMLElement.prototype.showPopover !== 'function') {
+    await import('@oddbird/popover-polyfill')
+  }
   // 独立仪表盘不需要主面板的账户监听、全局样式和其他窗口组件。
   if (route === '#dashboard') return import('./dashboard')
   const panel = panels[route]

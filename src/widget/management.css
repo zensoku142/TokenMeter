@@ -2,11 +2,11 @@
 @import '../controls.css' layer(meter-base);
 
 /* 保留主窗口的标题栏和原生窗口按钮。只切换正文，返回时恢复原页。 */
-.shell:has(.meter-heading) > :not(.titlebar, .meter-page),
-.shell:has(.meter-heading) .titlebar > :not(.meter-heading, .window-actions) {
+.shell.meter-open > :not(.titlebar, .meter-page),
+.shell.meter-open .titlebar > :not(.meter-heading, .window-actions) {
   display: none !important;
 }
-.shell:has(.meter-heading) .titlebar { padding-top: 0; flex: none; }
+.shell.meter-open .titlebar { padding-top: 0; flex: none; }
 .meter-heading .icon-button { flex: none; }
 .meter-heading svg { width: 14px; height: 14px; }
 .meter-page {

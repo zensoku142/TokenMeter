@@ -6,6 +6,9 @@ export default defineConfig({
   plugins: [vue(), {
     name: 'token-monitor-renderer',
     transform(code, id) {
+      // 兼容包只转换 JS 的选择器。CSS 同时匹配原生状态和旧 WebView 使用的类名。
+      if (id.includes('/third_party/token-monitor/src/') && id.endsWith('.css') && code.includes(':popover-open'))
+        return code.replaceAll(':popover-open', ':is(:popover-open, .\\:popover-open)')
       if (id.endsWith('/third_party/token-monitor/src/electron/renderer/i18n.js'))
         code = compactMessages(code, this.parse)
       // 原版 UMD 同时支持 Node 和浏览器。只给它绑定 WebView 环境，防止 esbuild

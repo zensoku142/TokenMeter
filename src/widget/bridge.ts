@@ -9,7 +9,7 @@ import { t } from '../i18n'
 import { usePanelTray } from '../panelTray'
 import { defaultMotionReduction } from '../appearance'
 import { resizeBackground } from '../background'
-import { checkUpdates, checking, update } from '../updates'
+import { checkUpdates, update, updateStatus, watchUpdates } from '../updates'
 import { overviewDay } from '../overview'
 import { accountLimits, widgetStats, type Snapshot } from '../dashboard/model'
 import { rates, type RatePoint } from '../tokenRate'
@@ -38,6 +38,7 @@ export let colorPicker: {
 
 export const quotaPanel = shallowReactive({
   visible: false, refresh: 0,
+  usageStatus: '正在读取本机用量…',
   target: null as HTMLElement | null,
   accountId: '',
   hiddenItems: undefined as unknown,
@@ -70,15 +71,14 @@ export function restoreQuotaProvider(provider: string) {
   syncDisplay()
 }
 
-// 与 dashboard.rs 的匿名账户标识一致。显示名、排序和同平台的账户序号都会变化。
+// 共享原生端生成的匿名键，避免 Web Crypto 不可用时整窗初始化和采集一起中断。
 const homeKeys = new Map<string, string>()
-async function homeKey(a: Account) {
-  const cached = homeKeys.get(a.id)
-  if (cached) return cached
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(a.id))
-  const key = a.provider + ':' + Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('')
-  homeKeys.set(a.id, key)
-  return key
+async function panelState() {
+  const value = await invoke<DashboardState>('dashboard_state')
+  for (const a of value.accounts) {
+    if (a.id) homeKeys.set(a.id, a.provider + ':' + a.key)
+  }
+  return value
 }
 
 let onView: (view: string, key?: string) => void
@@ -91,7 +91,8 @@ export async function selectAccount(account: Account) {
     return
   }
   const origin = management.value
-  const key = await homeKey(account)
+  if (!homeKeys.has(account.id)) await panelState()
+  const key = homeKeys.get(account.id)
   if (prefs.value.active !== account.id && !(await choose(account))) return
   if (management.value !== origin) return
   management.value = undefined
@@ -102,7 +103,7 @@ function updateInfo() {
   const release = update.value
   const items = release?.notes.split(/\r?\n/).map(line => line.trim()).filter(Boolean) ?? []
   return {
-    currentVersion: version, checking: checking.value, installSupported: true,
+    currentVersion: version, ...updateStatus, lastErrorKind: 'metadata', installSupported: true,
     hasUpdate: !!release?.newer, showUpdateNotice: !!release?.newer && release.hash !== prefs.value.skipped,
     latest: release && { version: release.version, releaseNotes: { zh: [{ title: t('应用更新'), items }] } },
   }
@@ -134,12 +135,14 @@ async function fitWidget() {
   const width = Math.min(360, size.width / scaleFactor)
   const height = Math.min(650, size.height / scaleFactor)
   const next = new LogicalSize(width, height).toPhysical(scaleFactor)
-  if (old.width !== next.width || old.height !== next.height) await win.setSize(next)
+  const resized = old.width !== next.width || old.height !== next.height
+  if (resized) await win.setSize(next)
   const pos = await win.outerPosition()
   if (request !== fitRevision) return
   const x = Math.max(position.x, Math.min(pos.x, position.x + size.width - next.width))
   const y = Math.max(position.y, Math.min(pos.y, position.y + size.height - next.height))
   if (x !== pos.x || y !== pos.y) await win.setPosition(new PhysicalPosition(x, y))
+  return resized
 }
 
 export function createWidgetBridge() {
@@ -151,6 +154,8 @@ export function createWidgetBridge() {
   let nextFallback = 0
   let usageDay = ''
   let stateVersion = 0
+  let readingsDirty = false
+  let readingFrame = 0
   let write = Promise.resolve()
   let visible = false
   let visibilityVersion = 0
@@ -160,6 +165,7 @@ export function createWidgetBridge() {
   const rate = rates()
   let nextScan = 0
   let logTimer: number | undefined
+  let logsWaiting = false
   let onStats: (event: unknown) => void
   let onSettings: (settings: WidgetSettings) => void
   let onMaterial: (settings: object) => void
@@ -180,7 +186,7 @@ export function createWidgetBridge() {
   function syncWatch() {
     if (!state) return
     const watching = visible && !disposed
-    const footer = watching && settings().showLiveTokenRate === true
+    const footer = watching && readView().showLiveTokenRate === true
     const velocity = watching && (footer || !!quotaPanel.onRate)
     if (!footer) rate.clear()
     if (!watching) {
@@ -194,18 +200,16 @@ export function createWidgetBridge() {
   // 展开的账户与底栏共用测速监听，收起后只跟随底栏设置。
   watch(() => !!quotaPanel.onRate, syncWatch)
   const profile = async () => {
-    await win.setAlwaysOnTop(prefs.value.widget_window === 'floating')
+    // 窗口外观是可选能力。旧版 WebView2 或多屏信息异常时仍要完成初始化并读取用量。
+    await win.setAlwaysOnTop(prefs.value.widget_window === 'floating').catch(() => {})
     const zoom = Number(settings().zoomFactor)
-    if (zoom >= .5 && zoom <= 2) await getCurrentWebview().setZoom(zoom)
-    await fitWidget()
+    if (zoom >= .5 && zoom <= 2) await getCurrentWebview().setZoom(zoom).catch(() => {})
+    await fitWidget().catch(() => {})
     await applySurface()
   }
   async function readState() {
     const ticket = ++stateVersion
-    const [value] = await Promise.all([
-      invoke<DashboardState>('dashboard_state'),
-      ...accounts.value.filter(a => a.pinned && !homeKeys.has(a.id)).map(homeKey),
-    ])
+    const value = await panelState()
     if (ticket === stateVersion && !disposed) state = value
   }
   function push(stats: Data) {
@@ -221,21 +225,40 @@ export function createWidgetBridge() {
     if (pending && !force) return pending
     if (force) usageInvalidated = false
     const id = ++generation
-    const request: Promise<Data> = invoke<Snapshot>('dashboard_snapshot', { force }).then(result => {
+    if (!last) quotaPanel.usageStatus = '正在读取本机用量…'
+    const request: Promise<Data> = invoke<Snapshot>('dashboard_snapshot', { force, preferCached: !last && !force }).then(result => {
       // 切换采集范围或连续刷新后，只让最后一次请求决定当前视图。
       if (id !== generation && (pending || last)) return pending ?? last!
       const data = widgetStats(result, state, id)
       if (id === generation && !disposed) {
         last = data
         usageDay = overviewDay(new Date())
-        nextFallback = Date.now() + 300000
+        nextFallback = result.revalidate ? 0 : Date.now() + 300000
+        quotaPanel.usageStatus = result.revalidate ? '缓存数据 · 刷新中'
+          : !result.groups.length ? (result.issues ? '刷新失败，请重试' : '未找到记录，请检查本机日志目录') : ''
+        // 启动时的磁盘摘要仅用于首屏。后台校验与已有预读共用扫描器，避免连续重扫。
+        if (result.revalidate) window.setTimeout(() => {
+          if (id === generation) void reload()
+        }, 0)
         if (result.issues && visible) showNote(result.issues + ' ' + t('项读取异常'))
       }
       return last ?? data
     })
     pending = request
     try { return await request }
-    finally { if (pending === request) pending = undefined }
+    catch (error) {
+      if (id === generation) quotaPanel.usageStatus = '刷新失败，请重试'
+      throw error
+    }
+    finally {
+      if (pending === request) {
+        pending = undefined
+        if (logsWaiting) {
+          logsWaiting = false
+          scheduleLogs()
+        }
+      }
+    }
   }
 
   async function reload(force = false) {
@@ -263,25 +286,39 @@ export function createWidgetBridge() {
     quotaPanel.visible = visible
     onVisibility?.(visible)
     await profile()
-    if (await rendered('.shell .titlebar')) return
+    if (await rendered('.shell .titlebar') || disposed) return
     syncWatch()
-    if (prefs.value.updates) void checkUpdates(true)
+    cleanups.push(watchUpdates())
     if (!config.value!.accounts.length || prefs.value.floating === 'hidden') await invoke('show_panel')
   })
   async function save(patch: WidgetSettings) {
+    // 外观表单每次都会带上缩放和测速开关。调颜色时不重新定位窗口或重置玻璃层。
+    const before = readView()
+    const behavior = prefs.value.widget_window || 'normal'
     const next = await saveSettings(patch)
     if (Object.keys(next).length) {
-      const fresh = await invoke<DashboardState>('dashboard_state')
+      const fresh = await panelState()
       state = fresh
     }
-    if ('windowBehavior' in patch || 'zoomFactor' in patch) await profile()
-    if ('showLiveTokenRate' in patch) syncWatch()
+    if (('windowBehavior' in patch && patch.windowBehavior !== behavior) ||
+        ('zoomFactor' in patch && patch.zoomFactor !== (before.zoomFactor ?? 1))) await profile()
+    if ('showLiveTokenRate' in patch && patch.showLiveTokenRate !== (before.showLiveTokenRate ?? false)) syncWatch()
     return settings()
   }
   async function refreshState() {
     await initial
     await readState()
     updateLimits()
+  }
+  // 托盘图标直接使用单个账户读数。整窗快照仅在可见时读取，同一帧的多账户通知合并处理。
+  function scheduleReadings() {
+    if (!visible || disposed || readingFrame) return
+    readingFrame = requestAnimationFrame(() => {
+      readingFrame = 0
+      if (!visible || disposed) return
+      readingsDirty = false
+      void refreshState()
+    })
   }
   // 托盘隐藏和原生关闭不会可靠触发 WebView2 的 visibilitychange。
   // 同步给上游调度器，隐藏时收到的读数等窗口重新可见再绘制。
@@ -300,6 +337,7 @@ export function createWidgetBridge() {
     quotaPanel.visible = visible = true
     onVisibility?.(true)
     syncWatch()
+    if (readingsDirty) scheduleReadings()
   }
   // 小窗不在任务栏显示。收起时让原生端通知悬浮窗恢复，不能只隐藏 WebView。
   function collapse() {
@@ -314,9 +352,10 @@ export function createWidgetBridge() {
     if (ticket !== visibilityVersion || disposed) return
     show()
     onSummon?.()
-    await fitWidget()
+    const resized = await fitWidget().catch(() => false)
     if (ticket !== visibilityVersion || disposed) return
-    await applySurface()
+    // 单纯收起/展开不会改变裁剪区域。重置材质会让 DWM 在首帧拆掉再重建模糊层。
+    if (resized) await applySurface()
     if (ticket === visibilityVersion && !disposed) void reload(usageInvalidated)
   })
   if (tasksAvailable) {
@@ -345,21 +384,30 @@ export function createWidgetBridge() {
   subscribe<RatePoint[]>('dashboard-rate', points => {
     if (!visible || !state || disposed) return
     quotaPanel.onRate?.(points)
-    if (settings().showLiveTokenRate) rate.update(points)
+    if (readView().showLiveTokenRate) rate.update(points)
   })
-  subscribe('dashboard-logs', () => {
+  function scheduleLogs() {
     if (disposed || logTimer != null) return
     if (!visible) {
       usageInvalidated = true
       return
     }
-    // 速率直达，连续输出的日志变动合并后才请求一次完整统计。
+    // 低配机器首次扫描可能比推送间隔长。先交付这一轮，再合并补扫，避免结果一直被丢弃。
+    if (pending) {
+      logsWaiting = true
+      return
+    }
     logTimer = window.setTimeout(() => {
       logTimer = undefined
+      if (pending) {
+        logsWaiting = true
+        return
+      }
       nextScan = Date.now() + 15000
       void reload(true)
     }, Math.max(1200, nextScan - Date.now()))
-  })
+  }
+  subscribe('dashboard-logs', scheduleLogs)
   subscribe<[string, string, boolean]>('notice-account', ([id, revision, editing]) => {
     const a = accounts.value.find(a => a.id === id && a.pinned && a.revision === revision)
     if (!a) return
@@ -382,7 +430,11 @@ export function createWidgetBridge() {
   subscribe('refresh', refreshVisible)
   subscribe<string>('pet_error', reason => showNote(reason))
   // 主面板的原生事件由 state.start 校验账户版本，不能再订阅一份绕过旧读数检查。
-  watch(readings, () => void refreshState(), { deep: true })
+  // 每次推送都替换整个账户条目，无需递归遍历其历史数组。
+  watch(readings, () => {
+    readingsDirty = true
+    scheduleReadings()
+  }, { deep: 1 })
   window.addEventListener('storage', event => {
     if (event.key === widgetKey && state && !disposed) onSettings?.(settings())
   })
@@ -393,12 +445,13 @@ export function createWidgetBridge() {
   watch([prefs, dark], async ([p, isDark], [old, wasDark]) => {
     if (!state) return
     await refreshState()
-    if (p.glass !== old.glass || p.transparent !== old.transparent ||
-        p.windows_backdrop !== old.windows_backdrop || isDark !== wasDark) await applySurface()
-    onMaterial?.(material())
+    const changed = p.glass !== old.glass || p.transparent !== old.transparent ||
+      p.windows_backdrop !== old.windows_backdrop || isDark !== wasDark
+    if (changed) await applySurface()
+    if (changed || p.theme !== old.theme) onMaterial?.(material())
     onSettings?.(settings())
   }, { flush: 'post' })
-  void win.onScaleChanged(async () => { await fitWidget(); await applySurface() }).then(off => cleanups.push(off))
+  void win.onScaleChanged(async () => { await fitWidget().catch(() => {}); await applySurface() }).then(off => cleanups.push(off))
   void win.onFocusChanged(async ({payload: focused}) => {
     const focus = ++focusVersion
     const ticket = visibilityVersion
@@ -422,6 +475,7 @@ export function createWidgetBridge() {
   }).then(off => cleanups.push(off))
   window.addEventListener('pagehide', () => {
     disposed = true
+    cancelAnimationFrame(readingFrame)
     fitRevision++
     syncWatch()
     cleanups.forEach(off => off())
@@ -460,13 +514,14 @@ export function createWidgetBridge() {
         resettableSettingsDefaults: {
           language: 'auto', startAtLogin: false, windowBehavior: 'normal', windowsBackdrop: 'acrylic',
           systemGlass: true, textSize: 'standard', reduceMotion: defaultMotionReduction, tokenNumberAnimation: 'roll',
-          periodMonthMode: 'month', showLiveDot: true, showToolIcons: true, titleIconOnly: true,
+          periodMonthMode: 'month', showToolIcons: true, titleIconOnly: true,
           showCompactTotalTokens: false, compactTokenUnits: 'localized', settingsInTitlebar: false,
           showLiveTokenRate: false, currency: 'USD',
         },
         systemDarkUi: systemTheme.matches, preferredLanguages: navigator.languages }
     },
     async getNativeMaterialState() { await initial; return material() },
+    initialStats: () => ({mode: 'local', periods: {}, limits: accountLimits(state, true)}),
     async getStats(options?: { force?: boolean; streamCache?: boolean }) {
       await initial
       if (!visible || disposed) return last ?? {mode: 'local', periods: {}, limits: accountLimits(state, true)}
@@ -490,7 +545,7 @@ export function createWidgetBridge() {
     },
     async getAppUpdateState() { return updateInfo() },
     onAppUpdatePush(fn: (info: ReturnType<typeof updateInfo>) => void) {
-      cleanups.push(watch([checking, update], () => fn(updateInfo())))
+      cleanups.push(watch([updateStatus, update], () => fn(updateInfo())))
     },
     async checkAppUpdateNow() { await checkUpdates(false); return updateInfo() },
     async dismissAppUpdate(target: string) {

@@ -226,11 +226,21 @@ pub(crate) fn dashboard_material(
         };
     };
     let hwnd = handle.0;
-    // Windows 10 没有 DWM 圆角，但仍能使用 Accent。圆角和边框设置只影响窗口外形。
-    dwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32);
-    dwm(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-    let supported = unsafe { GetSystemMetrics(SM_REMOTESESSION) } == 0;
+    let supported = configure_frame(hwnd, true);
     material(window, hwnd, supported, glass, options)
+}
+
+fn configure_frame(hwnd: HWND, round: bool) -> bool {
+    // 圆角属性从 Win11 开始可用。Win10 上 Accent 可能报告成功却只留下透明底，
+    // 因此所有窗口共用这个能力判断，旧系统和远程桌面直接使用基础背景。
+    let corners = if round {
+        DWMWCP_ROUND
+    } else {
+        DWMWCP_DONOTROUND
+    };
+    let supported = dwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, corners as u32);
+    dwm(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+    supported && unsafe { GetSystemMetrics(SM_REMOTESESSION) } == 0
 }
 
 fn dwm(hwnd: HWND, key: i32, value: u32) -> bool {
@@ -554,18 +564,7 @@ pub fn apply_surface(
     let scale = window.scale_factor().unwrap_or(1.);
     let size = clip(hwnd, scale, window.label(), &outline);
     let shaped = size.is_some();
-    let rounded = dwm(
-        hwnd,
-        DWMWA_WINDOW_CORNER_PREFERENCE,
-        if main && !bubble {
-            DWMWCP_ROUND
-        } else {
-            DWMWCP_DONOTROUND
-        } as u32,
-    );
-    let supported =
-        (rounded || window.label() == "main") && unsafe { GetSystemMetrics(SM_REMOTESESSION) } == 0;
-    dwm(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+    let supported = configure_frame(hwnd, main && !bubble);
     if !shaped {
         unsafe {
             SetWindowRgn(hwnd, null_mut(), 1);
@@ -720,7 +719,8 @@ mod tests {
             assert_eq!(main.outer_size().unwrap(), size);
             assert_eq!(main.outer_position().unwrap(), origin);
         }
-        for style in ["mica", "frosted"] {
+        // 在 Win11 上也覆盖 Win10 不支持原生材质时的路径。
+        for style in ["accent", "acrylic", "mica", "mica-alt", "frosted"] {
             assert_eq!(
                 material(
                     &main,
@@ -733,6 +733,21 @@ mod tests {
                     }
                 ),
                 "basic"
+            );
+        }
+        for (transparent, expected) in [(true, "transparent"), (false, "solid")] {
+            assert_eq!(
+                material(
+                    &main,
+                    hwnd,
+                    false,
+                    false,
+                    BackdropOptions {
+                        transparent,
+                        ..Default::default()
+                    }
+                ),
+                expected
             );
         }
         main.destroy().unwrap();

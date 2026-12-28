@@ -34,7 +34,7 @@ export function settingsFor(state: DashboardState) {
     windowsAppliedBackdrop: nativeMaterial.value === 'glass' ? (appearance.frosted ? 'frosted' : 'acrylic') : nativeMaterial.value,
     windowsBackdropFallback: p.glass && nativeMaterial.value === 'glass' && !appearance.frosted && p.windows_backdrop !== 'acrylic',
     ...appearance,
-    showLiveDot: true, showLiveTokenRate: false, showToolIcons: true, titleIconOnly: true, tokenNumberAnimation: 'roll',
+    showLiveTokenRate: false, showToolIcons: true, titleIconOnly: true, tokenNumberAnimation: 'roll',
     showCompactTotalTokens: false, compactTokenUnits: 'localized',
     displayFontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif',
     interfaceFontFamily: '', zoomFactor: 1, periodTabOrder: [], periodMonthMode: 'month',
@@ -101,6 +101,8 @@ export async function saveSettings(patch: WidgetSettings) {
   }
   for (const [key, field] of Object.entries(nativeFields))
     if (Object.hasOwn(patch, key)) Object.assign(next, { [field]: patch[key] })
+  // 外观表单会连隐藏滑块一起提交。基础背景的染色值不能覆盖原来的玻璃强度。
+  if (nativeMaterial.value === 'basic') delete next.glass_strength
   if (typeof patch.systemGlass === 'boolean') {
     next.glass = patch.systemGlass
     next.transparent = !patch.systemGlass
