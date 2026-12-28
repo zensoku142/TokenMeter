@@ -76,15 +76,18 @@ test('monitor overview matches the original window and uses one local snapshot',
   await page.evaluate(() => (window as any).rate(539500))
   await page.waitForTimeout(1000)
   await capture(page, info, 'overview')
+  // Windows 字体回退会让标题栏和首行各差 1px。按实际行高检查对齐和 14px 行距，避免误差累积。
+  const first = (await page.locator('.dash-hero-main').boundingBox())!
+  expect([55, 56]).toContain(Math.round(first.y))
+  const secondY = first.y + first.height + 14
   for (const [selector, x, y, width, height] of [
-    ['.dash-hero-main', 22, 56, 741, 171], ['#dashVelocity', 777, 56, 381, 171],
-    ['#dashActivityCol', 22, 241, 741, 368], ['#dashQuotasCard', 777, 241, 381, 368],
-    ['#dashCards', 22, 623, 1136, 71],
+    ['.dash-hero-main', 22, first.y, 741, 171], ['#dashVelocity', 777, first.y, 381, 171],
+    ['#dashActivityCol', 22, secondY, 741, 368], ['#dashQuotasCard', 777, secondY, 381, 368],
+    ['#dashCards', 22, secondY + 368 + 14, 1136, 71],
   ] as const) {
     const box = (await page.locator(selector).boundingBox())!
-    expect([box.x, box.y, box.width].map(Math.round)).toEqual([x, y, width])
-    // 字体行高含小数，按截图上下边界测量会有不到一像素的舍入差。
-    expect(Math.abs(box.height - height)).toBeLessThan(1)
+    expect([box.x, box.y, box.width].map(Math.round)).toEqual([x, Math.round(y), width])
+    expect(Math.abs(box.height - height)).toBeLessThan(2)
   }
   await expect(page.locator('.topo-node--device')).toContainText('24 tok/s')
   await expect(page.locator('#dashHeroMessages')).toHaveText('387')
