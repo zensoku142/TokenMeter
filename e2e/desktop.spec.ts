@@ -453,6 +453,10 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
               return args.glass ? 'glass' : args.backdrop?.transparent ? 'transparent' : 'solid'
             case 'window_dragging':
               return false
+            case 'plugin:window|start_dragging':
+              // 主面板标题栏仍使用系统拖动，悬浮窗则通过 set_position 自行移动。
+              window.dispatchEvent(new CustomEvent('fixture-move', { detail: { x: 1844, y: 230 } }))
+              return
             case 'set_floating_visible':
               if (location.hash !== '#floating') throw new Error('unexpected floating visibility request')
               ;(window as any).petHidden = !args.visible
