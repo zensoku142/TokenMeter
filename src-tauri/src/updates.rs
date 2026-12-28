@@ -27,6 +27,7 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize)]
 pub struct Release {
     tag_name: String,
+    published_at: Option<String>,
     #[serde(default)]
     draft: bool,
     #[serde(default)]
@@ -79,7 +80,7 @@ fn client() -> Result<Client> {
         .build()
         .map_err(|_| "无法初始化下载服务".into())
 }
-fn latest(client: &Client, pet: bool, preview: bool) -> Result<Release> {
+fn releases(client: &Client) -> Result<Vec<Release>> {
     let response = client
         .get(API)
         .query(&[("per_page", 100)])
@@ -87,9 +88,33 @@ fn latest(client: &Client, pet: bool, preview: bool) -> Result<Release> {
         .send()
         .and_then(|r| r.error_for_status())
         .map_err(|_| "无法获取 GitHub 版本信息")?;
-    let releases: Vec<Release> = crate::providers::limited_json(response, 8 * 1024 * 1024)
-        .map_err(|_| "版本信息格式错误")?;
-    select(releases, pet, preview).ok_or("没有可用版本".into())
+    crate::providers::limited_json(response, 8 * 1024 * 1024).map_err(|_| "版本信息格式错误".into())
+}
+
+fn main_update(client: &Client, preview: bool) -> Result<(Release, Info)> {
+    let items = releases(client)?;
+    // 从预览版切回稳定通道时，也要用已安装预览版的发布时间防止回退。
+    let tag = format!("v{VERSION}");
+    let current = items.iter().find(|r| r.tag_name == tag && !r.draft);
+    let published = match current {
+        Some(r) => r.published(),
+        None => {
+            // 老版本可能已经不在最近 100 条发布记录内。
+            let response = client
+                .get(format!("{API}/tags/{tag}"))
+                .timeout(Duration::from_secs(15))
+                .send()
+                .and_then(|r| r.error_for_status())
+                .map_err(|_| "无法获取当前版本的发布时间")?;
+            let r: Release = crate::providers::limited_json(response, 8 * 1024 * 1024)
+                .map_err(|_| "版本信息格式错误")?;
+            r.published().filter(|_| !r.draft && r.tag_name == tag)
+        }
+    }
+    .ok_or("当前版本的发布时间无效")?;
+    let release = select(items, false, preview).ok_or("没有可用版本")?;
+    let info = release.info(client, published)?;
+    Ok((release, info))
 }
 fn select(releases: Vec<Release>, pet: bool, preview: bool) -> Option<Release> {
     releases
@@ -100,10 +125,17 @@ fn select(releases: Vec<Release>, pet: bool, preview: bool) -> Option<Release> {
             if !preview && !version.pre.is_empty() {
                 return None;
             }
-            Some((version, r))
+            let published = if pet { 0 } else { r.published()? };
+            Some((version, published, r))
         })
-        .max_by(|a, b| a.0.cmp_precedence(&b.0))
-        .map(|(_, r)| r)
+        .max_by(|a, b| {
+            if pet {
+                a.0.cmp_precedence(&b.0)
+            } else {
+                a.1.cmp(&b.1)
+            }
+        })
+        .map(|(_, _, r)| r)
 }
 fn checksum(list: &str, name: &str) -> Result<String> {
     let mut hashes = list.lines().filter_map(|line| {
@@ -138,6 +170,19 @@ fn installed_hash() -> Option<String> {
     Some(hash)
 }
 impl Release {
+    fn published(&self) -> Option<i64> {
+        chrono::DateTime::parse_from_rfc3339(self.published_at.as_deref()?)
+            .ok()
+            .map(|date| date.timestamp())
+    }
+    fn is_update(&self, current: i64, installed: Option<&str>, hash: &str) -> bool {
+        if self.tag_name == format!("v{VERSION}") {
+            // 同一个 Release 覆盖安装包时，发布时间可能不变。
+            installed.is_some_and(|old| old != hash)
+        } else {
+            self.published().is_some_and(|time| time > current)
+        }
+    }
     fn version(&self, pet: bool) -> Option<Version> {
         Version::parse(
             self.tag_name
@@ -181,14 +226,12 @@ impl Release {
         }
         Ok(expected)
     }
-    fn info(&self, client: &Client) -> Result<Info> {
+    fn info(&self, client: &Client, current: i64) -> Result<Info> {
         let version = self.version(false).ok_or("主版本无效")?;
-        let current = Version::parse(VERSION).map_err(|_| "本机版本无效")?;
         let name = format!("TokenMeter-Setup-v{version}-x64.exe");
         let size = self.asset(&name)?.size;
         let hash = self.hash(client, &name)?;
-        let newer = version > current
-            || version == current && installed_hash().is_some_and(|old| old != hash);
+        let newer = self.is_update(current, installed_hash().as_deref(), &hash);
         Ok(Info {
             version: version.to_string(),
             notes: self
@@ -275,7 +318,7 @@ pub async fn check_update(store: State<'_, Shared>, preview: bool, auto: bool) -
         let receipt = installed_hash()
             .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
             .unwrap_or_else(|| "dev".into());
-        let path = dir.join(format!("update-v2-{VERSION}-{preview}-{receipt}.json"));
+        let path = dir.join(format!("update-v3-{VERSION}-{preview}-{receipt}.json"));
         let now = chrono::Utc::now().timestamp();
         if auto {
             if let Some(info) = cached_info(&path, now) {
@@ -283,7 +326,7 @@ pub async fn check_update(store: State<'_, Shared>, preview: bool, auto: bool) -
             }
         }
         let client = client()?;
-        let info = latest(&client, false, preview)?.info(&client)?;
+        let (_, info) = main_update(&client, preview)?;
         if let Ok(data) = serde_json::to_vec(&(now, &info)) {
             let _ = fs::write(path, data);
         }
@@ -312,8 +355,7 @@ pub async fn install_update(
         CANCELLED.store(false, Ordering::Relaxed);
         let client = client()?;
         // 下载前重新读取发布信息，绝不采信前端传入的路径或更换后的同名附件。
-        let release = latest(&client, false, preview)?;
-        let info = release.info(&client)?;
+        let (release, info) = main_update(&client, preview)?;
         if !info.newer || info.version != version || info.hash != hash {
             return Err("发布版本已变化，请重新检查".into());
         }
@@ -355,7 +397,7 @@ pub fn pet_download(
     let _lock = BUSY.try_lock().map_err(|_| "另一项下载尚未完成")?;
     CANCELLED.store(false, Ordering::Relaxed);
     let client = client()?;
-    let r = latest(&client, true, preview)?;
+    let r = select(releases(&client)?, true, preview).ok_or("没有可用版本")?;
     let version = r.version(true).ok_or("桌宠版本无效")?;
     let name = format!("TokenMeter-Pet-{role}-v{version}-x64.zip");
     let hash = r.hash(&client, &name)?;
@@ -381,6 +423,9 @@ mod tests {
                         {"tag_name":format!("{prefix}8.0.0"),"assets":[],"draft":true}
                     ]))
                     .unwrap();
+                    for (day, item) in items.iter_mut().enumerate() {
+                        item.published_at = Some(format!("2026-01-0{}T00:00:00Z", day + 1));
+                    }
                     items.rotate_left(rotate);
                     let expected = if preview { "2.1.0" } else { "1.10.0" };
                     assert_eq!(
@@ -390,6 +435,34 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn main_updates_follow_publication_time_even_after_renumbering() {
+        let data = serde_json::json!([
+            {"tag_name":"v9.0.0","published_at":"2026-01-01T00:00:00Z","assets":[]},
+            {"tag_name":format!("v{VERSION}"),"published_at":"2026-01-02T00:00:00Z","assets":[]},
+            {"tag_name":"v0.111.0","published_at":"2026-01-02T09:00:00+08:00","assets":[]},
+            {"tag_name":"v0.112.0","published_at":"2026-01-03T00:00:00Z","assets":[],"prerelease":true},
+            {"tag_name":"v10.0.0","published_at":null,"assets":[]},
+            {"tag_name":"v11.0.0","published_at":"invalid","assets":[]},
+            {"tag_name":"pet-v9.0.0","published_at":"2026-01-04T00:00:00Z","assets":[]}
+        ]);
+        for rotate in 0..7 {
+            let mut items: Vec<Release> = serde_json::from_value(data.clone()).unwrap();
+            let current = items[1].published().unwrap();
+            assert!(!items[0].is_update(current, None, "h"));
+            assert!(!items[2].is_update(current + 3600, Some("old"), "h"));
+            assert!(!items[2].is_update(items[3].published().unwrap(), None, "h"));
+            assert!(items[1].is_update(current, Some("old"), "h"));
+            assert!(!items[1].is_update(current, Some("h"), "h"));
+            assert!(!items[1].is_update(current, None, "h"));
+            items.rotate_left(rotate);
+            let stable = select(items, false, false).unwrap();
+            assert_eq!(stable.tag_name, "v0.111.0");
+            assert!(stable.is_update(current, None, "h"));
+        }
+        let preview = select(serde_json::from_value(data).unwrap(), false, true).unwrap();
+        assert_eq!(preview.tag_name, "v0.112.0");
     }
     #[test]
     fn automatic_update_cache_expires_and_rejects_clock_rollback() {
