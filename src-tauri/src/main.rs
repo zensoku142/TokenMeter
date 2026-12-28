@@ -982,6 +982,7 @@ fn main() {
                 usage::archive::codex_archive,
                 history::quota::codex_quota_history,
                 providers::billing::billing_history,
+                providers::billing::dashboard_workbuddy,
                 providers::billing::clear_history,
                 export_usage,
                 configuration,

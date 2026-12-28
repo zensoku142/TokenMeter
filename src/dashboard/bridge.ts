@@ -6,7 +6,7 @@ import { dashboardRange, overviewDay } from '../overview'
 import { readView, saveView, widgetKey } from '../widget/display'
 import type { SessionPage } from '../sessions'
 import { rates, type RatePoint } from '../tokenRate'
-import type { DashboardOptions, DashboardState } from '../types'
+import type { DashboardOptions, DashboardState, WorkBuddyUsage } from '../types'
 import { appearanceSettings, material, refreshImage, systemTheme } from './appearance'
 import { isFrosted } from '../appearance'
 import { accountLimits, localPeriod, monitorPeriod, monitorSnapshot, type Snapshot } from './model'
@@ -127,7 +127,7 @@ export function createBridge() {
   function pushLimits() {
     if (!current.visible || stopped) return
     if (latest) {
-      latest.stats = { ...latest.stats, limits: accountLimits(current) }
+      latest.stats = { ...latest.stats, limits: accountLimits(current, false, latest.stats.periods.month) }
       notifyStats?.({ data: { stats: latest.stats, reason: 'local' } })
     }
     schedule()
@@ -159,6 +159,31 @@ export function createBridge() {
     }
     if (!p.options.show_velocity) rate.clear()
   }
+  // 积分查询可能分页，不能阻塞本机快照。仅在账户读数更新或重新打开时补查，复用账单缓存。
+  const pendingCredits = new Map<string, Promise<WorkBuddyUsage>>()
+  function syncCredits(previous?: DashboardState) {
+    if (!current.visible || !current.options.show_quotas) return
+    const usage: Record<string, WorkBuddyUsage> = {}
+    current.workbuddyUsage = usage
+    for (const a of current.accounts) {
+      if (a.provider !== 'workbuddy' || !a.data || current.options.hidden_cards.includes(a.key)) continue
+      const old = previous?.accounts.find(row => row.key === a.key)
+      const cached = previous?.workbuddyUsage?.[a.key]
+      if (previous?.visible && previous.workbuddyUsage && old?.data?.at === a.data.at &&
+          !pendingCredits.has(a.key) && !previous.options.hidden_cards.includes(a.key)) {
+        if (cached) usage[a.key] = cached
+        continue
+      }
+      const job = pendingCredits.get(a.key) ?? invoke<WorkBuddyUsage>('dashboard_workbuddy', { key: a.key })
+        .finally(() => pendingCredits.delete(a.key))
+      pendingCredits.set(a.key, job)
+      void job.then(result => {
+        if (stopped || current.workbuddyUsage !== usage) return
+        usage[a.key] = result
+        pushLimits()
+      }).catch(() => {}) // 账单不可用时保留独立的剩余积分。
+    }
+  }
   async function syncState(push = true) {
     const ticket = ++stateVersion
     const p = await invoke<DashboardState>('dashboard_state')
@@ -168,7 +193,9 @@ export function createBridge() {
     const accountsChanged = !current || JSON.stringify(current.accounts) !== JSON.stringify(p.accounts)
     shown ||= p.visible
     // 展示设置由本窗修改，账户刷新时保留当前选择。
-    current = { ...p, options: current?.options ?? p.options }
+    const previous = current
+    current = { ...p, options: previous?.options ?? p.options }
+    syncCredits(previous)
     await paint()
     if (ready && push && !stopped && (accountsChanged || restored)) pushLimits()
     else if (ready && p.visible) schedule()
@@ -207,6 +234,7 @@ export function createBridge() {
       const levelsChanged = current.theme === 'classic'
         && isFrosted(current, current.options.backdrop) !== isFrosted(current, options.backdrop)
       current = { ...current, options }
+      if (patch.dashboardShowQuotas === true) syncCredits()
       if ('tokenRateMode' in patch) saveView({ tokenRateMode: options.rate_mode })
       if (levelsChanged) await syncState(false).catch(() => paint())
       else await paint()

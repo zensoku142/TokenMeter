@@ -9,7 +9,13 @@ import type { Account, Quota } from '../types'
 
 const props = defineProps<{ account: Account; windows: Quota[] }>()
 type Point = { tokens: number; reported_tokens?: boolean; cost: number; calls: number }
-type History = { days: Record<string, Record<string, Point>>; unit: string; stale: boolean }
+type History = {
+  days: Record<string, Record<string, Point>>
+  unit: string
+  stale: boolean
+  at: number
+  cleared?: [string, string][]
+}
 
 // 父组件按账户及连接版本重新挂载，切换时不沿用上一个账户的读数。
 const source = props.account
@@ -18,6 +24,7 @@ const provider = source.provider
 const title = providers[provider]
 const subscription = ['codex', 'claude', 'cursor', 'antigravity'].includes(provider)
 const credit = creditProviders.includes(provider)
+const workbuddy = provider === 'workbuddy'
 const creditGroups =
   provider === 'trae'
     ? ['credits']
@@ -91,7 +98,7 @@ const historyStopped = computed(() => (google || provider === 'claude') &&
   prefs.value.disabled_clients?.includes(provider))
 async function reload(force = false) {
   // 积分账单只有扣费和调用次数，不能将它们当作 Token 用量。
-  if (managed || provider === 'openai' || credit) return
+  if (managed || provider === 'openai' || (credit && !workbuddy)) return
   if (historyStopped.value) {
     seq++
     loading.value = false
@@ -169,7 +176,7 @@ const hasWeek = computed(() => week.value.some(d => !d.missing))
 const usageNotice = computed(() => {
   if (historyStopped.value) return t('已停止采集')
   if (balanceOnly.value) return t('当前连接仅提供余额')
-  if (credit || managed) return t('平台未提供 Token 明细')
+  if ((credit && !workbuddy) || managed) return t('平台未提供 Token 明细')
   if (loading.value) return t('正在加载用量…')
   if (report.value?.stale) return t('使用明细尚未完整加载')
   return warning.value || t('暂无记录')
@@ -201,6 +208,45 @@ function dayTitle(label: string) {
   if (row.calls) lines.push(t('请求数') + ' ' + row.calls)
   return lines.join('\n')
 }
+
+// 官方账单按北京时间分日。两个切换器共享一次查询，和本机 Token 统计分别展示。
+const creditPeriod = ref('week')
+const creditModels = ref('today')
+const creditDay = ref('')
+const beijingDay = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10)
+const today = computed(() => beijingDay(now.value))
+watch([today, creditPeriod], () => { creditDay.value = '' })
+const creditAmount = (value: number) => value.toLocaleString(languageTag.value, { maximumFractionDigits: 2 })
+const creditBars = computed(() => {
+  const history = report.value
+  if (!history || history.unit !== 'credits') return []
+  const count = creditPeriod.value === 'month' ? Number(today.value.slice(-2)) : 7
+  const through = history.at ? beijingDay(history.at * 1000) : today.value
+  return Array.from({ length: count }, (_, i) => {
+    const label = dayKey(i + 1 - count, today.value)
+    const missing = label > through || history.cleared?.some(([a, b]) => a <= label && label <= b)
+    const points = Object.values(history.days[label] ?? {})
+    const value = points.reduce((sum, p) => sum + p.cost, 0)
+    const calls = points.reduce((sum, p) => sum + p.calls, 0)
+    const title = label + ' · ' + (missing ? t('暂无记录') :
+      creditAmount(value) + ' ' + t('积分') + ' · ' + t('请求数') + ' ' + calls)
+    return { label, missing, value, title, calls }
+  })
+})
+const creditTotal = computed(() => creditBars.value.reduce((sum, d) => sum + d.value, 0))
+const creditMax = computed(() => Math.max(0, ...creditBars.value.map(d => d.value)))
+const creditIncomplete = computed(() => creditBars.value.some(d => d.missing))
+const creditRanks = computed(() => {
+  const sums = new Map<string, number>()
+  const prefix = creditDay.value || (creditModels.value === 'month' ? today.value.slice(0, 7) : today.value)
+  for (const [day, models] of Object.entries(report.value?.days ?? {})) {
+    if (day > today.value || !day.startsWith(prefix)) continue
+    for (const [name, point] of Object.entries(models))
+      sums.set(name, (sums.get(name) ?? 0) + point.cost)
+  }
+  return [...sums].sort((a, b) => b[1] - a[1])
+})
+const rankedTotal = computed(() => creditRanks.value.reduce((sum, [, amount]) => sum + amount, 0))
 // 社区重置公告只在细环和通知里展示，不能代替个人额度预估。
 const forecastText = computed(() => {
   const reading = current.value
@@ -342,7 +388,55 @@ const forecastTip = computed(() => {
         </small>
       </div>
     </section>
-    <section class="card trend" :title="warning || undefined" :aria-busy="loading">
+    <template v-if="workbuddy">
+      <section class="card trend credit-trend" :aria-busy="loading">
+        <div class="between">
+          <h3>{{ t('积分消耗') }}</h3>
+          <span class="muted clip">{{ creditPeriod === 'month' ? today.slice(0, 7) : '' }}</span>
+          <div class="credit-period">
+            <button v-for="(label, key) in { month: '本月', week: '近 7 天' }" :key="key"
+              :aria-pressed="creditPeriod === key" @click="creditPeriod = key">{{ t(label) }}</button>
+          </div>
+        </div>
+        <small v-if="report?.stale" class="muted">{{ t('缓存数据') }} · {{ clock(report.at) }}</small>
+        <small v-else-if="creditIncomplete" class="muted">{{ t('使用明细尚未完整加载') }}</small>
+        <div v-if="creditBars.some(d => !d.missing && d.calls)" class="trend-body">
+          <div class="trend-values">
+            <strong class="clip" :title="creditAmount(creditTotal)">{{ creditAmount(creditTotal) }}</strong>
+            <span>{{ t('日均') }} <b>{{ creditIncomplete ? '—' : creditAmount(creditTotal / creditBars.length) }}</b></span>
+            <span>{{ t('单日峰值') }} <b>{{ creditAmount(creditMax) }}</b></span>
+          </div>
+          <div class="weekly" :class="{ monthly: creditPeriod === 'month' }">
+            <button v-for="(d, i) in creditBars" :key="d.label" :title="d.title" :aria-label="d.title"
+              :aria-pressed="d.label === (creditDay || today)" :disabled="d.missing"
+              @click="creditDay = creditDay === d.label ? '' : d.label">
+              <i v-show="!d.missing" :style="d.value ? { '--ratio': d.value / creditMax } : { height: '2px' }" />
+              <small v-if="creditBars.length <= 7 || i % 4 === 0">{{ d.label.slice(-2) }}</small>
+            </button>
+          </div>
+        </div>
+        <div v-else class="usage-empty">{{ usageNotice }}</div>
+      </section>
+      <section v-if="creditBars.length && Object.keys(report?.days ?? {}).length" class="card trend credit-rank">
+        <div class="between">
+          <h3>{{ t('模型积分消耗') }}</h3>
+          <span v-if="creditDay" class="muted">{{ dateLabel(creditDay) }}</span>
+          <div class="credit-period">
+            <button v-for="(label, key) in { month: '本月', today: '今日' }" :key="key"
+              :aria-pressed="!creditDay && creditModels === key" @click="creditModels = key; creditDay = ''">{{ t(label) }}</button>
+          </div>
+        </div>
+        <div v-if="creditRanks.length" class="ranking">
+          <div class="row" v-for="[name, value] in creditRanks" :key="name">
+            <span class="clip" :title="name">{{ name || '—' }}</span>
+            <div class="progress"><i :style="{ width: (rankedTotal ? value * 100 / rankedTotal : 0) + '%' }" /></div>
+            <b>{{ creditAmount(value) }}</b>
+          </div>
+        </div>
+        <div v-else class="usage-empty">{{ t('暂无记录') }}</div>
+      </section>
+    </template>
+    <section v-else class="card trend" :title="warning || undefined" :aria-busy="loading">
       <div class="between">
         <h3>{{ t('近 7 天 Token 使用量') }}</h3>
         <span v-if="hasWeek && report?.stale" class="muted">{{ t('上次记录') }}</span>
@@ -484,6 +578,26 @@ const forecastTip = computed(() => {
 }
 .trend h3 { font: 600 .75rem/1.5 var(--display-font); }
 .trend .range { white-space: nowrap; }
+.credit-period {
+  display: flex;
+  flex: none;
+  margin-left: auto;
+  padding: 2px;
+  border-radius: 12px;
+  background: var(--track);
+}
+.credit-period button { padding: 2px 8px; border-radius: 10px; font-size: .6875rem; color: var(--muted); }
+.credit-period button[aria-pressed=true] { background: var(--selected); color: var(--text); }
+.credit-trend .weekly i { width: 75%; height: max(3px, 44px * var(--ratio)); }
+.credit-trend .monthly small { position: absolute; bottom: 0; }
+.ranking { margin-top: 4px; max-height: 8rem; overflow-y: auto; }
+.ranking .row {
+  display: grid;
+  grid-template-columns: minmax(0, 43%) 1fr minmax(4.25rem, max-content);
+  min-height: 1.45rem;
+}
+.ranking .progress i { background: var(--usage-color); }
+.ranking b { text-align: right; color: var(--number); }
 .trend .usage-empty { justify-content: start; margin-top: 5px; font-size: inherit; }
 /* 展开靠下的账户时预留柱图高度，账单返回后速度行仍在视口内。 */
 .trend[aria-busy=true] .usage-empty { min-height: 68px; }

@@ -374,6 +374,7 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
         ("zcode", "zcode"),
         ("opencode", "opencode"),
         ("dsh", "dsh"),
+        ("workbuddy", "workbuddy"),
     ] {
         let Some(root) = roots.get(provider).filter(|p| p.is_absolute()) else {
             continue;

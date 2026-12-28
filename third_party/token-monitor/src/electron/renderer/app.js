@@ -279,6 +279,7 @@ let nativeMaterialState = glassRenderingApi.normalizeNativeMaterialState();
 let nativeMaterialRevision = 0;
 let appearancePreview = {};
 const appearanceColorPicker = window.TokenMonitorAppearanceColorPicker.create({ document, window, t });
+window.tokenMonitor.setColorPicker(appearanceColorPicker);
 // Writes still in flight. Main applies the native material before it broadcasts
 // the saved settings, so a material push landing in between must not repaint
 // the appearance controls from the settings that write is replacing.

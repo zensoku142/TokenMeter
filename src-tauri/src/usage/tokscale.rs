@@ -306,6 +306,7 @@ impl Window {
                 .map(String::as_str)
                 .filter(|d| Path::new(d).is_absolute())
                 .or_else(|| Path::new(key).is_absolute().then_some(key))
+                .filter(|dir| client != "workbuddy" || workbuddy::workspace(dir).is_some())
                 .or_else(|| paths.get(id).map(String::as_str))
                 .unwrap_or_default();
             let project_key = project_key(dir);
@@ -389,6 +390,9 @@ fn inventory(client: &str, dirs: &[PathBuf]) -> Result<BTreeMap<PathBuf, (u64, S
             }
             let path = item.path();
             let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+            if client == "workbuddy" && ext != "jsonl" {
+                continue;
+            }
             if !matches!(ext, "jsonl" | "zst" | "zstd" | "json" | "db" | "db-wal") {
                 continue;
             }
@@ -480,7 +484,7 @@ impl SourceData {
         }
         let home = tempfile::tempdir().map_err(|_| "缓存目录不可用")?;
         // 显式 --home 下的 Windows 配置只列用户所选根，不发现其他工具或默认账户。
-        if !sqlite_snapshot::database_dir(client, 0) {
+        if client != "workbuddy" && !sqlite_snapshot::database_dir(client, 0) {
             write_settings(
                 home.path(),
                 serde_json::json!({"extraScanPaths":{(client):roots}}),
@@ -632,7 +636,26 @@ impl SourceData {
             )
         };
         // graph 和每日窗口读取同一份库。临时副本只存活到本次采集结束。
-        let mirror = sqlite_snapshot::stage(client, &self.roots, Some(&self.stamps))?;
+        let mirror = if client == "workbuddy" {
+            // extraScanPaths 对 WorkBuddy 只匹配数据库。按固定的项目目录提供用量字段，
+            // 不让 CLI 扫描用户主目录或将上下文占用计入当天的消耗。
+            let home = tempfile::tempdir().map_err(|_| "缓存目录不可用")?;
+            let target = home.path().join(".workbuddy/projects");
+            for (path, &(size, _)) in &self.stamps {
+                if !current() {
+                    return Err("采集已取消");
+                }
+                let dest = target.join(path.strip_prefix(&self.roots[0]).map_err(|_| INVALID)?);
+                let (file, _) = open_log(path)?;
+                workbuddy::stage(file.take(size), &dest).map_err(|_| INVALID)?;
+            }
+            if inventory(client, &self.roots)? != self.stamps {
+                return Err(INVALID);
+            }
+            Some(home)
+        } else {
+            sqlite_snapshot::stage(client, &self.roots, Some(&self.stamps))?
+        };
         let home = mirror.as_ref().map_or(self.home.path(), TempDir::path);
         let graph: Graph =
             serde_json::from_slice(&run(self.command(exe, client, zone, true, home))?)
@@ -747,7 +770,7 @@ fn claude_directory(path: &Path, id: &str) -> Option<String> {
 pub(super) fn folders(client: &str, root: &Path) -> Vec<PathBuf> {
     match client {
         "codex" => vec![root.join("sessions"), root.join("archived_sessions")],
-        "claude" => vec![root.join("projects")],
+        "claude" | "workbuddy" => vec![root.join("projects")],
         "gemini" => vec![root.join("tmp")],
         "antigravity-cli" => [
             "antigravity",
@@ -816,6 +839,7 @@ impl Snapshot {
             "dsh",
             "opencode",
             "zcode",
+            "workbuddy",
         ] {
             let Some(root) = roots.get(provider) else {
                 continue;

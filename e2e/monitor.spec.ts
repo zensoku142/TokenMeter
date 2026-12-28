@@ -438,6 +438,43 @@ test('monitor log changes remain live with speed card off and after minimize', a
   expect(calls.at(-1).args.force).toBe(true)
 })
 
+test('WorkBuddy 积分独立展示，仪表盘只按本机 Token 归属会话与工作区', async ({page},info) => {
+  await open(page)
+  await page.evaluate(() => {
+    const host = window as any
+    const a = host.sample.accounts[0]
+    host.sample.accounts.push({ ...a, provider:'workbuddy', key:'3'.repeat(64),
+      data: { ...a.data, plan:'', windows:[], currency:'credits', balance:600 } })
+    const invoke = host.__TAURI_INTERNALS__.invoke
+    host.__TAURI_INTERNALS__.invoke = (cmd:string,args:any) =>
+      cmd === 'dashboard_workbuddy' ? Promise.resolve([2826.88,false]) : invoke(cmd,args)
+    host.send('dashboard-state')
+  })
+  const quotas = page.locator('#dashQuotas')
+  await expect(quotas).toContainText('本月积分消耗')
+  await expect(quotas).toContainText('2,826.88')
+  await expect(quotas).toContainText('本机本月 Token')
+  await expect(quotas).toContainText('暂无记录')
+  await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
+  const totals = await page.evaluate(async () => {
+    const host = window as any
+    host.snapshot.groups = [{ ...host.snapshot.groups[0], provider:'workbuddy', project:'Example',
+      session:'wb1', model:'deepseek-v4-pro', input:10, read:40, write:0, output:20, unknown:0, priced_usd:0 }]
+    host.snapshot.titles = { wb1:'WorkBuddy 测试' }
+    host.snapshot.activity = { [host.snapshot.groups[0].day]: [1, 5000] }
+    const { periods: {today} } = await host.tokenMonitor.getStats({force:true})
+    return [today.totalTokens, today.projects.Example.tokens, today.sessions['workbuddy:wb1'].totalTokens,
+      today.clientModels.workbuddy['deepseek-v4-pro']]
+  })
+  expect(totals).toEqual([70,70,70,70])
+  await page.evaluate(() => (window as any).send('dashboard-usage'))
+  await expect(page.locator('#dashHeroTokens')).toHaveText('70')
+  await expect(quotas).toContainText('70')
+  await expect(page.locator('#dashWorkspace')).toContainText('WorkBuddy 测试')
+  await expect(page.locator('#dashWorkspace')).toContainText('Example')
+  await page.screenshot({path:info.outputPath('workbuddy-quotas.png')})
+})
+
 test('monitor excludes hidden accounts from the quota cards', async ({page}) => {
   await open(page)
   await page.evaluate(() => {

@@ -21,6 +21,7 @@ pub mod pricing;
 pub mod rate;
 pub mod report;
 mod tokscale;
+mod workbuddy;
 const MAX_LINE: u64 = 2 * 1024 * 1024;
 
 // 只在展开工具时检查已配置的采集目录。返回固定的相对子目录名，不泄露绝对路径或会话文件。
@@ -429,6 +430,7 @@ impl Source {
                 row.total = row.input + row.output;
                 format!("{}:{}", self.session, id)
             }
+            "workbuddy" => return workbuddy::record(self, record),
             "gemini" => {
                 if !matches!(kind, "" | "gemini") {
                     return Some(());
@@ -671,7 +673,7 @@ impl Scanner {
             }
             let folders: Vec<_> = match provider.as_str() {
                 "codex" => vec![root.join("sessions"), root.join("archived_sessions")],
-                "claude" => vec![root.join("projects")],
+                "claude" | "workbuddy" => vec![root.join("projects")],
                 "zcode" => vec![if root.join("cli/db/db.sqlite").is_file() {
                     root.join("cli/db/db.sqlite")
                 } else {

@@ -32,6 +32,7 @@ export const local: Record<string, string> = {
   gemini: 'Gemini CLI',
   antigravity: 'Antigravity',
   zcode: 'ZCode',
+  workbuddy: 'WorkBuddy',
 }
 const logos = import.meta.glob('../assets/providers/*.svg', {
   eager: true,

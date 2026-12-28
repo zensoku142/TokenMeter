@@ -968,6 +968,70 @@ fn legacy(dir: &std::path::Path, provider: &str, slot: usize) -> Result<History>
     Ok(history)
 }
 
+// 仪表盘只接收积分小计。登录字段、真实账户 ID 和逐模型账单都留在原有额度面板边界内。
+#[tauri::command]
+pub async fn dashboard_workbuddy(
+    store: State<'_, Shared>,
+    scanner: State<'_, SharedScanner>,
+    key: String,
+) -> Result<(Option<f64>, bool)> {
+    let config = store.snapshot();
+    let account = config
+        .accounts
+        .iter()
+        .find(|a| {
+            a.provider == "workbuddy"
+                && config.enabled(a)
+                && format!("{:x}", Sha256::digest(a.id.as_bytes())) == key
+        })
+        .ok_or(MISSING)?;
+    let report = billing_history(
+        store.clone(),
+        scanner,
+        account.id.clone(),
+        false,
+        None,
+        false,
+    )
+    .await?;
+    if !store
+        .snapshot()
+        .enabled_revision(&account.id, &account.revision)
+    {
+        return Err(MISSING);
+    }
+    report.workbuddy_month(Utc::now().with_timezone(&shanghai()).date_naive())
+}
+
+impl History {
+    fn workbuddy_month(&self, today: NaiveDate) -> Result<(Option<f64>, bool)> {
+        let start = today.format("%Y-%m-01").to_string();
+        let end = today.to_string();
+        let at = DateTime::from_timestamp(self.at, 0)
+            .ok_or(INVALID)?
+            .with_timezone(&shanghai())
+            .date_naive();
+        if self.unit != "credits"
+            || at.to_string() < start
+            || at > today
+            || self
+                .cleared
+                .iter()
+                .any(|(lo, hi)| lo <= &end && hi >= &start)
+        {
+            return Err("NO_DATA");
+        }
+        // 没有账单和免费模型的零积分请求是两种状态。
+        let total = self
+            .days
+            .range(start..=end)
+            .flat_map(|(_, models)| models.values())
+            .map(|p| p.cost)
+            .reduce(|a, b| a + b);
+        Ok((total, self.stale || at != today))
+    }
+}
+
 #[tauri::command]
 pub async fn billing_history(
     store: State<'_, Shared>,
@@ -1640,6 +1704,33 @@ mod tests {
                 (16, 2, 1, 500)
             );
         }
+    }
+    #[test]
+    fn workbuddy_month_only_returns_current_credit_totals() {
+        let mut h = History {
+            unit: "credits".into(),
+            at: shanghai()
+                .with_ymd_and_hms(2026, 12, 1, 0, 5, 0)
+                .unwrap()
+                .timestamp(),
+            ..Default::default()
+        };
+        let mut seen = HashSet::new();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        assert_eq!(h.workbuddy_month(day), Ok((None, false)));
+        h.workbuddy(&json!({"requestId":"free","appType":"workbuddy","model":"free","credit":0,"requestTime":"2026-12-01 00:00:00"}),&mut seen).unwrap();
+        assert_eq!(h.workbuddy_month(day), Ok((Some(0.), false)));
+        for (id, time) in [("a", "2026-11-30T15:59:00Z"), ("b", "2026-11-30T16:01:00Z")] {
+            h.workbuddy(&json!({"requestId":id,"appType":"workbuddy","model":"m","credit":2.5,"requestTime":time}),&mut seen).unwrap();
+        }
+        assert_eq!(h.workbuddy_month(day), Ok((Some(2.5), false)));
+        assert_eq!(
+            h.workbuddy_month(day.succ_opt().unwrap()),
+            Ok((Some(2.5), true))
+        );
+        assert!(h.workbuddy_month(day + Months::new(1)).is_err());
+        h.cleared.push((day.to_string(), day.to_string()));
+        assert!(h.workbuddy_month(day).is_err());
     }
     #[test]
     fn workbuddy_excludes_other_products_and_repeats() {

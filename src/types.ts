@@ -169,7 +169,9 @@ export interface DashboardOptions {
   quota_order?: string
   theme?: 'inherit' | 'light' | 'dark'
 }
+export type WorkBuddyUsage = [credits: number | null, stale: boolean]
 export interface DashboardState extends Appearance {
+  workbuddyUsage?: Record<string, WorkBuddyUsage>
   minute_interval?: number
   minute_chart?: 'line' | 'bar'
   visible: boolean

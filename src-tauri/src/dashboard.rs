@@ -585,6 +585,7 @@ pub fn allows(command: &str) -> bool {
             | "dashboard_export_trend"
             | "save_model_price"
             | "dashboard_costs"
+            | "dashboard_workbuddy"
             | "dashboard_export_costs"
             | "dashboard_state"
             | "save_dashboard_settings"
@@ -947,6 +948,7 @@ mod tests {
             "dashboard_export_trend",
             "save_model_price",
             "dashboard_costs",
+            "dashboard_workbuddy",
             "dashboard_export_costs",
             "dashboard_state",
             "save_dashboard_settings",

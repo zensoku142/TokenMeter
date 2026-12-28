@@ -254,7 +254,7 @@ export function limitWindow(provider: string, q: Quota, now = Date.now() / 1000)
   }
 }
 
-export function accountLimits(p: DashboardState, includeHidden = false) {
+export function accountLimits(p: DashboardState, includeHidden = false, month?: Period) {
   const now = Date.now() / 1000
   const providers = p.accounts.filter(a => includeHidden || !p.options.hidden_cards.includes(a.key)).map(a => {
     const data = a.data
@@ -262,6 +262,16 @@ export function accountLimits(p: DashboardState, includeHidden = false) {
     const windows: Record<string, unknown>[] = (data?.windows ?? []).map(q => limitWindow(a.provider, q, now))
     const credits = data?.currency === 'credits' ? data.balance : data?.metrics?.Credits
     if (credits != null) windows.push({ kind: 'credits', label: t('剩余积分'), value: credits.toLocaleString(), showMeter: false })
+    const usage = p.workbuddyUsage?.[a.key]
+    if (a.provider === 'workbuddy' && usage) windows.push({
+      kind: 'monthly-credits', label: t('本月积分消耗') + (usage[1] ? ' · ' + t('缓存数据') : ''),
+      value: usage[0]?.toLocaleString(undefined, { maximumFractionDigits: 2 }) ?? t('暂无记录'), showMeter: false,
+    })
+    // 本机用量没有账户标识，多连接时仅在工具统计中展示，不能重复分配到账户。
+    if (a.provider === 'workbuddy' && !includeHidden && month && !a.alias) windows.push({
+      kind: 'local-tokens', label: t('本机本月 Token'),
+      value: month.clients.workbuddy?.toLocaleString() ?? t('暂无记录'), showMeter: false,
+    })
     if (data?.balance != null && data.currency !== 'credits') windows.push({
       kind: 'balance', metric: 'credits', label: t('账户余额'), showMeter: false, remaining: data.balance, currency: data.currency,
     })
@@ -314,7 +324,7 @@ function snapshotUsage(source: Snapshot, p: DashboardState, revision: number, su
       // 上游以快照版本判断推送和手动刷新谁更新，两次扫描可能落在同一秒。
       snapshot: { source: 'local', id: revision },
       mode: 'local', localDeviceId: device.deviceId, devices: [device], periods, nativeRangeWindows,
-      limits: accountLimits(p, surface === 'widget'),
+      limits: accountLimits(p, surface === 'widget', periods.month),
     },
   }
 }

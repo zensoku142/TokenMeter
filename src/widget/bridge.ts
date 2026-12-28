@@ -23,6 +23,18 @@ type Data = ReturnType<typeof widgetStats>
 type Signal = (value?: string) => void
 const win = getCurrentWindow()
 
+// 细环与外观设置共用同一个弹层及其键盘、指针事件。
+export let colorPicker: {
+  open(target: {
+    button: HTMLButtonElement
+    name: string
+    preview(value: string): void
+    save(value: string): Promise<void>
+  }, keyboard: boolean): void
+  close(): void
+  enqueue<T>(write: () => Promise<T>): Promise<T>
+}
+
 export const quotaPanel = shallowReactive({
   visible: false, refresh: 0,
   target: null as HTMLElement | null,
@@ -431,6 +443,7 @@ export function createWidgetBridge() {
     } else if (e.key === 'F5') { e.preventDefault(); refreshVisible() }
   })
   return {
+    setColorPicker(picker: typeof colorPicker) { colorPicker = picker },
     setQuotaTarget(target: HTMLElement | null, hiddenItems?: unknown) {
       const key = target?.dataset.key
       quotaPanel.accountId = key ? accounts.value.find(a => a.pinned && homeKeys.get(a.id) === key)?.id ?? '' : ''

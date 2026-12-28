@@ -118,6 +118,32 @@ pub(super) fn build(state: &Scanner, recent: Option<recent::Selection>) -> Snaps
     let mut titles = BTreeMap::new();
     let mut live = BTreeMap::new();
     codex_details(state, &groups, &mut titles, &mut live);
+    if let Some(root) = state
+        .scanned_roots
+        .get("workbuddy")
+        .filter(|_| groups.iter().any(|g| g.provider == "workbuddy"))
+    {
+        let sessions = workbuddy::sessions(root);
+        for g in groups
+            .iter_mut()
+            .filter(|g| g.provider == "workbuddy" && !g.session.is_empty())
+        {
+            let Some((dir, name)) = sessions.get(&g.session) else {
+                continue;
+            };
+            if let Some(label) = title(name) {
+                titles.insert(g.session.clone(), label);
+            }
+            if let Some(dir) = workbuddy::workspace(dir).filter(|_| g.project.is_empty()) {
+                g.project = state
+                    .collected
+                    .labels
+                    .get(&tokscale::project_key(dir))
+                    .cloned()
+                    .unwrap_or_else(|| project(dir));
+            }
+        }
+    }
     Snapshot {
         last_scan: state.last_scan,
         revalidate: false,
@@ -783,6 +809,96 @@ mod tests {
     use serde_json::json;
 
     const THREAD: &str = "019681d9-e00f-7145-9a05-e018f7f4a000";
+
+    #[test]
+    fn workbuddy_local_usage_deduplicates_and_only_uses_matched_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let logs = root.join("projects/synthetic");
+        fs::create_dir_all(&logs).unwrap();
+        let db = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+        db.execute_batch("CREATE TABLE sessions(id,cwd,title,custom_title,deleted_at);
+            INSERT INTO sessions VALUES ('a','D:/private/TestRepo','old','Weekly report',NULL),
+              ('b','C:/private/wrong','deleted',NULL,1),('c','C:/private/extra','unused',NULL,NULL);").unwrap();
+        drop(db);
+        let entry = |session: &str, msg: &str, cwd: &str| {
+            json!({
+                "sessionId":session,"timestamp":1798423200000_i64,"type":"message","role":"assistant",
+                "cwd":cwd,"providerData":{"messageId":msg,"model":"deepseek-v4-pro"},
+                "message":{"content":"secret text","usage":{"input_tokens":80,"cache_read_input_tokens":50,"output_tokens":20,"total_tokens":100}}
+            })
+        };
+        let a = entry("a", "first", "");
+        let b = entry("b", "second", "D:/WorkBuddy/versions/5.13.2");
+        fs::write(logs.join("a.jsonl"), format!("{a}\n{a}\n{b}\n")).unwrap();
+        let mut scanner = Scanner::default();
+        let roots = BTreeMap::from([("workbuddy".into(), root.to_owned())]);
+        scanner.scan(&roots);
+        let snap = build(&scanner, None);
+        let id = tokscale::session_key("workbuddy", "a");
+        assert_eq!(snap.groups.len(), 2);
+        assert_eq!(snap.titles.len(), 1);
+        assert_eq!(snap.titles[&id], "Weekly report");
+        let g = snap.groups.iter().find(|g| g.session == id).unwrap();
+        assert_eq!(g.project, "TestRepo");
+        assert_eq!(
+            (
+                g.usage.parts.input,
+                g.usage.parts.read,
+                g.usage.parts.output
+            ),
+            (30, 50, 20)
+        );
+        let json = serde_json::to_string(&snap).unwrap();
+        assert!(!["private", "secret text", "deleted", "5.13.2", "first"]
+            .iter()
+            .any(|s| json.contains(s)));
+        scanner.scan(&BTreeMap::new());
+        assert!(build(&scanner, None).groups.is_empty());
+    }
+
+    #[test]
+    #[ignore = "仅使用固定版 CLI 和隔离的 WorkBuddy 合成会话"]
+    fn pinned_cli_workbuddy_projects_and_details_agree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let logs = root.join("projects/demo");
+        fs::create_dir_all(&logs).unwrap();
+        let line = json!({"sessionId":"session-1","type":"function_call","id":"call-1","timestamp":1798423200000_i64,
+            "cwd":"C:/private/Example","providerData":{"model":"deepseek-v4.1-flash","messageId":"m1",
+            "rawUsage":{"prompt_tokens":100,"completion_tokens":10,"prompt_cache_hit_tokens":80,"total_tokens":110,"credit":2456}}});
+        fs::write(logs.join("session-1.jsonl"), format!("{line}\n{line}\n")).unwrap();
+        let roots = BTreeMap::from([("workbuddy".into(), root.to_owned())]);
+        let mut scanner = Scanner::default();
+        scan_roots(&mut scanner, roots, true, Instant::now(), &|| true).unwrap();
+        assert!(
+            scanner.collected.sources.contains_key("workbuddy"),
+            "{:?}",
+            scanner.collected.status()
+        );
+        let snap = build(&scanner, None);
+        assert_eq!(snap.groups.len(), 1);
+        let g = &snap.groups[0];
+        assert_eq!(g.project, "Example");
+        assert_eq!(g.session, tokscale::session_key("workbuddy", "session-1"));
+        assert_eq!(g.model, "deepseek-v4.1-flash");
+        assert_eq!(
+            (
+                g.usage.parts.input,
+                g.usage.parts.read,
+                g.usage.parts.output
+            ),
+            (20, 80, 10)
+        );
+        let report = scanner.query(&Filter {
+            provider: "workbuddy".into(),
+            record_page: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(report.totals.total, 110);
+        assert_eq!(report.detail_calls, Some(1));
+        assert!(!report.collectors.contains_key("detail"));
+    }
 
     #[test]
     #[ignore = "36,500 个合成会话分组，测量大窗、小窗、缓存及序列化，不访问用户目录"]

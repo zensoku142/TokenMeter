@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { ListOrdered } from '@lucide/vue'
+import { computed, onBeforeUnmount } from 'vue'
+import { ListOrdered, Plus } from '@lucide/vue'
 import { t } from '../i18n'
-import { icon, name, platformEntries, prefs, providers, railItems, save, shortName, status, toggleExtra } from '../state'
+import { accent, icon, name, platformEntries, prefs, providers, railItems, save, shortName, status, toggleExtra } from '../state'
 import { tone } from '../metrics'
 import type { Account } from '../types'
+import { colorPicker } from '../widget/bridge'
 import Rings from './Rings.vue'
 
 const emit = defineEmits<{ orderRings: [] }>()
@@ -14,18 +15,39 @@ const shortcuts = computed(() => platformEntries.value.filter(a => !a.revision))
 const rows = computed(() => railItems.value.filter(a => a.revision).map(a => {
   const reading = status(a)
   const windows = reading?.data?.windows ?? []
+  const value = prefs.value.ring_colors?.[a.id]
+  const hex = value?.startsWith('#') ? value.toUpperCase() : undefined
   return {
     a, windows,
     stale: !!(reading?.error || reading?.data?.warning || !reading?.data?.at || (windows[0] && tone(windows[0]) === 'stale')),
-    color: prefs.value.ring_colors?.[a.id],
+    color: hex ?? value,
+    custom: hex && !palette.includes(hex) ? hex : undefined,
+    pickerColor: (hex ?? (prefs.value.ring_follow_theme === false ? prefs.value.ring_color : accent.value)).toLowerCase(),
   }
 }))
-function setColor(id: string, value?: string) {
+function saveColor(id: string, value?: string) {
   const ring_colors = { ...prefs.value.ring_colors }
   if (value) ring_colors[id] = value
   else delete ring_colors[id]
-  void save({ ring_colors })
+  return save({ ring_colors })
 }
+function setColor(id: string, value?: string) {
+  // 预设和调色盘都写入整张账户配色表，按操作顺序保存。
+  colorPicker.close()
+  void colorPicker.enqueue(() => saveColor(id, value))
+}
+function pickColor(a: Account, event: MouseEvent) {
+  colorPicker.open({
+    button: event.currentTarget as HTMLButtonElement,
+    name: name(a) + ' ' + t('圆环颜色'),
+    // 拖动时调色盘会同步预览按钮颜色，松开后才保存。
+    preview: () => {},
+    async save(hex) {
+      if (!await saveColor(a.id, hex.toUpperCase())) throw new Error(t('保存失败，请重试'))
+    },
+  }, event.detail === 0)
+}
+onBeforeUnmount(() => colorPicker.close())
 async function toggle(account: Account, event: Event) {
   const input = event.target as HTMLInputElement
   const ok = await toggleExtra(account.provider, input.checked)
@@ -46,7 +68,7 @@ async function toggle(account: Account, event: Event) {
         :checked="a.pinned" @change="toggle(a, $event)" />
     </label>
   </details>
-  <section v-for="{ a, windows, stale, color } in rows" :key="a.id" class="settings-page-card">
+  <section v-for="{ a, windows, stale, color, custom, pickerColor } in rows" :key="a.id" class="settings-page-card">
     <div class="row">
       <div class="emblem">
         <Rings kind="rail" :windows="windows" :account-id="a.id" :provider="a.provider" :stale="stale" />
@@ -73,6 +95,20 @@ async function toggle(account: Account, event: Event) {
         :aria-label="hex"
         @click="setColor(a.id, hex)"
       ></button>
+      <button
+        class="swatch custom"
+        :data-color="pickerColor"
+        :style="{ '--swatch': custom }"
+        :aria-pressed="!!custom"
+        :aria-label="t('圆环自定义颜色')"
+        :title="custom ? t('圆环自定义颜色') + ' ' + custom : t('圆环自定义颜色')"
+        aria-haspopup="dialog"
+        aria-controls="appearanceColorPicker"
+        aria-expanded="false"
+        @click="pickColor(a, $event)"
+      >
+        <Plus aria-hidden="true" />
+      </button>
     </div>
   </section>
 </template>
@@ -122,4 +158,18 @@ details .logo { width: 15px; height: 15px; }
   outline: 1.5px solid var(--value);
   outline-offset: 2px;
 }
+.custom::before {
+  background: var(--swatch, conic-gradient(#f43f5e, #f59e0b, #10b981, #06b6d4, #8b5cf6, #f43f5e));
+}
+.custom[aria-expanded='true']::before { background: var(--swatch-color); }
+.custom .lucide {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  stroke: white;
+  stroke-width: 3;
+  filter: drop-shadow(0 1px 1px #0006);
+}
+.custom[aria-expanded='true'] .lucide,
+.custom[aria-pressed='true']:not(:hover, :focus-visible) .lucide { display: none; }
 </style>

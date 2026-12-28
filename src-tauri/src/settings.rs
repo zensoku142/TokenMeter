@@ -24,7 +24,7 @@ pub const PROVIDERS: [&str; 11] = [
     "trae",
     "qoder",
 ];
-const USAGE_CLIENTS: [&str; 7] = [
+const USAGE_CLIENTS: [&str; 8] = [
     "codex",
     "claude",
     "gemini",
@@ -32,6 +32,7 @@ const USAGE_CLIENTS: [&str; 7] = [
     "opencode",
     "zcode",
     "dsh",
+    "workbuddy",
 ];
 
 pub(crate) fn valid_windows_backdrop(style: &str) -> bool {
@@ -294,12 +295,22 @@ impl Default for Prefs {
                 ("zcode".into(), home.join(".zcode")),
                 ("antigravity".into(), home.join(".gemini")),
                 ("opencode".into(), data.join("opencode")),
+                ("workbuddy".into(), workbuddy_root(&home)),
                 (
                     "dsh".into(),
                     crate::tasks::sources::dsh_home().unwrap_or_else(|| home.join(".dsh")),
                 ),
             ]),
         }
+    }
+}
+
+fn workbuddy_root(home: &std::path::Path) -> PathBuf {
+    let ai = home.join(".workbuddy-ai");
+    if ai.join("projects").is_dir() {
+        ai
+    } else {
+        home.join(".workbuddy")
     }
 }
 
@@ -341,20 +352,26 @@ pub struct Config {
     pub dashboard: crate::dashboard::Options,
 }
 impl Config {
-    // 原四个目录都是系统默认值时才补齐上游另两个本机来源。显式隔离的扫描范围保持原样。
-    fn upgrade_widget(&mut self) {
+    // 只补齐原默认采集范围，保留显式隔离的目录和停采选择。
+    fn add_default_sources(&mut self, keys: &[&str]) {
         let defaults = Prefs::default();
         let p = &mut self.prefs;
         if ["codex", "claude", "antigravity", "zcode"]
             .iter()
             .all(|key| p.roots.get(*key) == defaults.roots.get(*key))
         {
-            for key in ["dsh", "opencode"] {
+            for &key in keys {
                 p.roots
                     .entry(key.into())
                     .or_insert_with(|| defaults.roots[key].clone());
             }
         }
+    }
+
+    fn upgrade_widget(&mut self) {
+        self.add_default_sources(&["dsh", "opencode", "workbuddy"]);
+        let defaults = Prefs::default();
+        let p = &mut self.prefs;
         // 旧版的蓝色为产品默认值。自定义主题、色板和经典主题均保留。
         if p.palettes.is_empty()
             && p.theme != "classic"
@@ -743,6 +760,8 @@ impl Store {
                 serde_json::from_value(raw).map_err(|_| "设置格式不兼容，请保留原文件")?;
             if upgrade {
                 config.upgrade_widget();
+            } else if !config.prefs.roots.contains_key("workbuddy") {
+                config.add_default_sources(&["workbuddy"]);
             }
             config
         } else {
@@ -1241,6 +1260,7 @@ mod tests {
         .unwrap();
         config.prefs.roots.remove("opencode");
         config.prefs.roots.remove("dsh");
+        config.prefs.roots.remove("workbuddy");
         config.upgrade_widget();
         let defaults = Prefs::default();
         assert_eq!(config.prefs.roots, defaults.roots);

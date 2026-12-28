@@ -373,6 +373,7 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
               emit('configuration', structuredClone(config))
               return
             case 'billing_history':
+              if (args.id === 'workbuddy') return { days: {}, unit: 'credits', at: Date.now()/1000, stale: false }
               return { days: daily, unit: '', stale: false }
             case 'rendered':
               return false
@@ -1684,7 +1685,10 @@ test('逐个平台只展示本账户额度、余额或积分，不渲染第二�
     await expect(homeRow(page, provider).locator('.home-limit-toggle')).toHaveAttribute('aria-expanded','true')
     await expect(page.locator('.widget-billing .hero strong')).toHaveText(value)
     await expect(page.locator('.billing-summary,.overview-card,.quota-detail,.usage-overview,.activity-plot')).toHaveCount(0)
-    if (provider === 'workbuddy') await expect(page.locator('.credit-groups')).toContainText('865 / 1,000')
+    if (provider === 'workbuddy') {
+      await expect(page.locator('.credit-groups')).toContainText('865 / 1,000')
+      await expect(page.locator('.credit-trend')).toContainText('暂无记录')
+    }
     if (['openai', 'workbuddy', 'trae', 'qoder'].includes(provider))
       await expect(page.locator('.trend .weekly button')).toHaveCount(0)
     expect(await page.locator('.widget-billing').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1)
@@ -1692,6 +1696,62 @@ test('逐个平台只展示本账户额度、余额或积分，不渲染第二�
     if (provider === 'openai' || provider === 'workbuddy') await page.screenshot({path:info.outputPath(provider+'.png')})
   }
   expect(issues).toEqual([])
+})
+
+test('WorkBuddy 账单按北京时间切换积分趋势和模型排行，不把积分算成 Token', async ({page},info) => {
+  await page.clock.setFixedTime(new Date('2026-12-27T16:10:00Z'))
+  const errors = await launch(page)
+  await page.evaluate(() => {
+    const host = window as any
+    const invoke = host.__TAURI_INTERNALS__.invoke
+    host.bills = 0
+    host.__TAURI_INTERNALS__.invoke = (cmd: string, args: any) => {
+      if (cmd !== 'billing_history' || args.id !== 'workbuddy') return invoke(cmd, args)
+      host.bills++
+      const point = (cost: number) => ({ tokens: 0, cost, calls: 1 })
+      return Promise.resolve({ unit: 'credits', at: Date.now()/1000, stale: false, days: {
+        '2026-11-30': { old: point(99) },
+        '2026-12-02': { 'deepseek-v4.1-flash': point(65.07), 'hy4-flash-free': point(0) },
+        '2026-12-07': { 'deepseek-v4.1-flash': point(195) },
+        '2026-12-14': { 'deepseek-v4.1-flash': point(420) },
+        '2026-12-15': { 'deepseek-v4.1-flash': point(280) },
+        '2026-12-16': { 'deepseek-v4.1-flash': point(482.22) },
+        '2026-12-18': { 'deepseek-v4.1-flash': point(205) },
+        '2026-12-19': { 'deepseek-v4.1-flash': point(453) },
+        '2026-12-25': { 'deepseek-v4-pro': point(255.59) },
+        '2026-12-28': { 'deepseek-v4.1-flash': point(471), 'wb-lite': point(0) },
+      } })
+    }
+    window.dispatchEvent(new Event('fixture-all'))
+  })
+  await showAllAccounts(page)
+  await navigate(page, 'workbuddy')
+  const trend = page.locator('.credit-trend')
+  const rank = page.locator('.credit-rank')
+  await expect(trend.getByRole('button', { name: '近 7 天' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(rank.getByRole('button', { name: '今日' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(trend.locator('.weekly button')).toHaveCount(7)
+  await expect(trend.locator('.trend-values strong')).toHaveText('726.59')
+  await expect(rank.locator('.ranking b')).toHaveText(['471','0'])
+  await trend.getByRole('button', { name: '本月' }).click()
+  await rank.getByRole('button', { name: '本月' }).click()
+  await expect(trend.locator('.trend-values strong')).toHaveText('2,826.88')
+  await expect(trend.locator('.weekly button')).toHaveCount(28)
+  await expect(trend.locator('.trend-values b')).toHaveText(['100.96','482.22'])
+  await expect(rank.locator('.ranking b')).toHaveText(['2,571.29','255.59','0','0'])
+  await expect(page.locator('.widget-billing')).not.toContainText('Token')
+  await expect.poll(() => trend.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await rank.scrollIntoViewIfNeeded()
+  await page.screenshot({path:info.outputPath('workbuddy-month.png')})
+  await trend.getByRole('button', { name: '近 7 天' }).click()
+  await expect(trend.locator('.weekly button')).toHaveCount(7)
+  await expect(trend.locator('.trend-values strong')).toHaveText('726.59')
+  await rank.getByRole('button', {name:'今日'}).click()
+  await expect(rank.locator('.ranking b')).toHaveText(['471','0'])
+  await trend.locator('.weekly button').first().click()
+  await expect(rank).toContainText('暂无记录')
+  expect(await page.evaluate(()=>(window as any).bills)).toBe(1)
+  expect(errors).toEqual([])
 })
 
 test('credit connections use masked fields and explicit verification', async ({ page }, info) => {
@@ -3045,6 +3105,49 @@ test('贴边细环与 Edge Dock 的间距一致，窄栏保留金额和账户配
   const label = buttons.last().locator('b')
   await expect(label).toHaveText('$75.39')
   expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  expect(issues).toEqual([])
+})
+
+test('细环调色盘按账户保存自定义颜色，支持色板、HEX 和切回预设', async ({ page }, info) => {
+  const issues = await launch(page)
+  await openSettingsSection(page, 'window')
+  await page.locator('#display-tab-edgeDock').click()
+  await page.locator('#meterRingEnabled').check()
+  await page.getByRole('button', { name: '细环颜色与排序' }).click()
+  const codex = page.getByRole('group', { name: 'Codex 圆环颜色' })
+  const deepseek = page.getByRole('group', { name: 'DeepSeek 圆环颜色' })
+  const custom = codex.getByRole('button', { name: '圆环自定义颜色' })
+  const picker = page.getByRole('dialog', { name: 'Codex 圆环颜色' })
+  const hex = picker.getByLabel('HEX')
+  const saved = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('saved-prefs')!).ring_colors)
+  await deepseek.getByLabel('#AE80FF').click()
+  await custom.click()
+  await picker.locator('.appearance-color-plane').click({ position: { x: 80, y: 40 } })
+  await expect(custom).toHaveAttribute('aria-pressed', 'true')
+  await hex.fill('#1dc482')
+  await expect.poll(saved).toEqual({ codex: '#1DC482', deepseek: '#AE80FF' })
+  await expect(codex.locator('..').locator('.ring-progress').first()).toHaveAttribute('stroke', '#1DC482')
+  await page.screenshot({ path: info.outputPath('ring-picker.png') })
+  await page.keyboard.press('Escape')
+  await expect(custom).toBeFocused()
+  await custom.press('Enter')
+  await expect(hex).toHaveValue('#1DC482')
+  await page.evaluate(() => sessionStorage.setItem('fail-appearance', 'true'))
+  await hex.fill('#000000')
+  await expect(hex).toHaveValue('#1DC482')
+  await page.evaluate(() => sessionStorage.removeItem('fail-appearance'))
+  await hex.fill('#ae80ff')
+  await expect(codex.getByLabel('#AE80FF')).toHaveAttribute('aria-pressed', 'true')
+  await expect(custom).toHaveAttribute('aria-pressed', 'false')
+  await codex.getByRole('button', { name: '默认' }).click()
+  await expect.poll(saved).toEqual({ deepseek: '#AE80FF' })
+  await deepseek.getByRole('button', { name: '圆环自定义颜色' }).click()
+  await page.getByRole('dialog', { name: 'DeepSeek 圆环颜色' }).getByLabel('HEX').fill('#073fea')
+  await page.keyboard.press('Escape')
+  await expect.poll(saved).toEqual({ deepseek: '#073FEA' })
+  await page.goto('/#floating')
+  await page.reload()
+  await expect(page.locator('.rail button').last().locator('.track')).toHaveCSS('stroke', 'rgb(7, 63, 234)')
   expect(issues).toEqual([])
 })
 
