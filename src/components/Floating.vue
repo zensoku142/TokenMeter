@@ -33,6 +33,7 @@ import {
 } from '../state'
 import type { Account } from '../types'
 import antigravityMark from '../../third_party/token-monitor/assets/icons/antigravity.svg'
+import workbuddyMark from '../../third_party/token-monitor/assets/icons/workbuddy.svg'
 import Rings from './Rings.vue'
 import { reducedMotion } from '../appearance'
 import TaskTrigger from './TaskTrigger.vue'
@@ -51,6 +52,8 @@ import {
 import { clock, currentMetrics, money, quotaPercent, tone } from '../metrics'
 import { desktopReading, readingOptions } from '../desktopReading'
 
+// 细环按透明轮廓单色着色，WorkBuddy 的彩色圆底会遮住内部图案。
+const railMarks: Record<string, string> = { antigravity: antigravityMark, workbuddy: workbuddyMark }
 const expanded = ref(false)
 const pet = ref(false)
 const hiddenByTray = ref(false)
@@ -770,7 +773,7 @@ onUnmounted(() => {
               <img
                 class="logo"
                 :class="a.provider"
-                :src="a.provider === 'antigravity' ? antigravityMark : icon(a.provider)"
+                :src="railMarks[a.provider] || icon(a.provider)"
                 alt=""
               />
               <span v-if="a.provider === 'openai'">API</span>
@@ -950,6 +953,10 @@ onUnmounted(() => {
   width: min(17px, 42%);
   height: min(17px, 42%);
   object-fit: contain;
+  /* TRAE 常规彩色图标的衬底也会被滤镜染色，细环只保留图案。 */
+  background: transparent;
+  border-radius: 0;
+  padding: 0;
   filter: brightness(0) invert(12%);
 }
 :root[data-theme='dark'] .rail .logo {
