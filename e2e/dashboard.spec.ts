@@ -8,7 +8,7 @@ async function open(page: Page) {
     const host = window as any
     const now = Math.floor(Date.now() / 1000)
     const state = host.sample = {
-      visible: true,
+      visible: true, reduce_motion: 'system',
       language: 'zh-cn', theme: 'light', light: '#3478f6', dark: '#b7ead4', threshold: 10,
       options: JSON.parse(sessionStorage.getItem('dashboard') || 'null') ?? {
         periods: ['today', 'yesterday', 'week', 'last7', 'last30', 'month', 'all'],
@@ -647,6 +647,9 @@ test('dashboard 活动热力图显示全年，缺失、零值和闰日来源可�
   await expect(dialog.locator('.entry')).toHaveText('Codex0 Token')
   await page.keyboard.press('Escape')
   await expect(dialog).not.toBeVisible()
+  // 原生弹窗先隐藏，close 回调稍后才清空内容并将焦点交还原日期。
+  await expect(dialog.locator('.entry')).toHaveCount(0)
+  await expect(day('2024-02-28')).toBeFocused()
   await page.keyboard.press('ArrowRight')
   await expect(day('2024-02-29')).toBeFocused()
   await page.keyboard.press('Enter')

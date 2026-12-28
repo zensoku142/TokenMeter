@@ -242,7 +242,8 @@ impl Default for Prefs {
             glass_depth: 0,
             background_opacity: 28,
             text_size: "standard".into(),
-            reduce_motion: "system".into(),
+            // 这里保存的是“减少动态效果”，关闭它才是默认播放动画。
+            reduce_motion: "off".into(),
             sync_accent: false,
             light_accent: "#1F1E1C".into(),
             dark_accent: "#ECEBE8".into(),
@@ -1326,7 +1327,7 @@ mod tests {
         assert_eq!(config.prefs.classic_accent, "#B7EAD4");
         assert_eq!(config.prefs.classic_opacity, 90);
         assert_eq!(config.prefs.text_size, "standard");
-        assert_eq!(config.prefs.reduce_motion, "system");
+        assert_eq!(config.prefs.reduce_motion, "off");
         assert!(config.prefs.palettes.is_empty());
         assert_eq!(config.prefs.windows_backdrop, "accent");
         assert_eq!(config.prefs.background_opacity, 28);

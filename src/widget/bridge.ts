@@ -7,6 +7,7 @@ import { version } from '../../package.json'
 import { accounts, applySurface, choose, config, dark, nativeMaterial, prefs, readings, refresh, rendered, tasksAvailable } from '../state'
 import { t } from '../i18n'
 import { usePanelTray } from '../panelTray'
+import { defaultMotionReduction } from '../appearance'
 import { resizeBackground } from '../background'
 import { checkUpdates, checking, update } from '../updates'
 import { overviewDay } from '../overview'
@@ -458,7 +459,7 @@ export function createWidgetBridge() {
         loginItemOpenAtLogin: prefs.value.autostart,
         resettableSettingsDefaults: {
           language: 'auto', startAtLogin: false, windowBehavior: 'normal', windowsBackdrop: 'acrylic',
-          systemGlass: true, textSize: 'standard', reduceMotion: 'system', tokenNumberAnimation: 'roll',
+          systemGlass: true, textSize: 'standard', reduceMotion: defaultMotionReduction, tokenNumberAnimation: 'roll',
           periodMonthMode: 'month', showLiveDot: true, showToolIcons: true, titleIconOnly: true,
           showCompactTotalTokens: false, compactTokenUnits: 'localized', settingsInTitlebar: false,
           showLiveTokenRate: false, currency: 'USD',

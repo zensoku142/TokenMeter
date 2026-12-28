@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { loadBackground } from '../background'
 import type { DashboardState, Preferences } from '../types'
-import { frostedLevel, isFrosted, surfaceAlpha, type NativeMaterial, type Palette, type Preset } from '../appearance'
+import { defaultMotionReduction, frostedLevel, isFrosted, surfaceAlpha, type NativeMaterial, type Palette, type Preset } from '../appearance'
 
 declare global {
   interface Window {
@@ -62,7 +62,7 @@ export function appearanceSettings(p: AppearanceSource, actual = document.docume
     windowsBackdrop: backdrop === 'inherit' || backdrop === 'solid' ? p.windows_backdrop || 'accent' : backdrop,
     glassOpacity: actual === 'basic' && !frosted ? 100 - transparency : p.glass_strength ?? 35,
     glassBlur: p.glass_depth ?? 0,
-    reduceMotion: p.reduce_motion ?? 'system',
+    reduceMotion: p.reduce_motion ?? defaultMotionReduction,
   }
 }
 

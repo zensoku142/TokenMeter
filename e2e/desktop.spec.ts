@@ -3307,6 +3307,7 @@ test('细环贴顶和拖离时，即使长按后拖动也只移动窗口', async
   expect(issues).toEqual([])
 })
 test('细环转向有连续中间态，打断后按最后位置落位，减少动态效果时直接吸附', async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem('saved-prefs', JSON.stringify({ reduce_motion: 'system' })))
   const issues = await launch(page, true, false, true)
   const box = () => page.evaluate(() => (window as any).bounds)
   const move = (x: number, y: number) =>
@@ -3355,6 +3356,7 @@ test('细环转向有连续中间态，打断后按最后位置落位，减少�
   await expect(page.locator('.changing, .task-slot')).toHaveCount(0)
   await expect(buttons.first()).toHaveCSS('transform', 'none')
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(page.locator('html')).toHaveAttribute('data-reduced', '')
   await move(700, 8)
   await expect.poll(box).toMatchObject({ y: 0, width: 428, height: 78 })
   await expect(rail.locator('.task-slot')).toHaveCSS('opacity', '1')
@@ -3459,8 +3461,11 @@ test('切换系统材质保留主窗口和管理子页的同一张背景，损�
 })
 
 test('新设置保存加大字体和减少动画，子页在小工作区内仍可操作', async ({ page }, info) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   const issues = await launch(page)
   await openSettingsSection(page, 'appearance')
+  await expect(page.locator('html')).toHaveAttribute('data-reduce-motion', 'off')
+  await expect(page.locator('input[name=reduceMotionOption][value=off]')).toBeChecked()
   await widgetSelect(page, 'textSizeInput', 'largest')
   await page.locator('input[name=reduceMotionOption][value=on]').locator('..').click()
   await expect(page.locator('html')).toHaveAttribute('data-reduce-motion', 'on')
