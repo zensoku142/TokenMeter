@@ -14,7 +14,25 @@ pub(super) fn read(provider: &str, path: &Path, source: &mut Source) -> Result<(
     .map_err(|_| ())
 }
 
+#[cfg(target_os = "macos")]
+fn mac_database_path(path: &Path) -> PathBuf {
+    // Darwin 的临时目录可经 /var 或 /tmp 指向 /private。SQLite 的 NOFOLLOW
+    // 会检查每级目录。只展开系统根别名，用户目录、数据库及旁文件仍逐级拒绝链接。
+    for (alias, physical) in [("/var", "/private/var"), ("/tmp", "/private/tmp")] {
+        if let Ok(relative) = path.strip_prefix(alias) {
+            if fs::canonicalize(alias).is_ok_and(|p| p == Path::new(physical)) {
+                return Path::new(physical).join(relative);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
 pub(super) fn open_readonly(path: &Path, avoid_sidecars: bool) -> Result<Connection, ()> {
+    #[cfg(target_os = "macos")]
+    let resolved = mac_database_path(path);
+    #[cfg(target_os = "macos")]
+    let path = resolved.as_path();
     let mut url = tauri::Url::from_file_path(path)?;
     url.set_query(Some("mode=ro"));
     let sidecar = |suffix: &str| {
@@ -239,6 +257,38 @@ fn antigravity(db: &Connection, source: &mut Source) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_temp_database_accepts_system_alias_only() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("测试 #1.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE samples(n); INSERT INTO samples VALUES(17);")
+            .unwrap();
+        drop(db);
+        let db = open_readonly(&path, true).unwrap();
+        let value: i64 = db
+            .query_row("SELECT n FROM samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(value, 17);
+        assert!(db.execute_batch("DELETE FROM samples").is_err());
+        drop(db);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        let link = dir.path().join("link");
+        symlink(dir.path(), &link).unwrap();
+        assert!(open_readonly(&link.join("测试 #1.db"), true).is_err());
+        let main_link = dir.path().join("link.db");
+        symlink(&path, &main_link).unwrap();
+        assert!(open_readonly(&main_link, true).is_err());
+        for ext in ["db-wal", "db-shm"] {
+            let sidecar = path.with_extension(ext);
+            symlink(&path, &sidecar).unwrap();
+            assert!(open_readonly(&path, true).is_err());
+            fs::remove_file(sidecar).unwrap();
+        }
+    }
 
     #[test]
     fn antigravity_bad_rows_do_not_hide_valid_requests() {

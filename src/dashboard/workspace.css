@@ -435,7 +435,7 @@ button.drawer-split:hover { background: var(--faint); }
 }
 #dashSettingsMain { display:grid; gap:10px; min-width:0; }
 #dashSettingsTitle { font-size:.875rem; }
-.dash-settings-group + .dash-settings-group { margin-top:10px; padding-top:10px; border-top:1px solid var(--line); }
+.dash-settings-group + .dash-settings-group { margin-top:10px; padding-top:10px; border-top:1px solid var(--row-divider); }
 .dash-settings .settings-group-header { font-size:.5625rem; color:var(--muted); opacity:.9; letter-spacing:.15em; text-transform:uppercase; }
 .dash-settings .settings-item { min-width:0; flex-wrap:wrap; gap:3px 12px; padding-block:5px; min-height:32px; font-size:.6875rem; }
 .dash-settings .settings-item + .settings-item { border-top:1px solid var(--row-divider); }

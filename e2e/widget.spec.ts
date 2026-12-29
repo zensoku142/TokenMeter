@@ -308,12 +308,14 @@ test('widget daily summaries and the full dashboard agree for every period', asy
     return {totals, sessions:Object.keys(stats.periods.allTime.sessions).length, preview: !!stats.historyPreview}
   })
   await page.goto('/index.html#dashboard')
+  // 分片首次打开大窗还要编译 Vue 模块。先确认挂载，再单独验证数字滚动后的最终文本。
+  await expect(page.locator('html')).toHaveClass(/meter-ready/)
   await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
   const dashboard = await usage()
   expect(dashboard.sessions).toBeGreaterThan(0)
   await page.goto('/')
   await showHome(page)
-  await expect(page.locator('#totalTokens')).toContainText('108,649,564')
+  await expect(page.locator('#totalTokens')).toHaveText('108,649,564')
   const panel = await usage()
   expect(Object.keys(panel.totals).sort()).toEqual(['allTime','last30','last7','month','today','week','year','yesterday'])
   expect(panel.totals).toEqual(dashboard.totals)

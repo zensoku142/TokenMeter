@@ -40,7 +40,7 @@ function position() {
   const b=trigger().getBoundingClientRect()
   panel.value.style.top=b.bottom+8+'px'
   panel.value.style.right=Math.max(10,innerWidth-b.right)+'px'
-  panel.value.style.maxHeight=Math.max(0,innerHeight-b.bottom-18)+'px'
+  panel.value.style.maxHeight=Math.max(0,innerHeight-60)+'px'
 }
 function close(restore=true) {
   if(!visible.value)return false

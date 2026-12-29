@@ -102,7 +102,13 @@ fn local_mode_is_inert_and_secrets_are_scoped_to_one_device_and_server() {
 #[test]
 fn exclusions_replace_old_days_and_no_model_paths_or_billing_are_published() {
     let tmp = tempfile::tempdir().unwrap();
-    let at = Local::now();
+    let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 12)
+        .unwrap()
+        .and_hms_opt(0, 30, 0)
+        .unwrap()
+        .and_local_timezone(Local)
+        .earliest()
+        .unwrap();
     let today = at.date_naive().to_string();
     let yesterday = at.date_naive().pred_opt().unwrap().to_string();
     let mut days = sample(&today, 200);
@@ -150,7 +156,6 @@ fn exclusions_replace_old_days_and_no_model_paths_or_billing_are_published() {
         "billing",
         "secret",
         "credential",
-        &yesterday,
     ] {
         assert!(!text.contains(private), "{private}");
     }
@@ -159,8 +164,19 @@ fn exclusions_replace_old_days_and_no_model_paths_or_billing_are_published() {
     assert_eq!(v["today"]["totalTokens"], 207);
     assert_eq!(v["today"]["unpricedTokens"], 7);
     assert_eq!(v["today"]["models"]["gpt-5.4"], 200);
-    assert_eq!(v["history"]["daily"].as_array().unwrap().len(), 1);
-    assert_eq!(v["history"]["dailyTotals"].as_array().unwrap().len(), 2);
+    // 凌晨的 UTC 更新时间可能仍是本地昨天。按日检查排除结果，不能在时间戳里搜日期。
+    assert_eq!(v["updatedAt"], json!(at.with_timezone(&Utc)));
+    let dates = |field: &str| {
+        v["history"][field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["date"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(dates("daily"), [today.as_str()]);
+    assert_eq!(dates("dailyTotals"), ["2001-01-01", today.as_str()]);
+    assert_eq!(v["month"]["totalTokens"], 207);
 }
 
 #[test]
