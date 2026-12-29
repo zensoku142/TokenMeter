@@ -142,13 +142,15 @@ export function usePulses(canvas:Ref<HTMLCanvasElement|undefined>,lines:Ref<Line
     const w=Math.round(size.width*scale),h=Math.round(size.height*scale)
     if(node.width!==w)node.width=w
     if(node.height!==h)node.height=h
-    if(!play||!near||!shown||!w||!h)return
+    if(!near||!shown||!w||!h||document.documentElement.hasAttribute('data-suspended'))return
+    // 调整位图尺寸会清空坐标变换。可见时就完成校准，避免 3D 首次切换承担画布初始化开销。
+    const pixelRatio=w/size.width
+    ctx.setTransform(pixelRatio,0,0,pixelRatio,0,0)
+    if(!play)return
     const paths=host.querySelectorAll<SVGPathElement>('.dash-topo-links path')
     const bands=routes.flatMap((line,i)=>line.active&&line.vis>.01&&paths[i]?[prepare(line,paths[i])]:[])
     if(!bands.length)return
     let frame=0,timer=0,lit=false
-    const pixelRatio=w/size.width
-    ctx.setTransform(pixelRatio,0,0,pixelRatio,0,0)
     ctx.lineCap=ctx.lineJoin='round'
     ctx.globalCompositeOperation=night?'lighter':'source-over'
     function clear(){
