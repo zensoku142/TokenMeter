@@ -13,7 +13,7 @@ assert.equal(process.env.TOKENMETER_E2E_DISABLE_CREDENTIALS, '1')
 const target = resolve(process.env.CARGO_TARGET_DIR || 'src-tauri/target')
 const scratch = mkdtempSync(join(tmpdir(), 'tokenmeter-mac-'))
 
-function sample(home) {
+function sample(home, age) {
   const folder = join(home, 'Library/Application Support/TokenMeter')
   const codex = join(home, '验证目录')
   const id = '20000000-0000-0000-0000-000000000023'
@@ -22,7 +22,7 @@ function sample(home) {
   const file = join(folder, 'tokenmeter-v2.json')
   writeFileSync(file, JSON.stringify({ prefs: { roots: { codex }, codex_archive: false }, reduce_motion: 'on' }))
   const usage = { input_tokens: 80, cached_input_tokens: 40, output_tokens: 20, total_tokens: 100, reasoning_output_tokens: 5 }
-  const start = Date.now() - 120_000
+  const start = Date.now() - age
   const rows = [
     ['session_meta', { id, cwd: join(home, 'demo'), source: 'cli', model_provider: 'openai' }],
     ['turn_context', { model: 'gpt-5.2' }],
@@ -32,14 +32,15 @@ function sample(home) {
   return { file, folder, codex }
 }
 
-async function launch(exe, label, verify) {
+async function launch(exe, label, verify, age = 120_000) {
   const home = join(scratch, label)
-  const { file, folder, codex } = sample(home)
+  const { file, folder, codex } = sample(home, age)
   const child = spawn(exe, [], {
     stdio: 'inherit',
     env: {
       HOME: home, CFFIXED_USER_HOME: home, TMPDIR: tmpdir(), PATH: process.env.PATH,
-      CODEX_HOME: codex, TOKENMETER_E2E_DISABLE_CREDENTIALS: '1', TZ: 'Asia/Shanghai',
+      // WKWebView 使用系统时区。只给 Rust 进程设置 TZ 会在跨日时让双方看到不同的今天。
+      CODEX_HOME: codex, TOKENMETER_E2E_DISABLE_CREDENTIALS: '1',
     },
   })
   const exited = once(child, 'exit')
@@ -137,6 +138,16 @@ const host = mkdtempSync(resolve('.tmp-macos-ui-'))
 for (const entry of ['Cargo.toml', 'Cargo.lock', 'build.rs', 'tauri.conf.json', 'tauri.macos.conf.json', 'capabilities', 'src']) {
   cpSync(join('src-tauri', entry), join(host, entry), {recursive:true})
 }
+const snapshot = join(host, 'src/usage/snapshot.rs')
+const collect = readFileSync(snapshot, 'utf8')
+const remember = 'cache.remember(state, &data);'
+assert.equal(collect.split(remember).length, 2)
+writeFileSync(snapshot, collect.replace(remember, `eprintln!(
+            "Test snapshot local={} zone={} groups={} date={:?} issues={}",
+            chrono::Local::now().date_naive(), state.collected.zone, data.groups.len(),
+            data.groups.first().map(|g| &g.day), data.issues
+        );
+        ` + remember))
 const startup = join(host, 'src/macos.rs')
 const before = readFileSync(startup, 'utf8')
 const marker = '.setup(move |app| {'
@@ -157,6 +168,7 @@ writeFileSync(startup, before.replace(marker, `.on_page_load(|webview, load| {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     let _ = page.eval_with_callback(r#"JSON.stringify({
                         step:window.ciStep, route:location.hash, hidden:document.hidden,
+                        date:new Date().toLocaleDateString('sv-SE'), zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
                         ready:document.documentElement.classList.contains('meter-ready'),
                         tokens:document.getElementById('dashHeroTokens')?.textContent?.slice(0,15),
                         loading:document.getElementById('dashWorkspace')?.ariaBusy,
@@ -171,8 +183,11 @@ execFileSync('cargo', [
   'build', '--locked', '--manifest-path', join(host, 'Cargo.toml'), '--target-dir', target,
   '--bin', 'TokenMeter', '--features', 'tauri/custom-protocol',
 ], { stdio: 'inherit' })
-await launch(join(target, 'debug/TokenMeter'), 'webview', async (_pid, wait, settings) => {
-  await wait('session, settings, trends and calendar', () => settings().dashboard?.stage === '2d')
-  await wait('motion write', () => settings().reduce_motion === 'off')
-  console.log('Native macOS usage, session, source settings, trends and preference writes verified')
-})
+// 两个空白用户分别核对近期和跨日的请求，切换到全部时间后都应显示 100 Token。
+for (const [label, age] of [['current', 120_000], ['prior', 36 * 3600_000]]) {
+  await launch(join(target, 'debug/TokenMeter'), label, async (_pid, wait, settings) => {
+    await wait('session, settings, trends and calendar', () => settings().dashboard?.stage === '2d')
+    await wait('motion write', () => settings().reduce_motion === 'off')
+    console.log('Native macOS usage, session, source settings, trends and preference writes verified', label)
+  }, age)
+}

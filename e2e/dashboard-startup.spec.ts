@@ -290,3 +290,47 @@ test('旧 WebView 缺原生弹层时仍能选择外观、关闭详情和筛选�
   await expect(page.locator('#dashLegend .dash-legend-row')).toHaveCount(1)
   expect(errors).toEqual([])
 })
+
+test('大窗初始模块失败只向 Windows 发送一次显窗回执', async ({page}) => {
+  await page.addInitScript(monitorFixture)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator,'platform',{value:sessionStorage.getItem('platform') || 'MacIntel'})
+    window.matchMedia = () => { throw Error('fixture: module initialization failed') }
+  })
+  for (const platform of ['MacIntel','Win32']) {
+    if(platform==='MacIntel')await page.goto('/#dashboard')
+    else await page.reload()
+    await expect(page.locator('body')).toHaveText('仪表盘初始化失败，请重新打开。')
+    const calls=await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.command==='dashboard_ready'))
+    expect(calls).toHaveLength(platform==='Win32'?1:0)
+    await page.evaluate(()=>sessionStorage.setItem('platform','Win32'))
+  }
+})
+
+test('Mac 首次状态读取失败后重试，不误调 Windows 的显示与材质命令',async({page})=>{
+  const errors:string[]=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.addInitScript({content:'('+monitorFixture.toString()+')()'})
+  await page.addInitScript(()=>document.addEventListener('readystatechange',()=>{
+    if(document.readyState!=='interactive')return
+    Object.defineProperty(navigator,'platform',{value:'MacIntel'})
+    const host=window as any
+    host.sample.platform='darwin'
+    let first=true
+    const invoke=host.__TAURI_INTERNALS__.invoke
+    host.__TAURI_INTERNALS__.invoke=async(command:string,args:any)=>{
+      const result=await invoke(command,args)
+      if(command==='dashboard_state'&&first){first=false;throw Error('fixture: initial state unavailable')}
+      return result
+    }
+  },{once:true}))
+  await page.goto('/#dashboard')
+  await expect(page.locator('html')).toHaveAttribute('data-mac-dashboard','')
+  await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
+  await expect(page.locator('#meterError')).toBeHidden()
+  const commands:string[]=await page.evaluate(()=>(window as any).calls.map((c:any)=>c.command))
+  expect(commands.filter(c=>c==='dashboard_state')).toHaveLength(2)
+  expect(commands.filter(c=>c==='dashboard_snapshot')).toHaveLength(1)
+  expect(commands.filter(c=>['dashboard_ready','dashboard_background','dashboard_open_settings'].includes(c))).toEqual([])
+  expect(errors).toEqual([])
+})

@@ -246,7 +246,7 @@ function useDashboard() {
     selects=mountSelects({t:word})
     try {
       const next=await bridge.getSettings()
-      if (stopped) return
+      if (stopped || !next) return
       accept(next)
       choose(keys.value.includes(next.defaultUsageRange)?next.defaultUsageRange:keys.value[0])
       accounts.value=bridge.dashboard.initialStats()?.limits.providers||[]

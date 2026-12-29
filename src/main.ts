@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { revealDashboard } from './dashboard/ready'
 import type { Component } from 'vue'
 
 const route = location.hash
@@ -60,7 +60,7 @@ mount().then(() => {
   if (route === '#dashboard' || route === '#local-analysis') {
     console.error('Dashboard initialization failed', error)
     document.body.textContent = '仪表盘初始化失败，请重新打开。'
-    void invoke('dashboard_ready').catch(() => {})
+    void revealDashboard().catch(() => {})
     return
   }
   const target = document.getElementById('app') ?? document.body

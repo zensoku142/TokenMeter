@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { revealDashboard } from './ready'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { locale, t } from '../i18n'
 import { interfaceLocale } from '../presentation/language'
@@ -454,7 +455,7 @@ export function createBridge(onVisibility?: (shown: boolean) => void) {
         ready = true
         if (!latest) status(t('正在读取本机用量…'))
         document.documentElement.classList.add('meter-ready')
-        if (current?.platform !== 'darwin') void invoke('dashboard_ready').catch(() => showError(t('刷新失败，请重试')))
+        void revealDashboard(current?.platform).catch(() => showError(t('刷新失败，请重试')))
       },
     },
     async getNativeMaterialState() {
@@ -467,7 +468,7 @@ export function createBridge(onVisibility?: (shown: boolean) => void) {
     },
     async getSettings() {
       await initial
-      return monitorSettings(current)
+      return current ? monitorSettings(current) : undefined
     },
     updateSettings,
     async getStats(options?: { force?: boolean }) {
