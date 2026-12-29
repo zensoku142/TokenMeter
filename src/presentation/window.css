@@ -113,7 +113,7 @@ button:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 .select-control-option-text { display: grid; min-width: 0; flex: 1; gap: 3px; }
 .select-control-description,.select-control-annotation { color: var(--muted); font-size: .59375rem; }
 .select-control-description { line-height: 1.45; }
-.select-control-popup:popover-open { display: block; }
+.select-control-popup:is(:popover-open, .\:popover-open) { display: block; }
 .select-control-list, .select-control-popup { overflow: hidden auto; }
 .select-control-search {
   border: 1px solid var(--accent); border-radius: 5px; margin: 4px; padding: 7px 8px;

@@ -230,3 +230,63 @@ test('a warm open makes one request and checks for missed log writes only once w
   await page.clock.fastForward(61000)
   expect(await scans(page)).toHaveLength(2)
 })
+
+test('Windows 显窗回执失败仍可读额度并重试，标题栏操作不穿透到控件',async({page})=>{
+  await page.addInitScript({content:'('+monitorFixture.toString()+')();('+startupFixture.toString()+')("cold")'})
+  await page.addInitScript(()=>document.addEventListener('readystatechange',()=>{
+    if(document.readyState!=='interactive')return
+    const w=window as any
+    const invoke=w.__TAURI_INTERNALS__.invoke
+    w.__TAURI_INTERNALS__.invoke=async(command:string,args:any)=>{
+      const res=await invoke(command,args)
+      if(command==='dashboard_ready')throw Error('fixture: reveal failed')
+      return res
+    }
+  },{once:true}))
+  await page.goto('/#dashboard')
+  await expect(page.locator('#meterError')).toContainText('刷新失败')
+  await expect(page.locator('#dashQuotas')).toContainText('95%')
+  await expect.poll(()=>scans(page)).toHaveLength(1)
+  const actions=()=>page.evaluate(()=>(window as any).calls.map((c:any)=>c.command).filter((k:string)=>k.startsWith('plugin:window|')))
+  await page.locator('.dash-header').dispatchEvent('mousedown',{button:0,detail:1})
+  await page.locator('.dash-header').dispatchEvent('mousedown',{button:0,detail:2})
+  await page.locator('#dashSettingsTrigger').dispatchEvent('mousedown',{button:0,detail:1})
+  await page.locator('#periodSelect button').first().dispatchEvent('mousedown',{button:0,detail:2})
+  expect(await actions()).toEqual(['plugin:window|start_dragging','plugin:window|toggle_maximize'])
+  await resume(page,0)
+  await page.locator('#refreshBtn').click()
+  await expect.poll(()=>scans(page)).toHaveLength(2)
+  await resume(page,1,0)
+  await expect(page.locator('#meterError')).toBeHidden()
+  await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
+  expect(await page.evaluate(()=>(window as any).calls.filter((x:any)=>x.command==='dashboard_ready').length)).toBe(1)
+})
+
+test('旧 WebView 缺原生弹层时仍能选择外观、关闭详情和筛选趋势',async({page})=>{
+  const errors:string[]=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.addInitScript(()=>{
+    for(const name of ['popover','showPopover','hidePopover','togglePopover'])Reflect.deleteProperty(HTMLElement.prototype,name)
+    for(const name of ['popoverTargetAction','popoverTargetElement'])Reflect.deleteProperty(HTMLButtonElement.prototype,name)
+  })
+  await page.addInitScript(monitorFixture)
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.goto('/#dashboard')
+  await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
+  await page.locator('#dashSettingsTrigger').click()
+  await page.locator('#meterTheme-trigger').click()
+  await page.getByRole('option',{name:'深色',exact:true}).click()
+  await expect(page.locator('#meterTheme')).toHaveValue('dark')
+  await page.keyboard.press('Escape')
+  await page.locator('.topo-node--endpoint').first().click()
+  await expect(page.locator('#dashDrawer')).toBeVisible()
+  await page.locator('#dashDrawerClose').click()
+  await expect(page.locator('#dashDrawer')).not.toBeVisible()
+  await page.locator('#trendsTab').click()
+  await page.locator('#dashTrendFilterTrigger').click()
+  await page.locator('[data-trend-series="codex"]').check()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#dashTrendFilter')).not.toBeVisible()
+  await expect(page.locator('#dashLegend .dash-legend-row')).toHaveCount(1)
+  expect(errors).toEqual([])
+})

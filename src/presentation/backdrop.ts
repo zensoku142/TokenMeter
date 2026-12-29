@@ -42,6 +42,8 @@ function overlap(el: HTMLElement, layers: HTMLElement[]) {
   const y = (v: number) => Math.round(v * 100 * el.offsetHeight / r.height) / 100
   const areas: Region[] = []
   for (const layer of layers) {
+    // 兼容库的弹层仍在父元素内。给祖先加滤镜会把菜单文字一起模糊，还会改变固定定位的参照。
+    if (layer.classList.contains(':popover-open') && el.contains(layer)) continue
     const b = layer.getBoundingClientRect()
     const left = Math.max(r.left, b.left)
     const top = Math.max(r.top, b.top)

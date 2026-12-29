@@ -93,10 +93,11 @@ await launch(join(target, 'release/bundle/macos/TokenMeter.app/Contents/MacOS/To
   `], { stdio: 'inherit', timeout: 90000 })
 })
 
-// 由测试宿主作为同源模块加载，在正常界面上操作。禁止注入 IPC 返回值。
+// 页面加载后逐步操作已有控件，不替换原生调用或返回值。
 async function checkDashboard() {
   const first = selector => document.querySelector(selector)
   async function wait(selector, valid = () => true) {
+    window.ciStep = selector
     for (let i = 0; i < 250; i++) {
       const element = first(selector)
       if (element && valid(element)) return element
@@ -107,9 +108,12 @@ async function checkDashboard() {
   const click = async selector => (await wait(selector)).click()
   await wait('html[data-mac-dashboard].meter-ready')
   await click('#periodSelect [data-period=allTime]')
+  await wait('#periodSelect [data-period=allTime][aria-pressed=true]')
   await wait('#dashHeroTokens', el => el.textContent.trim() === '100')
   await click('#dashWorkPanel [data-session-key]')
   await wait('#dashDrawer .dash-component')
+  await wait('#dashDrawer', () => [...document.querySelectorAll('#dashDrawer .dash-component strong')]
+    .map(el => Number(el.textContent)).sort((a,b) => a-b).join(',') === '20,40,40')
   await click('#dashDrawerClose')
   await click('#dashSettingsTrigger')
   await click('#meterLocal')
@@ -128,20 +132,45 @@ async function checkDashboard() {
   motion.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
-// 由原生层正常写入两项偏好来确认整条 UI 路径完成，测试不注册任何额外命令。
-const ui = join(scratch, 'ui')
-cpSync('dist/frontend', ui, { recursive: true })
-const page = join(ui, 'index.html')
-const markup = readFileSync(page, 'utf8')
-assert.ok(markup.includes('</body>'))
-writeFileSync(page, markup.replace('</body>', '<script type="module" src="./ci-check.js"></script></body>'))
-writeFileSync(join(ui, 'ci-check.js'), '(' + checkDashboard.toString() + ')()')
+// 测试宿主复用同一份生产前端。只在临时 Rust 副本装入页面观察器，既不改原 .app 也不增加 IPC 接口。
+const host = mkdtempSync(resolve('.tmp-macos-ui-'))
+for (const entry of ['Cargo.toml', 'Cargo.lock', 'build.rs', 'tauri.conf.json', 'tauri.macos.conf.json', 'capabilities', 'src']) {
+  cpSync(join('src-tauri', entry), join(host, entry), {recursive:true})
+}
+const startup = join(host, 'src/macos.rs')
+const before = readFileSync(startup, 'utf8')
+const marker = '.setup(move |app| {'
+assert.equal(before.split(marker).length, 2)
+writeFileSync(join(host, 'src/check.js'), `
+  window.ciStep = 'start'
+  void (` + checkDashboard.toString() + `)()
+    .then(() => {window.ciStep = 'motion dispatched'})
+    .catch(e => {window.ciStep += ' failed ' + e.name})
+`)
+writeFileSync(startup, before.replace(marker, `.on_page_load(|webview, load| {
+            if !matches!(load.event(), tauri::webview::PageLoadEvent::Finished) { return; }
+            eprintln!("Dashboard webview loaded");
+            webview.eval(include_str!("check.js")).expect("start dashboard test");
+            let page = webview.clone();
+            std::thread::spawn(move || {
+                for _ in 0..30 {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let _ = page.eval_with_callback(r#"JSON.stringify({
+                        step:window.ciStep, route:location.hash, hidden:document.hidden,
+                        ready:document.documentElement.classList.contains('meter-ready'),
+                        tokens:document.getElementById('dashHeroTokens')?.textContent?.slice(0,15),
+                        loading:document.getElementById('dashWorkspace')?.ariaBusy,
+                        sessions:document.querySelectorAll('[data-session-key]').length,
+                        error:!!document.querySelector('#meterError:not([hidden]), .sync-error')
+                    })"#, |status| eprintln!("Dashboard check {status}"));
+                }
+            });
+        })
+        ` + marker))
 execFileSync('cargo', [
-  'build', '--locked', '--manifest-path', 'src-tauri/Cargo.toml', '--bin', 'TokenMeter', '--features', 'tauri/custom-protocol',
-], {
-  stdio: 'inherit',
-  env: { ...process.env, TAURI_CONFIG: JSON.stringify({ build: { frontendDist: ui } }) },
-})
+  'build', '--locked', '--manifest-path', join(host, 'Cargo.toml'), '--target-dir', target,
+  '--bin', 'TokenMeter', '--features', 'tauri/custom-protocol',
+], { stdio: 'inherit' })
 await launch(join(target, 'debug/TokenMeter'), 'webview', async (_pid, wait, settings) => {
   await wait('session, settings, trends and calendar', () => settings().dashboard?.stage === '2d')
   await wait('motion write', () => settings().reduce_motion === 'off')

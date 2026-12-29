@@ -114,6 +114,7 @@
   padding:11px 13px; border-radius:11px; border-color:var(--line-strong); font-size:11.5px; line-height:1.3;
   box-shadow:0 12px 28px rgba(0,0,0,.24),inset 0 1px rgba(var(--overlay-rgb),.12); pointer-events:none;
 }
+.dash-tooltip.\:popover-open { display:block; }
 .tt-head { font-size:13px; line-height:1.4; font-weight:600; margin-bottom:4px; overflow-wrap:anywhere; }
 .tt-flow { width:min(236px,100vw - 46px); }
 .tt-flow-meta,.tt-flow-amounts small,.tt-flow-source > :last-child { font-size:11px; font-weight:450; color:var(--readable-muted); }

@@ -23,7 +23,7 @@
   position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline;
   font:.625rem/1.6 var(--ui-font);
 }
-.dash-trend-filter:popover-open { display:grid; grid-template-rows:auto minmax(0,1fr) auto; gap:6px; }
+.dash-trend-filter:is(:popover-open, .\:popover-open) { display:grid; grid-template-rows:auto minmax(0,1fr) auto; gap:6px; }
 .dash-trend-filter input[type=search] {
   min-width:0; color:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px;
   background:rgba(var(--overlay-rgb),.06); user-select:text;

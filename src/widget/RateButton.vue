@@ -145,7 +145,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', keydown, true))
   opacity: 0;
   transition: transform .12s ease, opacity .12s ease, display .12s allow-discrete, overlay .12s allow-discrete;
 }
-#liveTokenRateCard:popover-open { display: grid; transform: translateY(0); opacity: 1; }
+#liveTokenRateCard:is(:popover-open, .\:popover-open) { display: grid; transform: translateY(0); opacity: 1; }
 @supports (position-area: top center) {
   #liveTokenRateCard {
     position-anchor: --rate-button;

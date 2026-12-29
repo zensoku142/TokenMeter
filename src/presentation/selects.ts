@@ -289,7 +289,9 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
     keyboard = keys
     index = entries.findIndex(v => v.value === select.value)
     draw()
-    const host = select.closest('dialog, [popover]') || document.body
+    // 兼容库没有独立的顶层，嵌套菜单必须离开可滚动设置卡，避免被裁切。
+    const owner = select.closest('dialog, [popover]')
+    const host = owner?.classList.contains(':popover-open') ? select.closest('dialog') || document.body : owner || document.body
     if (popup.parentElement !== host) host.append(popup)
     popup.showPopover()
     expanded(true)
