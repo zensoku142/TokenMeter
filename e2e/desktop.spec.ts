@@ -661,6 +661,24 @@ test('主面板内管理保留原窗口，旧配置和旧地址不能重新打�
   expect(issues).toEqual([])
 })
 
+test('首次加载额度账户有延迟时，返回仍聚焦原入口',async ({page})=>{
+  // 让菜单先经历一轮浏览器绘制，稳定覆盖首次分包返回较慢的情况。
+  await page.route(/\/Management(?:-[\w-]+\.js|\.vue)(?:\?.*)?$/,async route=>{
+    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+    await route.continue()
+  })
+  const issues=await launch(page)
+  await waitPanelLayout(page)
+  await page.locator('#settingsButton').click()
+  const entry=page.locator('#settingsPanel [data-manage=platforms]')
+  await entry.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.meter-page .provider-list')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(entry).toBeFocused()
+  expect(issues).toEqual([])
+})
+
 test('七个设置入口都在原窗口整页切换，返回菜单后恢复原视图', async ({ page }, info) => {
   const issues = await launch(page)
   await waitPanelLayout(page)

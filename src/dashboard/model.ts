@@ -1,6 +1,7 @@
 import { dashboardChoices, dashboardRange, overviewDay, type DashboardPeriod } from '../overview'
 import type { DashboardState, Quota } from '../types'
 import { t } from '../i18n'
+import { amounts, dailyHistory, periodTotals, validDay, type Day } from './periods'
 
 type Counts = Record<string, number>
 type Range = { start: string; end: string }
@@ -54,9 +55,6 @@ export interface Snapshot {
   recent?: { provider: string; session_key: string; start: string; end: string }
 }
 
-const amounts = () => ({
-  tokens: 0, cost: 0, unpricedTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, unclassifiedTokens: 0,
-})
 type Amounts = ReturnType<typeof amounts>
 type RemoteDay = Partial<Amounts> & {
   date: string
@@ -70,12 +68,6 @@ const rollup = () => ({
   ...amounts(), perClient: Object.create(null) as Record<string, Amounts>, perModel: Object.create(null) as Record<string, Amounts>,
 })
 type Rollup = ReturnType<typeof rollup>
-interface Day extends Rollup {
-  date: string
-  activeTimeMs: number | null
-  messages: number | null
-  tokenComponentsAvailable: boolean
-}
 interface Session extends Live {
   sourceDevice?: { deviceId: string }
   client: string
@@ -94,24 +86,10 @@ interface Session extends Live {
   lastUsedAt: string
 }
 type Project = { label: string; tokens: number; costUsd: number; unpricedTokens: number; clients: Counts; models: Counts }
-interface Period {
-  clients: Counts
+type Period = ReturnType<typeof periodTotals> & {
   projects: Record<string, Project>
   sessions: Record<string, Session>
-  clientModels: Record<string, Counts>
-  capabilities: { clientModels: boolean }
-  totalTokens: number
-}
-
-declare global {
-  interface Window {
-    TokenMonitorFixedPeriodRanges: {
-      derivePeriod: (daily: Day[], range: Range, options: { sparse: boolean }) => Period
-      dayKeyAddDays: (day: string, delta: number) => string
-    }
-    TokenMonitorDashboardModel: { summarizeDaily: (daily: Day[]) => { currentStreak: number; activeTimeMs: number; messages: number } }
-    TokenMonitorUsageCharts: { computeHeatmapIntensities: (daily: Day[]) => Day[] }
-  }
+  clientModels?: Record<string, Counts>
 }
 
 function tokens(g: Group) {
@@ -193,32 +171,24 @@ function mergeDays(sources: RemoteDay[][], today: string, includeMonths: boolean
 }
 
 function historyFor(days: Day[], months: Map<string, Rollup>, today: string) {
-  const daily = window.TokenMonitorUsageCharts.computeHeatmapIntensities(days)
+  const { daily, summary } = dailyHistory(days, today)
   const monthly = [...months].sort(([a], [b]) => a.localeCompare(b)).map(([month, row]) => ({ month, ...row }))
-  const summary = window.TokenMonitorDashboardModel.summarizeDaily(daily)
-  return {
-    daily, monthly, fixedPeriods: { historyTransportAvailable: true },
-    summary: {
-      ...summary, activeDaysComplete: true,
-      currentStreak: daily.at(-1)?.date === today ? summary.currentStreak : 0,
-      activeTimeMs: daily.some(row => row.activeTimeMs != null) ? summary.activeTimeMs : null,
-      messages: daily.some(row => row.messages != null) ? summary.messages : null,
-    },
-  }
+  return { daily, monthly, fixedPeriods: { historyTransportAvailable: true }, summary }
 }
 
 function increment(map: Counts, key: string, value: number) {
   if (key) map[key] = (map[key] || 0) + value
 }
 
-// 上游 derivePeriod 提供日期、费用及 Token 拆分。补上本机保留的项目、会话、模型联合归属，
+// 日表只保存各维度的总量，项目、会话和模型之间的实际关系要从本机分组取，
 // 不从分离的排行拼接连线，也不把无法确认身份的记录虚构成一场会话。
 function addPeriodDetails(periods: Record<string, Period>, ranges: Record<string, Range>, source: Snapshot, today: string, now: number) {
   const windows = Object.entries(periods).map(([name, period]) => {
     period.capabilities.clientModels = true
-    period.clientModels = Object.create(null)
+    const clientModels: Record<string, Counts> = Object.create(null)
+    period.clientModels = clientModels
     period.projects = Object.create(null)
-    return { period, range: ranges[name], active: [] as Session[] }
+    return { period, clientModels, range: ranges[name], active: [] as Session[] }
   })
   // 一天内的分组命中相同的周期。按源顺序分发，避免重复转换时间，保留同刻的模型优先级。
   let day = ''
@@ -231,8 +201,8 @@ function addPeriodDetails(periods: Record<string, Period>, ranges: Record<string
     const total = tokens(g)
     const key = g.session && g.provider + ':' + g.session
     const at = key && Number.isSafeInteger(g.at) && g.at > 0 && g.at <= now ? new Date(g.at).toISOString() : ''
-    for (const { period, active } of targets) {
-      increment(period.clientModels[g.provider] ??= Object.create(null), g.model, total)
+    for (const { period, clientModels, active } of targets) {
+      increment(clientModels[g.provider] ??= Object.create(null), g.model, total)
       if (g.project) {
         const project = period.projects[g.project] ??= {
           label: g.project, tokens: 0, costUsd: 0, unpricedTokens: 0, clients: Object.create(null), models: Object.create(null),
@@ -357,7 +327,7 @@ function periodsFor(daily: Day[], today: string) {
     if (!range.start) range.start = daily[0]?.date ?? today
     const name = monitorPeriod(key)
     nativeRangeWindows[name] = range
-    periods[name] = window.TokenMonitorFixedPeriodRanges.derivePeriod(daily, range, { sparse: true })
+    periods[name] = { ...periodTotals(daily, range), sessions: {}, projects: {} }
   }
   return { periods, nativeRangeWindows }
 }
@@ -367,7 +337,7 @@ function snapshotUsage(source: Snapshot, p: DashboardState, revision: number, su
   const now = Date.now()
   const today = overviewDay(new Date(now))
   const valid = new Set([...new Set(source.groups.map(g => g.day))].filter(day =>
-    day && day <= today && window.TokenMonitorFixedPeriodRanges.dayKeyAddDays(day, 0) === day
+    day <= today && validDay(day)
       && !source.sync?.excluded?.some(([start, end]) => start <= day && day <= end)))
   source = { ...source, groups: source.groups.filter(g => valid.has(g.day)) }
   const detailed = surface === 'dashboard'

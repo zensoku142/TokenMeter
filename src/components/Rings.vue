@@ -1,22 +1,9 @@
-<script lang="ts">
-// 与主面板和仪表盘保持同一加载顺序，平台标签依赖 clientCatalog。
-import '@monitor/shared/clientCatalog.js'
-import '@monitor/shared/vendorPresentation.js'
-
-declare global {
-  interface Window {
-    TokenMonitorVendorPresentation: { vendorColors(): Record<string, string> }
-  }
-}
-const vendorColors = window.TokenMonitorVendorPresentation.vendorColors()
-</script>
-
 <script setup lang="ts">
 import { accent, dark, prefs } from '../state'
 import { reducedMotion } from '../appearance'
 import type { Quota } from '../types'
 import { computed, ref, onUnmounted, watch } from 'vue'
-import { tone, compactQuotas, ringTint } from '../metrics'
+import { tone, compactQuotas, ringTint, providerColors } from '../metrics'
 const props = defineProps<{
   windows: Quota[]
   kind: 'rail' | 'ball'
@@ -83,8 +70,7 @@ const baseInk = computed(() => {
   // 黑白预设沿用 Edge Dock 的平台色，用户指定的主题色和账户色仍优先。
   const neutral = dark.value ? '#ecebe8' : '#1f1e1c'
   if (prefs.value.sync_accent === false && accent.value?.toLowerCase() === neutral && props.provider) {
-    const color = vendorColors[props.provider]
-    if (color && color !== '#000000') return color
+    return providerColors[props.provider] || 'var(--accent)'
   }
   return 'var(--accent)'
 })

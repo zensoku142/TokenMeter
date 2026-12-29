@@ -1,18 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { loadBackground } from '../background'
 import type { DashboardState, Preferences } from '../types'
-import { defaultMotionReduction, frostedLevel, isFrosted, surfaceAlpha, type NativeMaterial, type Palette, type Preset } from '../appearance'
-
-declare global {
-  interface Window {
-    TokenMonitorThemePresets: {
-      THEME_PRESETS: { id: string; colors: Palette }[]
-      themePaletteKey: (settings: object, scheme: string) => string
-      themePalette: (settings: object, key: string) => Palette
-      themeCssVarEntries: (colors: Palette) => { name: string; value: string | null }[]
-    }
-  }
-}
+import { defaultMotionReduction, frostedLevel, isFrosted, surfaceAlpha, type NativeMaterial, type Preset } from '../appearance'
+import { palettes } from '../presentation/palette'
 
 export const systemTheme = matchMedia('(prefers-color-scheme: dark)')
 type AppearanceSource = DashboardState | Preferences
@@ -41,7 +31,7 @@ export function appearanceSettings(p: AppearanceSource, actual = document.docume
   const theme = 'options' in p ? p.options.theme : 'inherit'
   const inherit = !theme || theme === 'inherit'
   function colors(id: Preset) {
-    const base = window.TokenMonitorThemePresets.THEME_PRESETS.find(v => v.id === (id === 'classic' ? 'default' : id))!.colors
+    const base = palettes[id]
     if (!inherit) return base
     const accent = 'options' in p ? (id === 'light' ? p.light : p.dark)
       : id === 'classic' ? p.classic_accent

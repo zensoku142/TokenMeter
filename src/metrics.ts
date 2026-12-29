@@ -128,6 +128,13 @@ export function quotaName(label: string, remaining = false) {
   return remaining ? name + ' · ' + t('剩余') : name
 }
 
+// 细环和主页只对有独立色值的额度平台使用品牌色，黑色图标跟随主题。
+export const providerColors: Record<string, string> = {
+  codex: '#49a3b0', openai: '#49a3b0', claude: '#cc7c5e',
+  antigravity: '#4285f4', deepseek: '#4d6bfe', nayuto: '#73bdf5',
+  workbuddy: '#0dc8a5', trae: '#32f08c', qoder: '#2adb5c',
+}
+
 export function ringTint(id?: string, quota?: Quota) {
   const color = id && prefs.value.ring_colors?.[id]
   if (color !== 'auto') return color

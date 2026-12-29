@@ -182,7 +182,7 @@ export async function start() {
     root.lang = locale.value === 'system' ? navigator.language : locale.value
     // 经典沿用深色图标和原生控件，但独立保存配色，不改写用户的深浅预设。
     dark.value = p.theme === 'system' ? osDark.value : p.theme !== 'light'
-    // 上游主面板的原生材质和 CSS 变量由自身渲染器统一应用。
+    // 主面板在拿到原生材质后统一计算色板和透明度。
     if (mainSurface) return
     applyPalette(p, dark.value, accent.value, frosted.value)
     const alpha = surfaceAlpha(material.value, surfaceLevel.value, p.theme === 'classic' && !frosted.value, dark.value)

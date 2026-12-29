@@ -1,0 +1,53 @@
+// 仅保留小窗实际显示的多语言文案。译文来源 Token Monitor v0.111.0，MIT 见 third_party/token-monitor/LICENSE。
+const languages = ['zh-CN', 'en', 'zh-TW', 'ja', 'ko', 'es', 'pt-BR']
+const messages = {
+  refreshing: ["刷新中...","Refreshing...","重新整理中...","更新中...","새로 고침 중...","Actualizando...","Atualizando..."],
+  refreshed: ["已刷新","Refreshed","已重新整理","更新しました","새로 고침됨","Actualizado","Atualizado"],
+  failed: ["刷新失败","Refresh failed","重新整理失敗","更新に失敗しました","새로 고침 실패","Error al actualizar","Falha na atualização"],
+  speed: ["tok/s","tok/s","tok/s","tok/s","tok/s","tok/s","tok/s"],
+  burn: ["TPM","TPM","TPM","TPM","TPM","TPM","TPM"],
+  rateTitle: ["实时速率","Live rate","即時速度","リアルタイム速度","실시간 속도","Ritmo en tiempo real","Taxa ao vivo"],
+  rateLive: ["实时","Live","即時","リアルタイム","실시간","En tiempo real","Ao vivo"],
+  rateIdle: ["闲置","Idle","閒置","待機中","대기 중","Inactivo","Ocioso"],
+  rateNone: ["等待活动","Waiting for activity","等待活動","アクティビティ待ち","활동 대기 중","Esperando actividad","Aguardando atividade"],
+  rateSwitch: ["切换 tok/s 与 TPM","Switch tok/s and TPM","切換 tok/s 與 TPM","tok/s と TPM を切り替え","tok/s와 TPM 전환","Alternar tok/s y TPM","Alternar entre tok/s e TPM"],
+  rateHistory: ["最近 5 分钟内最多 60 个 {unit} 采样，按时间排列","Up to 60 recent {unit} samples from the last 5 minutes, plotted by time","最近 5 分鐘內最多 60 個 {unit} 採樣，按時間排列","直近5分以内の {unit} サンプルを最新60件まで時刻に沿って表示","최근 5분 이내의 {unit} 샘플 최대 60개를 시간에 따라 표시","Hasta 60 muestras recientes de {unit} de los últimos 5 minutos, distribuidas por tiempo","Até 60 amostras recentes de {unit} dos últimos 5 minutos, distribuídas por tempo"],
+  rateBurn: ["实时 Token 消耗（{scope}）：{value}。点击切换至实时 tok/s。","Live token burn ({scope}): {value}. Click to show live tok/s.","即時 Token 消耗（{scope}）：{value}。點擊切換至即時 tok/s。","ライブ Token 消費（{scope}）：{value}。クリックするとライブ tok/s に切り替わります。","실시간 토큰 소모량({scope}): {value}. 클릭하여 실시간 tok/s로 전환합니다.","Consumo de tokens en tiempo real ({scope}): {value}. Haz clic para mostrar los tok/s en tiempo real.","Consumo de tokens ao vivo ({scope}): {value}. Clique para mostrar tok/s ao vivo."],
+  rateSpeed: ["实时生成速度（{scope}）：{value}。点击切换至实时 TPM。","Live generation speed ({scope}): {value}. Click to show live TPM.","即時生成速度（{scope}）：{value}。點擊切換至即時 TPM。","ライブ生成速度（{scope}）：{value}。クリックするとライブ TPM に切り替わります。","실시간 생성 속도({scope}): {value}. 클릭하여 실시간 TPM으로 전환합니다.","Velocidad de generación en tiempo real ({scope}): {value}. Haz clic para mostrar los TPM en tiempo real.","Velocidade de geração ao vivo ({scope}): {value}. Clique para mostrar o TPM ao vivo."],
+  idleBurn: ["最近一次 Token 消耗（{scope}）：{value}。点击切换至 tok/s。","Last observed token burn ({scope}): {value}. Click to show tok/s.","最近一次 Token 消耗（{scope}）：{value}。點擊切換至 tok/s。","直近の Token 消費（{scope}）：{value}。クリックすると tok/s に切り替わります。","마지막으로 관찰된 토큰 소모량({scope}): {value}. 클릭하여 tok/s로 전환합니다.","Último consumo de tokens observado ({scope}): {value}. Haz clic para mostrar los tok/s.","Último consumo de tokens observado ({scope}): {value}. Clique para mostrar tok/s."],
+  idleSpeed: ["最近一次生成速度（{scope}）：{value}。点击切换至 TPM。","Last observed generation speed ({scope}): {value}. Click to show TPM.","最近一次生成速度（{scope}）：{value}。點擊切換至 TPM。","直近の生成速度（{scope}）：{value}。クリックすると TPM に切り替わります。","마지막으로 관찰된 생성 속도({scope}): {value}. 클릭하여 TPM으로 전환합니다.","Última velocidad de generación observada ({scope}): {value}. Haz clic para mostrar los TPM.","Última velocidade de geração observada ({scope}): {value}. Clique para mostrar o TPM."],
+  device: ["这台设备","This device","這部裝置","このデバイス","이 기기","Este dispositivo","Este dispositivo"],
+  allDevices: ["所有设备","All devices","所有裝置","すべてのデバイス","모든 기기","Todos los dispositivos","Todos os dispositivos"],
+  limits: ["额度","Limits","額度","制限","한도","Límites","Limites"],
+  none: ["暂无实时额度数据","No live limit windows yet","尚無即時額度資料","まだライブ制限データがありません","아직 실시간 한도 데이터가 없습니다","Aún no hay ventanas de límites en tiempo real","Nenhuma janela de limite ao vivo ainda"],
+  pending: ["正在获取实时额度数据…","Fetching live limit data…","正在取得即時額度資料…","ライブ制限データを取得中…","실시간 한도 데이터를 가져오는 중…","Obteniendo datos de límites en tiempo real…","Obtendo dados de limites ao vivo…"],
+  reset: ["重置 {value}","Reset {value}","重設 {value}","{value}をリセット","{value} 초기화","Restablecimiento: {value}","Redefinir {value}"],
+  week: ["本周","This week","本星期","今週","이번 주","Esta semana","Esta semana"],
+  yesterday: ["昨天","Yesterday","昨日","昨日","어제","Ayer","Ontem"],
+  month: ["本月","This month","本月","今月","이번 달","Este mes","Este mês"],
+  last7: ["最近 7 天","Last 7 days","最近 7 日","過去7日間","최근 7일","Últimos 7 días","Últimos 7 dias"],
+  last30: ["最近 30 天","Last 30 days","最近 30 日","過去30日間","최근 30일","Últimos 30 días","Últimos 30 dias"],
+  today: ["今日","Today","今日","今日","오늘","Hoy","Hoje"],
+  allTime: ["全部时间","All time","全部時間","全期間","전체 기간","Todo el historial","Todo o período"],
+  search: ["搜索选项","Search options","搜尋選項","選択肢を検索","옵션 검색","Buscar opciones","Buscar opções"],
+  noMatches: ["没有相符的项目","No matching entries","沒有相符的項目","一致する項目はありません","일치하는 항목 없음","No hay entradas que coincidan","Nenhum item correspondente"],
+  tabs: ["统计范围按钮","Usage range buttons","統計範圍按鈕","集計範囲ボタン","통계 범위 버튼","Botones de periodo de uso","Botões de intervalo de uso"],
+  remaining: ["剩余","Remaining","剩餘","残量","남은 양","Restante","Restante"],
+  used: ["已用","Used","已用","使用量","사용량","Usado","Usado"],
+  show: ["显示全部","Show all","顯示全部","すべて表示","모두 보기","Mostrar todo","Mostrar tudo"],
+  collapse: ["收起","Collapse","收起","折りたたむ","접기","Contraer","Recolher"],
+  refresh: ["刷新统计","Refresh stats","重新整理統計","統計を更新","통계 새로 고침","Actualizar estadísticas","Atualizar estatísticas"],
+  pace: ["刻度为按时间平均使用时现在应剩的额度，进度条短于刻度即用得较快","Tick: expected remaining at an even pace. A shorter bar is running fast.","刻度為按時間平均使用時現在應剩的額度，進度條短於刻度即用得較快","目盛りは均等なペースでの現在の残量です。バーが短ければ使用ペースが速めです","눈금은 균등하게 사용할 때 지금 남아 있어야 할 양이며, 막대가 더 짧으면 빠르게 쓰는 중입니다","La marca indica lo que quedaría ahora a ritmo uniforme; una barra más corta va rápido","A marca indica o que restaria agora em ritmo uniforme; uma barra mais curta indica consumo rápido"],
+  paceUsed: ["刻度为按时间平均使用时现在应已用的额度，进度条超过刻度即用得较快","Tick: expected used at an even pace. A longer bar is running fast.","刻度為按時間平均使用時現在應已用的額度，進度條超過刻度即用得較快","目盛りは均等なペースでの現在の使用量です。バーが長ければ使用ペースが速めです","눈금은 균등하게 사용할 때 지금까지 썼어야 할 양이며, 막대가 더 길면 빠르게 쓰는 중입니다","La marca indica lo usado hasta ahora a ritmo uniforme; una barra más larga va rápido","A marca indica o uso até agora em ritmo uniforme; uma barra mais longa indica consumo rápido"],
+  unpriced: ["{tokens} tokens 未计入费用估算","{tokens} tokens excluded from the cost estimate","{tokens} tokens 未計入費用估算","{tokens} tokens は推定費用に含まれていません","{tokens} tokens는 예상 비용에 포함되지 않음","{tokens} tokens excluidos de la estimación de coste","{tokens} tokens não incluídos na estimativa de custo"],
+  daily: ["Daily","Daily","Daily","Daily","Daily","Diario","Diária"],
+  weekly: ["Weekly","Weekly","Weekly","Weekly","Weekly","Semanal","Semanal"],
+  billing: ["Billing","Billing","Billing","Billing","Billing","Facturación","Cobrança"],
+  monthly: ["Monthly","Monthly","Monthly","Monthly","Monthly","Mensual","Mensal"],
+  session: ["Session","Session","Session","Session","Session","Sesión","Sessão"],
+}
+
+export function homeLabel(language: string, key: keyof typeof messages) {
+  const strings = messages[key]
+  return strings[languages.indexOf(language)] ?? strings[1]
+}

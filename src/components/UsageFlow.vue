@@ -9,7 +9,8 @@ import { sourceColors } from '../overview'
 import { buildTopologyGraph, relatedRows, topologyLineage, type FlowNode } from '../usageFlow'
 import type { DashboardOptions, UsageRelation } from '../types'
 import { canInspect, type SessionSelection } from '../sessions'
-import { createTopologyBeamRenderer } from '../../third_party/token-monitor/topologyBeams.js'
+import { useLines, type Rail } from '../presentation/flow'
+import { usePulses } from '../presentation/light'
 
 const props = defineProps<{ relations: UsageRelation[]; options: DashboardOptions; shown: boolean; list: boolean }>()
 const emit = defineEmits<{ inspect: [value: SessionSelection] }>()
@@ -77,23 +78,8 @@ function escape(event: KeyboardEvent) {
   pin.value = undefined
 }
 
-// 移植 dashboard.js 的 layoutTopologyLinks。按实际端点定位，列内滚动只重排连线。
 const canvas = ref<HTMLElement>()
-type Port = { x: number; y: number; vis: number }
-interface Link {
-  id: string
-  d: string
-  color: string
-  weight: number
-  vis: number
-  tokens: number
-  grouped: boolean
-  p1: Port
-  p2: Port
-  hop: number
-  hub: string
-}
-const links = shallowRef<Link[]>([])
+const beamCanvas = ref<HTMLCanvasElement>()
 const colors = computed(() => {
   // 过滤前按各工具总量固定颜色，选中节点后保持不变。
   const totals = new Map<string, number>()
@@ -101,103 +87,45 @@ const colors = computed(() => {
   return new Map([...totals].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([id], i) => [id, sourceColors[i % sourceColors.length]]))
 })
-function layoutTopologyLinks() {
-  const root = canvas.value
-  if (!root || list.value) return
-  const rect = root.getBoundingClientRect()
-  if (rect.width <= 0 || rect.height <= 0) return
-  const ports = new Map<string, Port>()
-  root.querySelectorAll('.dash-topo-col-scroll').forEach(scroller => {
-    const bounds = scroller.getBoundingClientRect()
-    scroller.querySelectorAll<HTMLElement>('[data-port]').forEach(el => {
-      const pr = el.getBoundingClientRect()
-      const x = pr.left + pr.width / 2 - rect.left
-      const center = pr.top + pr.height / 2
-      const dist = Math.min(center - bounds.top, bounds.bottom - center)
-      const vis = dist < 0 ? 0 : Math.min(1, (dist + 16) / 30)
-      ports.set(el.dataset.port!, { x, y: center - rect.top, vis })
-    })
-  })
-  const specs = [
-    ...graph.value.devToHub.map(edge => ({ edge, hop: 1, from: 'dev:' + edge.from, to: 'hub-in:' + edge.to })),
-    ...graph.value.hubToEnd.map(edge => ({ edge, hop: 2, from: 'hub-out:' + edge.from, to: 'end:' + edge.to })),
-  ]
-  const paths: Link[] = []
-  const maxD2H = graph.value.devToHub.reduce((max, edge) => Math.max(max, edge.tokens), 0) || 1
-  for (const { edge, hop, from, to } of specs) {
-    const p1 = ports.get(from)
-    const p2 = ports.get(to)
-    if (!p1 || !p2) continue
-    const dx = Math.max(24, (p2.x - p1.x) * 0.48)
-    const d = `M${p1.x},${p1.y} C${p1.x + dx},${p1.y} ${p2.x - dx},${p2.y} ${p2.x},${p2.y}`
-    const grouped = !edge.from || !edge.to || edge.from === '*' || edge.to === '*'
-    paths.push({
-      id: edge.id, p1, p2, d, hop, grouped, hub: hop === 1 ? edge.to : edge.from,
-      color: grouped ? 'var(--muted)' : colors.value.get(edge.deviceIds[0]) || 'var(--blue)',
-      weight: 1.15 + Math.min(1, edge.tokens / (hop === 1 ? maxD2H : graph.value.total)) * 0.85,
-      tokens: edge.tokens, vis: Math.min(p1.vis, p2.vis),
-    })
+const routes = computed(() => {
+  const { columns, total, devToHub, hubToEnd } = graph.value
+  const names = columns[1].nodes.filter(n => n.id && !n.others).map(n => n.id).sort()
+  const maximum = Math.max(1, ...devToHub.map(edge => edge.tokens))
+  const paths: Rail[] = []
+  for (const hop of [1, 2] as const) {
+    const input = hop === 1
+    for (const edge of input ? devToHub : hubToEnd) {
+      const grouped = [edge.from, edge.to].some(key => !key || key === '*')
+      const slot = names.indexOf(input ? edge.to : edge.from)
+      // 联合小计没有实时速率。折叠项和未知项只显示虚线，同一项目的两段共用相位。
+      paths.push({
+        ...edge, hop, grouped, active: !grouped, share: edge.tokens / (input ? maximum : total),
+        shift: props.options.flow_mode === 'stagger' ? -slot / Math.max(4, names.length) : 0,
+        color: grouped ? 'var(--muted)' : colors.value.get(edge.deviceIds[0]) || 'var(--blue)',
+      })
+    }
   }
-  links.value = paths
-}
-
-// Token Monitor 的 Canvas 只负责光带，静态连线一直由 SVG 保留。
-// 本地没有实时速率证据，使用固定节奏，不给未知归属和折叠小计加动画。
-const beamCanvas = ref<HTMLCanvasElement>()
+  return paths
+})
 const visible = ref(!document.hidden)
 const animate = computed(() => props.options.flow_animation && props.shown && visible.value && !reduced.value && !list.value)
-let renderer: ReturnType<typeof createTopologyBeamRenderer> | undefined
-function stop() {
-  renderer?.destroy()
-  renderer = undefined
-}
-function visibility() {
-  visible.value = !document.hidden
-  if (!animate.value) stop()
-}
-function layoutTopologyBeams() {
-  const el = beamCanvas.value
-  if (!el || !animate.value) return stop()
-  renderer ??= createTopologyBeamRenderer(el, {
-    paused: () => document.hidden || !animate.value,
-    edgeAlpha: id => !focus.value || focus.value.relatedEdges.has(id) ? 1 : .12,
-  })
-  const rect = el.getBoundingClientRect()
-  const css = getComputedStyle(el)
-  const accent = css.getPropertyValue('--chart-color').trim() || css.getPropertyValue('--accent').trim()
-  // 沿用 assignWorkspaceFlowPhases 的初始槽位。快照内项目不变，两段共用同一偏移。
-  const hubs = graph.value.columns[1].nodes.filter(n => n.id && !n.others).map(n => n.id).sort()
-  const slots = Math.max(4, hubs.length)
-  const beams = links.value.filter(l => !l.grouped && l.vis > .01).map(l => ({
-    id: l.id, p1: l.p1, p2: l.p2, width: l.weight, vis: l.vis, rate: 0,
-    color: l.color === sourceColors[0] ? accent : l.color,
-    delay: (l.hop === 1 ? .16 : .62) - (props.options.flow_mode === 'stagger' ? hubs.indexOf(l.hub) / slots : 0),
-  }))
-  renderer.update(beams, {
-    width: rect.width, height: rect.height, dpr: window.devicePixelRatio, durationMs: 2900, dark: dark.value,
-  })
-}
-watch([beamCanvas, links, dark, () => props.options.flow_mode], layoutTopologyBeams, { flush: 'post' })
-const observer = new ResizeObserver(layoutTopologyLinks)
+function visibility() { visible.value = !document.hidden }
+const { lines: links, place } = useLines(canvas, routes, false)
+usePulses(beamCanvas, links, animate, dark, id => !focus.value || focus.value.relatedEdges.has(id))
 watch([pin, list], () => {
   leave()
   page.value = 0
   canvas.value?.querySelectorAll('.dash-topo-col-scroll').forEach(el => { el.scrollTop = 0 })
-  layoutTopologyLinks()
+  place()
 }, { flush: 'post' })
 onMounted(() => {
-  if (canvas.value) observer.observe(canvas.value)
   window.addEventListener('keydown', escape)
   window.addEventListener('scroll', leave, true)
   document.addEventListener('visibilitychange', visibility)
-  window.addEventListener('pagehide', stop)
 })
 onUnmounted(() => {
   leave()
-  stop()
   document.removeEventListener('visibilitychange', visibility)
-  window.removeEventListener('pagehide', stop)
-  observer.disconnect()
   window.removeEventListener('keydown', escape)
   window.removeEventListener('scroll', leave, true)
 })
@@ -221,7 +149,7 @@ onUnmounted(() => {
       <canvas v-if="animate" ref="beamCanvas" class="dash-topo-beams" aria-hidden="true" />
       <div v-for="col in graph.columns" :key="col.kind" class="dash-topo-col" :data-col="col.kind">
         <div class="dash-topo-col-head">{{ t(labels[col.kind]) }}<span>{{ col.count }}</span></div>
-        <div class="dash-topo-col-scroll" @scroll.passive="layoutTopologyLinks">
+        <div class="dash-topo-col-scroll">
           <button v-for="node in col.nodes" :key="node.id" class="topo-node"
             :aria-pressed="selected(node)" :data-related="focus?.relatedNodes.has(node.kind + ':' + node.id)"
             :aria-label="name(node) + ' · ' + exact(node.tokens) + ' Token'"

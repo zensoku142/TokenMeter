@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { monitorFixture } from './monitor-fixture'
+import { decodeThemeCode, encodeThemeCode, mergeThemeColors } from '../src/presentation/palette'
 
 test.use({ viewport: { width: 360, height: 650 } })
 function widgetFixture() {
@@ -546,6 +547,25 @@ test('widget switches quota and billing together across Codex profiles with the 
   await expect(page.locator('#quotaSpeed')).toContainText('上次速度')
   expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.command==='billing_history')
     .map((c:any)=>c.args.id))).toEqual(['codex','codex-team','codex'])
+  expect(errors).toEqual([])
+})
+
+test('额度详情按平台沿用隐藏的周期，切换账户不串到其他平台，恢复后仍排除 Spark', async ({page}) => {
+  const errors = await start(page, {connections:'profiles', display:{
+    limitProviderHiddenItems: {codex:['bad-key', ' [ "weekly", "7d", "", false ] ']},
+  }})
+  const quota = page.locator('#quotaContent .main-card').locator(':scope > .hero strong,:scope > .secondary .row b')
+  const codex = accountButton(page, 'codex')
+  await codex.first().click()
+  await expect(quota).toHaveText(['95%'])
+  await codex.last().click()
+  await expect(quota).toHaveText(['37%'])
+  await accountButton(page, 'antigravity').click()
+  await expect(quota).toHaveText(['64%'])
+  await page.evaluate(() => localStorage.setItem('tokenmeter.widget', JSON.stringify({limitProviderHiddenItems:{}})))
+  await page.reload()
+  await expandAccount(page)
+  await expect(quota).toHaveText(['95%', '53%'])
   expect(errors).toEqual([])
 })
 
@@ -1289,23 +1309,44 @@ test('widget stays on the merged home, changes periods, launches the dashboard a
   expect(errors).toEqual([])
 })
 
-test('主题代码只包含配色，主面板使用的 TM1 和 TM2 编解码保留兼容性', async ({page}) => {
-  const errors = await start(page)
-  await expect(accountButton(page,'codex')).toBeVisible()
+test('主题代码只包含配色，主面板使用的 TM1 和 TM2 编解码保留兼容性', () => {
   const legacy = 'TM1-112233-445566-AABBCC-778899'
   const code = 'TM2-112233-445566-AABBCC-778899-CC8844'
   for (const valid of [legacy, code]) {
-    const result = await page.evaluate(value => {
-      const api = (window as any).TokenMonitorThemePresets
-      const { colors } = api.decodeThemeCode(' ' + value.toLowerCase() + ' ')
-      // TM1 没有图表字段，渲染时由主面板的调色板合并函数补默认值。
-      return { chart: api.mergeThemeColors(colors).chart, code: api.encodeThemeCode({ ...colors, account:'hidden', path:'hidden' }) }
-    }, valid)
-    expect(result).toEqual({chart: valid === legacy ? '#73bdf5' : '#cc8844', code:valid})
+    const result = decodeThemeCode(' ' + valid.toLowerCase() + ' ')
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error(result.reason)
+    // TM1 没有图表字段，渲染时由主面板的调色板合并函数补默认值。
+    expect(mergeThemeColors(result.colors).chart).toBe(valid === legacy ? '#73bdf5' : '#cc8844')
+    expect(encodeThemeCode({ ...result.colors, account:'hidden', path:'hidden' })).toBe(valid)
   }
   const invalid = ['', 'TM1-x', 'TM3-B7EAD4-303438-EEF5FB-A3ADBB', code + '-FFFFFF', legacy + '-FFFFFF',
     'TM2-112233-445566-AABBCC-778899', 'TM2-112233-445566-AABBCC-778899-ZZZZZZ']
-  expect(await page.evaluate(values => values.some(value => (window as any).TokenMonitorThemePresets.decodeThemeCode(value).ok), invalid)).toBe(false)
+  for (const value of invalid) expect(decodeThemeCode(value).ok, value).toBe(false)
+})
+
+test('跟随系统时可以直接展开高级配色，主题码只改变当前配色', async ({page}) => {
+  await page.emulateMedia({colorScheme:'light'})
+  const errors = await start(page)
+  await expect(accountButton(page,'codex')).toBeVisible()
+  await page.locator('#settingsButton').click()
+  await page.locator('[data-settings-section=appearance]').click()
+  await page.locator('#themeAdvancedToggle').click()
+  const field = page.locator('#themeCodeInput')
+  const dark = await page.evaluate(() => (window as any).sample.dark_accent)
+  for (const code of ['TM1-112233-445566-AABBCC-778899','TM2-112233-445566-AABBCC-778899-CC8844']) {
+    await field.fill(' ' + code.toLowerCase() + ' ')
+    await field.press('Enter')
+    await expect(field).toHaveValue(code)
+    await expect.poll(() => page.evaluate(() => (window as any).sample)).toMatchObject({
+      theme:'system', light_accent:'#112233', dark_accent:dark,
+      palettes:{light:{chart:code.startsWith('TM1')?'#73bdf5':'#cc8844'}},
+    })
+  }
+  await page.emulateMedia({colorScheme:'dark'})
+  await expect(field).not.toHaveValue(/112233/)
+  await page.emulateMedia({colorScheme:'light'})
+  await expect(field).toHaveValue('TM2-112233-445566-AABBCC-778899-CC8844')
   expect(errors).toEqual([])
 })
 
@@ -1862,15 +1903,141 @@ test('widget keeps collection and source health without per-tool visibility, pin
   await page.waitForTimeout(340)
   await page.screenshot({path:info.outputPath('collection.png')})
   await controls.locator('#clientDisplaySearchInput').fill('Codex')
+  const prior = await scanCount()
   await tracking.uncheck()
   await expect.poll(()=>page.evaluate(()=>(window as any).sample.disabled_clients)).toEqual(['codex'])
   await expect(page.locator('#totalTokens')).toHaveText('0')
+  expect(await scanCount()).toBe(prior+1)
   expect(await page.evaluate(()=>(window as any).sample.roots.codex)).toBe('C:/example')
   await tracking.check()
   await expect(page.locator('#totalTokens')).toContainText('108,649,564')
+  expect(await scanCount()).toBe(prior+2)
   const before = await scanCount()
   await controls.locator('#fullUsageScanButton').click()
   await expect.poll(scanCount).toBeGreaterThan(before)
+  expect(errors).toEqual([])
+})
+
+test('自动汇率清除本币覆盖值，手动汇率的显示精度不改变保存精度',async({page})=>{
+  const errors=await start(page)
+  await expect(page.locator('#cost')).toHaveText('$55.97')
+  await page.locator('#settingsButton').click()
+  await page.locator('[data-settings-section=main]').click()
+  const saved=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('tokenmeter.widget')!))
+  await page.locator('#currencyInput').selectOption('JPY',{force:true})
+  await expect(page.locator('#cost')).toHaveText('JP¥8,843')
+  await page.locator('#currencyRateModeManual').locator('..').click()
+  const rate=page.locator('#currencyRateOverrideInput')
+  await expect(rate).toHaveValue('1')
+  await rate.fill('157.6723')
+  await rate.press('Tab')
+  await expect(rate).toHaveValue('157.67')
+  await expect.poll(saved).toMatchObject({currency:'JPY',currencyRates:{JPY:157.6723}})
+  await expect(page.locator('#cost')).toHaveText('JP¥8,825')
+  await page.reload()
+  await expect(page.locator('#cost')).toHaveText('JP¥8,825')
+  await page.locator('#settingsButton').click()
+  await page.locator('[data-settings-section=main]').click()
+  await page.locator('#currencyRateModeAuto').locator('..').click()
+  await expect(page.locator('#cost')).toHaveText('JP¥8,843')
+  expect((await saved()).currencyRates).toEqual({})
+  await page.locator('#periodMonthModeInput').selectOption('week',{force:true})
+  await page.locator('#availablePeriodTabs button').first().click()
+  await expect.poll(saved).toMatchObject({periodTabOrder:['today','week','allTime','yesterday']})
+  await page.locator('#shownPeriodTabs button').first().click()
+  await expect.poll(saved).toMatchObject({lastViewState:{period:'week'},periodTabOrder:['week','allTime','yesterday']})
+  expect(errors).toEqual([])
+})
+
+test('退出后不再响应延迟的托盘、采集和刷新事件',async({page})=>{
+  const errors=await start(page)
+  await expect(page.locator('#cost')).toHaveText('$55.97')
+  const reads=()=>page.evaluate(()=>(window as any).calls.filter((x:any)=>
+    ['refresh','dashboard_snapshot','save_preferences','widget_watch'].includes(x.command)).map((x:any)=>x.command))
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
+  await expect.poll(widgetWatch(page)).toEqual({visible:false,velocity:false})
+  const before=await reads()
+  const prevented=await page.evaluate(()=>{
+    for(const event of ['panel-shown','dashboard-usage','refresh','dashboard-logs']) (window as any).send(event)
+    return ['F5',',','k'].map(key=>!window.dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey:key!=='F5',cancelable:true})))
+  })
+  expect(prevented).toEqual([false,false,false])
+  expect(await reads()).toEqual(before)
+  expect(errors).toEqual([])
+})
+
+test('只隐藏选中的平台余额，恢复后不改变账户或另一个平台', async({page})=>{
+  const errors=await start(page,{connections:'platforms'})
+  const row=(name:string)=>page.locator('#homeLimits [data-provider="'+name+'"]')
+  await expect(row('openai')).toBeVisible()
+  await expect(row('deepseek')).toBeVisible()
+  await page.locator('#settingsButton').click()
+  await page.locator('[data-settings-section=main]').click()
+  await page.locator('.quota-items summary').click()
+  const balances=page.locator('.quota-items [data-item-id=credits]')
+  await expect(balances).toHaveCount(2)
+  await balances.first().uncheck()
+  await expect(row('openai')).toHaveCount(0)
+  await expect(row('deepseek')).toHaveCount(1)
+  await page.reload()
+  await expect(row('deepseek')).toBeVisible()
+  await expect(row('openai')).toHaveCount(0)
+  await page.locator('#settingsButton').click()
+  await page.locator('[data-settings-section=main]').click()
+  await page.locator('.quota-items summary').click()
+  await expect(balances.first()).not.toBeChecked()
+  await balances.first().check()
+  await expect(row('openai')).toHaveCount(1)
+  expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.command==='save_preferences'))).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('保存失败回退输入，另一窗口更新偏好后不重复扫描',async({page})=>{
+  const errors=await start(page)
+  await expect(page.locator('#cost')).toHaveText('$55.97')
+  await page.locator('#settingsButton').click()
+  await page.locator('[data-settings-section=appearance]').click()
+  await page.evaluate(()=>{
+    const api=(window as any).__TAURI_INTERNALS__
+    const invoke=api.invoke
+    api.invoke=(command:string,args:any)=>command==='save_preferences' && args.patch.text_size
+      ? Promise.reject('save failed') : invoke(command,args)
+  })
+  const size=page.locator('#textSizeInput')
+  await size.selectOption('largest',{force:true})
+  await expect(size).toHaveValue('standard')
+  await expect(page.locator('#widgetNotice')).toBeVisible()
+  await page.evaluate(()=>{
+    const key='tokenmeter.widget'
+    const next=JSON.stringify({...JSON.parse(localStorage.getItem(key)!),currency:'JPY',showCompactTotalTokens:true})
+    localStorage.setItem(key,next)
+    window.dispatchEvent(new StorageEvent('storage',{key,newValue:next}))
+  })
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#cost')).toHaveText('JP¥8,843')
+  await expect(page.locator('#totalTokensCompact')).toContainText('1.09亿')
+  expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.command==='dashboard_snapshot').length)).toBe(1)
+  expect(errors).toEqual([])
+})
+
+test('更新预览可用键盘忽略指定安装包且不会启动下载',async({page})=>{
+  const errors=await start(page)
+  await page.locator('#settingsButton').click()
+  await page.locator('[data-settings-section=general]').click()
+  await page.locator('#appUpdateCheckButton').click()
+  await expect(page.locator('#appUpdateNotesDetails')).toContainText('Example release')
+  await page.locator('#settingsPageBack').click()
+  const button=page.locator('#appUpdatePillAction')
+  await button.hover()
+  await expect(page.locator('#appUpdatePopover')).toBeVisible()
+  await button.focus()
+  await page.keyboard.press('Tab')
+  await expect(page.locator('#appUpdatePopoverDismiss')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(button).toBeHidden()
+  expect(await page.evaluate(()=>(window as any).sample.skipped)).toBe('a'.repeat(64))
+  expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>/download|install/.test(c.command)))).toEqual([])
   expect(errors).toEqual([])
 })
 
@@ -2178,5 +2345,52 @@ test('widget ignores late blur on return and resumes once after a native minimiz
     return {afterFocus,minimized,restored,closes:closes()}
   })
   expect(result).toEqual({afterFocus:0,minimized:false,restored:true,closes:2})
+  expect(errors).toEqual([])
+})
+
+test('小窗时段菜单键盘循环，选择后恢复焦点并记住七天范围', async ({page}) => {
+  const errors = await start(page, {appearance:{reduce_motion:'on'}})
+  await expect(page.locator('#totalTokens')).toHaveText('108,649,564')
+  const middle = page.locator('#monthPeriodTab')
+  const menu = page.locator('#monthPeriodMenu')
+  await middle.press('ArrowDown')
+  await expect(menu.locator('[data-fixed-period=month]')).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(menu.locator('[data-fixed-period=last30]')).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('Enter')
+  await expect(middle).toBeFocused()
+  await expect(middle).toHaveText('7D')
+  await expect(page.locator('#totalTokens')).toHaveText('1,481,347,929')
+  await page.reload()
+  await expect(middle).toHaveText('7D')
+  await expect(middle).toHaveAttribute('aria-pressed', 'true')
+  await middle.press('Enter')
+  await expect(menu).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(middle).toBeFocused()
+  await expect(menu).toBeHidden()
+  expect(errors).toEqual([])
+})
+
+test('小窗刷新按钮只触发一次账户刷新和一次强制扫描', async ({page}) => {
+  const errors = await start(page, {appearance:{reduce_motion:'on'}})
+  await expect(page.locator('#totalTokens')).toHaveText('108,649,564')
+  await page.evaluate(() => {
+    const w = window as any
+    w.calls.length = 0
+    w.holdUsage = true
+  })
+  await page.locator('#settingsButton').hover()
+  const button = page.locator('#refreshButton')
+  await button.click()
+  await expect(button).toHaveAttribute('aria-busy', 'true')
+  await expect(button).toBeDisabled()
+  await page.evaluate(() => (window as any).finishUsage())
+  await expect(page.locator('#totalTokens')).toHaveText('108,649,684')
+  const commands = await page.evaluate(() => (window as any).calls.filter((x: any) =>
+    x.command === 'refresh' || x.command === 'dashboard_snapshot'))
+  expect(commands.map((x: any) => x.command)).toEqual(['refresh', 'dashboard_snapshot'])
+  expect(commands[1].args.force).toBe(true)
   expect(errors).toEqual([])
 })

@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { currentMonitor, getCurrentWindow, LogicalSize, PhysicalPosition } from '@tauri-apps/api/window'
-import { computed, ref, shallowReactive, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowReactive, watch } from 'vue'
 import { version } from '../../package.json'
 import { accounts, applySurface, choose, config, dark, nativeMaterial, option, prefs, readings, refresh, rendered, tasksAvailable } from '../state'
 import { t } from '../i18n'
@@ -188,6 +188,7 @@ export function createWidgetBridge() {
   const rate = rates()
   let nextScan = 0
   let logTimer: number | undefined
+  let revalidateTimer: number | undefined
   let logsWaiting = false
   let onStats: (event: unknown) => void
   let onSettings: (settings: WidgetSettings) => void
@@ -197,8 +198,11 @@ export function createWidgetBridge() {
   let onCancel: Signal
   let onSettingsOpen: Signal
   const cleanups: (() => void)[] = []
+  const events = new AbortController()
+  const { signal } = events
+  const register = (off: () => void) => { if (disposed) off(); else cleanups.push(off) }
   const subscribe = <T>(name: string, fn: (payload: T) => void) => {
-    void listen<T>(name, event => fn(event.payload)).then(off => disposed ? off() : cleanups.push(off))
+    void listen<T>(name, event => fn(event.payload)).then(register)
   }
   const material = () => ({
     type: nativeMaterial.value === 'solid' ? 'opaque' : 'transparent',
@@ -263,7 +267,8 @@ export function createWidgetBridge() {
           : result.sync?.peers.length ? '全部设备'
           : !result.groups.length ? (result.issues ? '刷新失败，请重试' : '未找到记录，请检查本机日志目录') : ''
         // 启动时的磁盘摘要仅用于首屏。后台校验与已有预读共用扫描器，避免连续重扫。
-        if (result.revalidate) window.setTimeout(() => {
+        clearTimeout(revalidateTimer)
+        if (result.revalidate) revalidateTimer = window.setTimeout(() => {
           if (id === generation) void reload()
         }, 0)
         if (result.issues && visible) showNote(result.issues + ' ' + t('项读取异常'))
@@ -322,10 +327,7 @@ export function createWidgetBridge() {
     const before = readView()
     const behavior = prefs.value.widget_window || 'normal'
     const next = await saveSettings(patch)
-    if (Object.keys(next).length) {
-      const fresh = await panelState()
-      state = fresh
-    }
+    if (Object.keys(next).length) await readState()
     if (('windowBehavior' in patch && patch.windowBehavior !== behavior) ||
         ('zoomFactor' in patch && patch.zoomFactor !== (before.zoomFactor ?? 1))) await profile()
     if ('showLiveTokenRate' in patch && patch.showLiveTokenRate !== (before.showLiveTokenRate ?? false)) syncWatch()
@@ -347,7 +349,7 @@ export function createWidgetBridge() {
     })
   }
   // 托盘隐藏和原生关闭不会可靠触发 WebView2 的 visibilitychange。
-  // 同步给上游调度器，隐藏时收到的读数等窗口重新可见再绘制。
+  // 窗口隐藏时保留最后一次有效读数，重新可见后再绘制。
   function hide() {
     ++visibilityVersion
     if (!visible || disposed) return
@@ -468,7 +470,7 @@ export function createWidgetBridge() {
   }, { deep: 1 })
   window.addEventListener('storage', event => {
     if (event.key === widgetKey && state && !disposed) onSettings?.(settings())
-  })
+  }, { signal })
   // 账户顺序已成功写回原生配置时，旧平台排序才可退出；隐藏、改名和保存失败均保留原顺序。
   watch(() => prefs.value.provider_order?.join(','), () => {
     if (readView().limitProviderOrder) saveView({ limitProviderOrder: undefined })
@@ -482,7 +484,10 @@ export function createWidgetBridge() {
     if (changed || p.theme !== old.theme) onMaterial?.(material())
     onSettings?.(settings())
   }, { flush: 'post' })
-  void win.onScaleChanged(async () => { await fitWidget().catch(() => {}); await applySurface() }).then(off => cleanups.push(off))
+  void win.onScaleChanged(async () => {
+    await fitWidget().catch(() => {})
+    if (!disposed) await applySurface()
+  }).then(register)
   void win.onFocusChanged(async ({payload: focused}) => {
     const focus = ++focusVersion
     const ticket = visibilityVersion
@@ -503,20 +508,28 @@ export function createWidgetBridge() {
     if (focus !== focusVersion || ticket !== visibilityVersion || disposed) return
     if (minimized || (prefs.value.auto_collapse && prefs.value.widget_window !== 'floating'
       && !interacting && !openingDialog && !document.querySelector('.connection[data-authorizing]'))) void collapse()
-  }).then(off => cleanups.push(off))
-  window.addEventListener('pagehide', () => {
+  }).then(register)
+  // 热重载、原生关闭、迟到的事件注册都走同一个清理路径。
+  function dispose() {
+    if (disposed) return
     disposed = true
+    events.abort()
+    clearTimeout(noteTimeout)
+    clearTimeout(logTimer)
+    clearTimeout(revalidateTimer)
     cancelAnimationFrame(readingFrame)
     fitRevision++
     syncWatch()
     cleanups.forEach(off => off())
-  }, {once:true})
+  }
+  onScopeDispose(dispose)
+  window.addEventListener('pagehide', dispose, {once:true, signal})
 
   document.querySelector('.titlebar')!.addEventListener('mousedown', event => {
     const e = event as MouseEvent
     if (e.button || prefs.value.widget_window === 'desktop' || (e.target as Element).closest('button,input,select,nav,[role=menu]')) return
     void win.startDragging()
-  })
+  }, { signal })
   window.addEventListener('keydown', e => {
     if (e.defaultPrevented || e.isComposing) return
     if (e.ctrlKey && e.key.toLowerCase() === 'k') {
@@ -527,7 +540,7 @@ export function createWidgetBridge() {
       e.preventDefault()
       navigate('settings')
     } else if (e.key === 'F5') { e.preventDefault(); refreshVisible() }
-  })
+  }, { signal })
   return {
     setColorPicker(picker: typeof colorPicker) { colorPicker = picker },
     setQuotaTarget(target: HTMLElement | null, hiddenItems?: unknown) {
@@ -620,7 +633,8 @@ export function createWidgetBridge() {
 
 let noteTimeout: number
 export function showNote(text: string) {
-  const note = document.getElementById('widgetNotice')!
+  const note = document.getElementById('widgetNotice')
+  if (!note) return
   note.textContent = text
   note.hidden = false
   clearTimeout(noteTimeout)

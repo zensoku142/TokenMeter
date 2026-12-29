@@ -191,3 +191,44 @@ test('3D skyline grows across multiple real canvas frames before any pointer int
   expect(frames).toBeGreaterThan(3)
 })
 
+test('切图和重开不增加订阅，退出后释放原生监听与画布任务',async({page})=>{
+  await page.addInitScript(()=>{
+    const h=window as any
+    h.paints=0
+    const clear=CanvasRenderingContext2D.prototype.clearRect
+    CanvasRenderingContext2D.prototype.clearRect=function(...args){
+      if(this.canvas.matches('.dash-skyline-canvas,.dash-topo-beams'))h.paints++
+      return clear.apply(this,args)
+    }
+  })
+  await open(page)
+  await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
+  const count=(command:string)=>page.evaluate(command=>(window as any).calls.filter((x:any)=>x.command===command).length,command)
+  const listeners=await count('plugin:event|listen')
+  expect(listeners).toBeGreaterThan(0)
+  for(let i=0;i<2;i++){
+    await page.locator('[data-view="3d"]').click()
+    await expect(page.locator('#dashSkylineCanvasHost canvas')).toBeVisible()
+    await page.locator('[data-view="2d"]').click()
+    await page.locator('[data-view=flow]').click()
+    await page.locator('#trendsTab').click()
+    await page.locator('#activityTab').click()
+  }
+  expect(await count('dashboard_snapshot')).toBe(1)
+  expect(await count('plugin:event|listen')).toBe(listeners)
+  await page.locator('[data-view="3d"]').click()
+  await expect(page.locator('#dashSkylineCanvasHost canvas')).toBeVisible()
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
+  await expect.poll(()=>count('plugin:event|unlisten')).toBe(listeners)
+  const paints=await page.evaluate(()=>(window as any).paints)
+  await page.evaluate(()=>{
+    const h=window as any
+    h.send('dashboard-usage')
+    h.send('dashboard-state')
+    h.send('dashboard-logs')
+  })
+  await page.waitForTimeout(1300)
+  expect(await count('dashboard_snapshot')).toBe(1)
+  expect(await page.evaluate(()=>(window as any).paints)).toBe(paints)
+})
+

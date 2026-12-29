@@ -240,3 +240,67 @@ test('resuming across midnight never moves historical charges or revives invalid
   })
   expect(detail).toEqual([null, Date.parse('2026-12-25T04:00:00Z'), Date.parse('2026-12-26T03:59:57Z'), 102845564])
 })
+
+test('跨项目的自动审查组保留两条第二段连线，滚动和缩放后都落在对应端口',async({page})=>{
+  await open(page)
+  await page.evaluate(()=>{
+    const h=window as any
+    h.sample.reduce_motion='on'
+    h.send('dashboard-state')
+  })
+  const group=page.locator('.topo-node--endpoint').filter({hasText:'自动审查'})
+  await group.hover()
+  await expect(page.locator('.topo-edge[data-related=true][data-edge-id^="h2e:"]')).toHaveCount(2)
+  await expect(page.locator('.topo-node--hub[data-related=true]')).toHaveCount(2)
+  await page.mouse.move(1,1)
+  for(const width of [1180,730,1463]){
+    await page.setViewportSize({width,height:760})
+    const error=()=>page.locator('.dash-topo-canvas').evaluate(root=>{
+      const pins=new Map(Array.from(root.querySelectorAll<HTMLElement>('[data-port]'),el=>{
+        const r=el.getBoundingClientRect()
+        return [el.dataset.port!,{x:r.left+r.width/2,y:r.top+r.height/2}]
+      }))
+      return Array.from(root.querySelectorAll<SVGPathElement>('.topo-edge .topo-edge-base')).reduce((max,path)=>{
+        const id=path.parentElement!.getAttribute('data-edge-id')!
+        const [a,b]=id.slice(4).split('->')
+        const first=id.startsWith('d2h:')
+        for(const [key,at] of [[(first?'dev:':'hub-out:')+a,0],[(first?'hub-in:':'end:')+b,path.getTotalLength()]] as const){
+          const center=pins.get(key)!
+          const end=path.getPointAtLength(at).matrixTransform(path.getScreenCTM()!)
+          max=Math.max(max,Math.hypot(center.x-end.x,center.y-end.y))
+        }
+        return max
+      },0)
+    })
+    await expect(page.locator('.topo-edge')).toHaveCount(6)
+    // 大窗沿用整数 viewBox 和十分之一像素路径，端口按实际 CSS 像素定位。
+    await expect.poll(error).toBeLessThan(.6)
+  }
+})
+
+test('活动项目增减时已显示会话的交错相位不变，关掉悬停详情后仍可高亮整条路径',async({page})=>{
+  await open(page,true)
+  const phases=()=>page.locator('.topo-node--hub.is-active').evaluateAll(items=>Object.fromEntries(
+    items.map(x=>[x.getAttribute('data-topo-id')!,x.getAttribute('data-flow-phase')])
+  ))
+  const before=await phases()
+  expect(Object.keys(before)).toHaveLength(12)
+  await page.evaluate(()=>{
+    const h=window as any
+    const id='e'.repeat(64)
+    h.snapshot.groups.push({...h.snapshot.groups[2],session:id,project:'Fresh',at:Date.now()})
+    h.snapshot.live[id]={turnEnded:false}
+    h.send('dashboard-usage')
+  })
+  await expect(page.locator('.topo-node--hub.is-active')).toHaveCount(13)
+  const after=await phases()
+  expect(after).toMatchObject(before)
+  expect(new Set(Object.values(after)).size).toBe(13)
+  await page.locator('#dashSettingsTrigger').click()
+  await page.locator('#dashShowFlowTooltips').uncheck()
+  await page.keyboard.press('Escape')
+  await page.locator('.topo-node--endpoint').first().hover()
+  await expect(page.locator('.topo-edge[data-related=true]')).toHaveCount(2)
+  await page.waitForTimeout(450)
+  await expect(page.locator('#dashTooltip')).not.toBeVisible()
+})

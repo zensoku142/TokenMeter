@@ -393,6 +393,21 @@ fn multi_file_sessions_keep_prompt_numbers_stable_on_reopen() {
 }
 
 #[test]
+fn dashboard_session_totals_cover_all_requests_beyond_the_first_page() {
+    let root = tempfile::tempdir().unwrap();
+    log(root.path(), &(1..=53).map(entry).collect::<Vec<_>>());
+    let (mut scanner, mut filter) = scan(root.path());
+    for (page, size) in [(0, 50), (1, 3)] {
+        filter.record_page = Some(page);
+        let result = query(&mut scanner, &filter, None);
+        assert_eq!(result["records"].as_array().unwrap().len(), size);
+        assert_eq!(result["totals"]["total"], 5300);
+        assert_eq!(result["totals"]["output"], 1060);
+        assert_eq!(result["breakdown"]["uncached"], 4240);
+    }
+}
+
+#[test]
 fn grouped_pages_match_the_filtered_requests_after_sort_and_model_changes() {
     let temp = tempfile::tempdir().unwrap();
     let mut rows = Vec::new();

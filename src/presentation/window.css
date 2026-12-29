@@ -1,0 +1,122 @@
+/* 字体名称是既有首选项及系统字体别名，限定汉字范围以保留等宽数字。 */
+@font-face { font-family: "Token Monitor Noto Sans SC"; src: local("Noto Sans SC"),local("Noto-Sans-SC"); font-weight: 100 900; unicode-range: U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+20000-2FFFF,U+30000-323AF; }
+@font-face { font-family: "Token Monitor YaHei UI"; src: local("Microsoft YaHei UI"),local("MicrosoftYaHeiUI"); unicode-range: U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+20000-2FFFF,U+30000-323AF; }
+@font-face { font-family: "Token Monitor YaHei UI"; src: local("Microsoft YaHei UI Bold"),local("MicrosoftYaHeiUI-Bold"); font-weight: 700; unicode-range: U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+20000-2FFFF,U+30000-323AF; }
+@font-face { font-family: "Token Monitor Noto Sans HK"; src: local("Noto Sans HK"),local("Noto-Sans-HK"); font-weight: 100 900; unicode-range: U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+20000-2FFFF,U+30000-323AF; }
+@font-face { font-family: "Token Monitor Noto Sans TC"; src: local("Noto Sans TC"),local("Noto-Sans-TC"); font-weight: 100 900; unicode-range: U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+20000-2FFFF,U+30000-323AF; }
+@font-face { font-family: "Token Monitor JhengHei UI"; src: local("Microsoft JhengHei UI"),local("MicrosoftJhengHeiUIRegular"); unicode-range: U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+20000-2FFFF,U+30000-323AF; }
+@font-face { font-family: "Token Monitor JhengHei UI"; src: local("Microsoft JhengHei UI Bold"),local("MicrosoftJhengHeiUIBold"); font-weight: 700; unicode-range: U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+20000-2FFFF,U+30000-323AF; }
+
+:root {
+  color-scheme: dark;
+  --accent: #b7ead4;
+  --accent-rgb: 183,234,212;
+  --text: #eef5fb;
+  --number: var(--text);
+  --muted: #a3adbb;
+  --readable-muted: color-mix(in srgb,var(--muted) 78%,var(--text));
+  --success: #b7ead4;
+  --success-rgb: 183,234,212;
+  --red: #f47788;
+  --yellow: #f1d973;
+  --blue: #73bdf5;
+  --chart-color: var(--blue);
+  --chart-rgb: 115,189,245;
+  --chart-bar: #6ab4f0;
+  --glass-rgb: 48,52,56;
+  --overlay-rgb: 255,255,255;
+  --line-rgb: 232,238,244;
+  --panel-rgb: 16,21,30;
+  --sunken-rgb: 4,8,13;
+  --line: rgba(var(--line-rgb),var(--line-alpha,.1));
+  --line-strong: rgba(var(--line-rgb),var(--line-strong-alpha,.18));
+  --row-divider: rgba(var(--line-rgb),.06);
+  --glass: rgba(var(--glass-rgb),var(--glass-alpha,.35));
+  --ui-font: ui-monospace,Consolas,monospace;
+  --display-font: "Segoe UI",sans-serif;
+  font: calc(16px * var(--ui-text-scale,1)) var(--ui-font);
+  color: var(--text);
+  user-select: none;
+}
+*, *::after, *::before { box-sizing: border-box; }
+
+button, input, select { color: inherit; font: inherit; }
+button { cursor: pointer; padding: 0; border: none; background: none; }
+button:disabled { cursor: default; }
+button:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+[hidden], .hidden { display: none !important; }
+
+:is(input.settings-switch,.settings-panel .checkbox-label > input[type=checkbox]) {
+  position: relative; appearance: none; flex: none; cursor: pointer; margin: 0; padding: 0;
+  width: 34px; height: 20px; border-radius: 10px; border: 1px solid rgba(var(--line-rgb),.16);
+  background: rgba(var(--sunken-rgb),.55); transition: background .18s ease, border-color .18s ease;
+}
+:is(input.settings-switch,.settings-panel .checkbox-label > input[type=checkbox])::before {
+  content: ''; position: absolute; inset: 2px auto auto 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--muted); box-shadow: 0 1px 2px #00000059; transition: transform .18s cubic-bezier(.22,1,.36,1),background .18s ease;
+}
+:is(input.settings-switch,.settings-panel .checkbox-label > input[type=checkbox]):checked { background: rgba(var(--accent-rgb),.88); border-color: rgba(var(--accent-rgb),.5); }
+:is(input.settings-switch,.settings-panel .checkbox-label > input[type=checkbox]):checked::before { transform: translateX(14px); background: rgb(var(--panel-rgb)); }
+
+[data-token-number-animation=roll] { position: relative; text-overflow: clip; overflow: visible; }
+.token-number-reading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.token-number-glyphs { position: relative; display: inline-flex; vertical-align: bottom; }
+.token-number-place { display: inline-grid; position: relative; flex: none; transform-origin: top left; }
+.token-number-glyph { grid-area: 1/1; will-change: opacity, transform; }
+.token-number-previous { position: absolute; }
+:root[data-reduce-motion=on] * { transition-duration: .01ms !important; }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-reduce-motion=system] * { transition-duration: .01ms !important; }
+}
+.row-icon-codex { mask-image: url('../../third_party/token-monitor/assets/icons/codex.svg'); }
+.row-icon-openai { mask-image: url('../../third_party/token-monitor/assets/icons/codex.svg'); }
+.row-icon-claude { mask-image: url('../../third_party/token-monitor/assets/icons/claude.svg'); }
+.row-icon-cursor { mask-image: url('../../third_party/token-monitor/assets/icons/cursor.svg'); }
+.row-icon-workbuddy { mask-image: url('../../third_party/token-monitor/assets/icons/workbuddy.svg'); }
+.row-icon-mimo { mask-image: url('../../third_party/token-monitor/assets/icons/xiaomi.svg'); }
+.row-icon-nayuto { mask-image: url('../../third_party/token-monitor/assets/icons/thirdparty.svg'); }
+.row-icon-antigravity { mask-image: url('../../third_party/token-monitor/assets/icons/antigravity.svg'); }
+.row-icon-deepseek { mask-image: url('../../third_party/token-monitor/assets/icons/deepseek.svg'); }
+.row-icon-trae { mask-image: url('../../third_party/token-monitor/assets/icons/trae.svg'); }
+.row-icon-qoder { mask-image: url('../../third_party/token-monitor/assets/icons/qoder.svg'); }
+
+.content-blur-definitions { position: absolute; width: 0; height: 0; pointer-events: none; }
+.content-blur-source { filter: var(--content-blur-filter) !important; }
+.content-blur-surface { backdrop-filter: none !important; --popup-surface-alpha: .46; }
+.native-material-opaque .content-blur-surface { --popup-surface-alpha: 1; }
+#monthPeriodMenu, #liveTokenRateCard, .select-control-popup, .appearance-color-picker, .settings-help-popover, .app-update-popover, .dash-device-menu, .dash-tooltip {
+  position: fixed; inset: auto; z-index: 12; margin: 0; padding: 4px; gap: 2px;
+  color: var(--text); border: 1px solid rgba(var(--line-rgb),.22); border-radius: 7px;
+  background: linear-gradient(rgba(var(--overlay-rgb),.075),rgba(var(--overlay-rgb),.025)),
+    rgba(var(--glass-rgb),var(--popup-surface-alpha,.46));
+  box-shadow: 0 10px 28px rgba(0,0,0,.2),inset 0 1px rgba(var(--overlay-rgb),.1);
+  backdrop-filter: blur(22px) saturate(1.15);
+}
+
+.select-control-trigger, .select-control-option {
+  position: relative; display: flex; align-items: center; gap: 6px; padding: 5px 7px; border-radius: 6px;
+  line-height: 1.3; min-width: 0; white-space: nowrap; text-overflow: ellipsis; cursor: pointer;
+}
+.select-control-trigger {
+  background: rgba(var(--overlay-rgb), .04); color: var(--text); border: 1px solid var(--line);
+}
+.select-control-arrow { width: 12px; height: 12px; flex: none; background: var(--muted); mask: url('../../third_party/token-monitor/src/electron/renderer/icons/actions/chevron-down.svg') center / contain no-repeat; }
+.select-control-value { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.select-control-popup { line-height: 1.4; gap: 0; }
+.select-control-option {
+  color: var(--text); padding: 4px 8px; border-radius: 5px; gap: 8px; min-height: 26px; line-height: inherit;
+}
+.select-control-option.has-description { padding-block: 6px; white-space: normal; }
+.select-control-option[data-highlighted=true] { background-color: rgba(var(--overlay-rgb),.07); }
+.select-control-option[data-selected=true] { background: rgba(var(--overlay-rgb),.12); }
+.select-control-option[aria-disabled=true] { opacity: .5; }
+.select-control-option-text { display: grid; min-width: 0; flex: 1; gap: 3px; }
+.select-control-description,.select-control-annotation { color: var(--muted); font-size: .59375rem; }
+.select-control-description { line-height: 1.45; }
+.select-control-popup:popover-open { display: block; }
+.select-control-list, .select-control-popup { overflow: hidden auto; }
+.select-control-search {
+  border: 1px solid var(--accent); border-radius: 5px; margin: 4px; padding: 7px 8px;
+  width: calc(100% - 8px); background: rgba(var(--sunken-rgb),.48); outline: none; user-select: text;
+}
+.select-control-empty { padding: 12px 8px; color: var(--muted); }

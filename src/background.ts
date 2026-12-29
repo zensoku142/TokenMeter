@@ -47,14 +47,14 @@ function replace(next: string) {
   else root.style.removeProperty('--wallpaper')
 }
 
-export async function loadBackground(enabled = true) {
+export async function loadBackground(enabled = true, saved?: Uint8Array<ArrayBuffer>) {
   // 重选、清除或切到纯色时，较慢的旧解码不应把旧图片重新放回窗口。
   const ticket = ++revision
   imageError.value = false
   if (!enabled) return replace('')
   let url = ''
   try {
-    const data = await invoke<ArrayBuffer>('read_background')
+    const data = saved ?? await invoke<ArrayBuffer>('read_background')
     if (ticket !== revision) return
     if (!data?.byteLength) return replace('')
     url = URL.createObjectURL(new Blob([data], { type: 'image/png' }))

@@ -18,6 +18,7 @@ const TaskMonitor = defineAsyncComponent(() => import('../components/TaskMonitor
 const props = defineProps<{ target: ManagementPage }>()
 const page = computed(() => props.target.page)
 const backButton = ref<HTMLButtonElement>()
+// 必须在隐藏菜单前记录焦点。首次异步加载时若父级提早隐藏菜单，浏览器会把焦点交给 body。
 const origin = document.activeElement
 const tasks = ref<InstanceType<typeof TaskMonitor>>()
 const expanded = ref<string>()

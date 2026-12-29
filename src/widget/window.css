@@ -111,25 +111,7 @@
 .meter-tasks svg { width: 15px; height: 15px; }
 .shell.settings-open .meter-tasks { display: none; }
 
-/* 主窗不显示上游图标和文字标题。 */
-.app-title-mark, .app-title-text,
-#syncSettingsDetails, .settings-plugins-group,
-#generalSettingsDetails .settings-subgroup:not(.settings-general-preferences, .app-update-settings, .meter-management),
-#automaticAppUpdatesRow,
-#windowSettingsDetails :is(.settings-presence-group, .settings-shortcut-item, #keepAboveTaskbarRow),
-#toolsSettingsDetails .settings-subgroup:not(.roots, .settings-tools-subgroup, .usage-collection-settings),
-#toolsSettingsDetails .usage-collection-settings > :not(.settings-group-header, .full-usage-scan-setting),
-#limitsSettingsDetails {
-  display: none !important;
-}
 @supports not selector(:has(*)) {
-  .settings-panel .inline-option input:checked + span {
-    padding: 4px 10px;
-    margin: -4px -10px;
-    border-radius: 999px;
-    background: rgba(var(--overlay-rgb), .12);
-    color: var(--text);
-  }
   .settings-panel .inline-option input:focus-visible + span { outline: 1px solid var(--accent); }
 }
 /* 折叠时按标题的实际高度排布，避免每组下方多出点不到的空白。 */
@@ -281,16 +263,4 @@
   padding: 8px 12px;
   color: var(--text);
   background: rgb(var(--panel-rgb));
-}
-
-/* 上游这几项仍直接检查 Windows 的动画开关。显式开启动效时恢复原来的时长，
-   正在拖动的行和刚落位的列表仍需要即时跟手。 */
-@media (prefers-reduced-motion: reduce) {
-  :root[data-reduce-motion="off"] .tool-preference-main .cursor-disclosure-icon {
-    transition: transform 140ms ease;
-  }
-  :root[data-reduce-motion="off"] :is(.tool-preference-row, .limit-provider-row, .view-preference-row,
-    .home-limit-provider-row, .status-provider-row):not(.dragging, .is-landing *) {
-    transition: transform 170ms cubic-bezier(.22, 1, .36, 1), background 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
-  }
 }

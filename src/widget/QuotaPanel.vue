@@ -6,16 +6,9 @@ import { accounts, status } from '../state'
 import Billing from '../components/Billing.vue'
 import { manage } from './management'
 import { quotaPanel } from './bridge'
+import { visibleQuota } from './display'
 import { limitWindow } from '../dashboard/model'
 import { useAccountSpeed } from '../accountSpeed'
-
-declare global {
-  interface Window {
-    TokenMonitorLimitUsageItems: {
-      isLimitWindowHidden: (hidden: unknown, provider: string, item: ReturnType<typeof limitWindow>) => boolean
-    }
-  }
-}
 
 const billing = ref<InstanceType<typeof Billing>>()
 const account = computed(() => accounts.value.find(a => a.pinned && a.id === quotaPanel.accountId))
@@ -23,9 +16,10 @@ const reading = computed(() => status(account.value))
 const windows = computed(() => {
   const provider = account.value?.provider
   if (!provider) return []
+  const visible = visibleQuota(quotaPanel.hiddenItems, provider)
   return (reading.value?.data?.windows ?? []).filter(item =>
     !(provider === 'codex' && item.title.toLowerCase().includes('codex-spark')) &&
-    !window.TokenMonitorLimitUsageItems.isLimitWindowHidden(quotaPanel.hiddenItems, provider, limitWindow(provider, item)),
+    visible(limitWindow(provider, item)),
   )
 })
 const { speedProvider, lastSpeed, live, disconnected } = useAccountSpeed(account, quotaPanel)

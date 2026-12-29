@@ -6,6 +6,79 @@ import { buildTopologyGraph, relatedRows, topologyLineage } from '../src/usageFl
 import { liveTokenRateChart, rateSample } from '../src/tokenRate'
 import { dailyChanges, quotaCurve, type QuotaRun } from '../src/quotaHistory'
 import { costTrend, dailyModels, periodDates, trendLedger, type Cost } from '../src/trends'
+import { visibleQuota } from '../src/widget/display'
+import { configureRates, formatCompactCurrencyFromUsd, formatCompactTokens, formatCurrencyFromUsd } from '../src/presentation/amounts'
+import { decodeThemeCode, encodeThemeCode, palettes, themeCssVarEntries } from '../src/presentation/palette'
+import { interfaceLocale } from '../src/presentation/language'
+import { amounts, dailyHistory, periodTotals, validDay } from '../src/dashboard/periods'
+
+test('日历按真实日期和零用量中断连续记录，缺失活动与实测零分开', () => {
+  expect(validDay('2024-02-29')).toBe(true)
+  expect(validDay('2025-02-29')).toBe(false)
+  expect(validDay('2024-03-01T00:00:00')).toBe(false)
+  const day = (date: string, tokens: number) => ({
+    ...amounts(), tokens, date, messages:null, activeTimeMs:0, perClient:{}, perModel:{}, tokenComponentsAvailable:true,
+  })
+  const rows = [day('2024-02-26', 20), day('2024-02-28', 10), day('2024-02-29', 5)]
+  const history = dailyHistory(rows, '2024-02-29')
+  expect(history.summary).toMatchObject({totalTokens:35, peakDayTokens:20, currentStreak:2, messages:null, activeTimeMs:0})
+  expect(history.daily.map(row => row.tokenIntensity)).toEqual([4, 3, 2])
+  expect(dailyHistory(rows, '2024-03-01').summary.currentStreak).toBe(0)
+  expect(dailyHistory([...rows, day('2024-03-01', 0)], '2024-03-01').summary.currentStreak).toBe(0)
+})
+
+test('周期费用在汇总以后取六位，别名只合并平台，不改模型名称', () => {
+  const values = { ...amounts(), tokens:10, cost:0.0000004, unpricedTokens:15, unclassifiedTokens:3 }
+  const days = ['2024-02-29', '2024-03-01'].map((date, i) => ({
+    ...values, date, messages:null, activeTimeMs:null, tokenComponentsAvailable:false,
+    perClient:{ [i ? 'antigravity-cli' : 'antigravity']:values }, perModel:{ 'antigravity-cli':values },
+  }))
+  const total = periodTotals(days, { start:'2024-02-29', end:'2024-03-01' })
+  expect(total).toMatchObject({ totalTokens:20, costUsd:0.000001, unpricedTokens:20, unclassifiedTokens:6,
+    clients:{antigravity:20}, models:{'antigravity-cli':20}, capabilities:{tokenComponents:false} })
+  expect(Object.keys(total.clients)).toEqual(['antigravity'])
+})
+
+test('小窗和仪表盘的金额、单位进位与界面语言保持兼容', () => {
+  expect(interfaceLocale('auto', ['fr', 'zh_HK'])).toBe('zh-TW')
+  expect(interfaceLocale('zh', ['zh-CN'])).toBe('zh-TW')
+  expect(interfaceLocale('pt-PT', [])).toBe('pt-BR')
+  expect(formatCompactTokens(999960)).toBe('1M')
+  expect(formatCompactTokens(10000, 'localized', 'zh-CN')).toBe('1万')
+  expect(formatCompactTokens(100000000, 'localized', 'ko')).toBe('1억')
+  expect(formatCurrencyFromUsd(0)).toBe('$0.00')
+  try {
+    configureRates({ CNY: 7.25, JPY: 160 })
+    expect(formatCurrencyFromUsd(100, 'JPY')).toBe('JP¥16,000')
+    expect(formatCompactCurrencyFromUsd(2000, 'CNY', 'localized', 'zh-CN')).toBe('¥1.45万')
+  } finally { configureRates() }
+})
+
+test('主题码保留旧字段顺序，默认图表色不产生自定义热力色', () => {
+  const code = 'TM1-112233-445566-AABBCC-778899'
+  const theme = decodeThemeCode(code)
+  expect(theme.ok && encodeThemeCode(theme.colors)).toBe(code)
+  expect(theme.ok && encodeThemeCode({ ...theme.colors, chart: '#228811' })).toBe(code.replace('TM1', 'TM2') + '-228811')
+  expect(decodeThemeCode('TM3-112233-445566-AABBCC-778899')).toEqual({ ok: false, reason: 'unsupportedVersion' })
+  const css = new Map(themeCssVarEntries(palettes.light).map(item => [item.name, item.value]))
+  expect(css.get('--chart-heat-4-rgb')).toBeNull()
+  expect(css.get('--glass-rgb')).toBe('255, 255, 255')
+})
+
+test('额度隐藏键按平台和原始周期匹配，去重后最多读取 64 项', () => {
+  const weekly = { kind: 'weekly', label: '7d' }
+  const key = '["weekly","7d","",false]'
+  const other = Array.from({length:63}, (_, i) => JSON.stringify(['id', String(i), 'weekly', '', false, 10080]))
+  const filters = { codex: ['bad', null, 'credits', 'credits', ...other, key] }
+  expect(visibleQuota(filters, 'codex')(weekly)).toBe(true)
+  expect(visibleQuota({codex:[...other, ' [ "weekly", "7d", "", false ] ']}, 'codex')(weekly)).toBe(false)
+  expect(visibleQuota({codex:[key]}, 'codex')({kind:'session', label:'7d'})).toBe(true)
+  expect(visibleQuota({codex:[key]}, 'claude')(weekly)).toBe(true)
+  expect(visibleQuota({claude:['spend']}, 'claude')({kind:'billing', label:'Usage credits'})).toBe(false)
+  const balance = visibleQuota({openai:['credits']}, 'OpenAI')
+  expect(balance({kind:'balance', metric:'credits', label:'账户余额'})).toBe(false)
+  expect(balance({kind:'credits', label:'剩余积分'})).toBe(true)
+})
 
 const quotaPoint = (first: number, remaining: number, changes: Partial<QuotaRun> = {}): QuotaRun => ({
   first, last: first, remaining, day: '2024-02-29', reset: 19000, minutes: 300, cadence: 60, unit: '%',

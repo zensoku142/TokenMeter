@@ -2,10 +2,11 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { locale, t } from '../i18n'
+import { interfaceLocale } from '../presentation/language'
 import { dashboardRange, overviewDay } from '../overview'
 import { readView, saveView, widgetKey } from '../widget/display'
 import type { SessionPage } from '../sessions'
-import { rates, type RatePoint } from '../tokenRate'
+import { rates, type RatePoint, type LiveRate } from '../tokenRate'
 import type { DashboardOptions, DashboardState, WorkBuddyUsage } from '../types'
 import { appearanceSettings, material, refreshImage, systemTheme } from './appearance'
 import { isFrosted } from '../appearance'
@@ -13,7 +14,7 @@ import { accountLimits, localPeriod, monitorPeriod, monitorSnapshot, type Snapsh
 import { intervalLabel, timeLabel } from '../activity'
 import { projectActivity, showActivity, type ActivityDays } from './activity'
 
-type MonitorData = ReturnType<typeof monitorSnapshot>
+export type MonitorData = ReturnType<typeof monitorSnapshot>
 type Settings = Record<string, unknown>
 type Material = Awaited<ReturnType<typeof material>>
 type StatsEvent = { data: { stats: MonitorData['stats']; reason: 'local' } }
@@ -26,15 +27,17 @@ const optionKeys = {
   dashboardTheme: 'theme',
 } as const
 
+type Choices = { [K in keyof typeof optionKeys]: DashboardOptions[typeof optionKeys[K]] }
+export type DashboardSettings = ReturnType<typeof monitorSettings>
 function monitorSettings(p: DashboardState) {
   const options = p.options
   const display = readView()
   const language = p.language === 'system' ? navigator.language : p.language
   return {
-    ...Object.fromEntries(Object.entries(optionKeys).map(([key, field]) => [key, options[field]])),
+    ...Object.fromEntries(Object.entries(optionKeys).map(([key, field]) => [key, options[field]])) as Choices,
     ...(p.platform === 'darwin' ? { dashboardShowQuotas: false, dashboardShowVelocity: false, dashboardFollowPeriodTabs: false } : {}),
     ...appearanceSettings(p), locale: language, calendarLocale: 'zh-CN',
-    fontContext: { platform: p.platform || 'win32', locale: window.TokenMonitorI18n.resolveLocale(language, navigator.languages) },
+    fontContext: { platform: p.platform || 'win32', locale: interfaceLocale(language) },
     hubMode: 'local', deviceId: 'local', compactTokenUnits: display.compactTokenUnits ?? 'localized',
     currency: display.currency ?? 'USD', currencyRatesEffective: display.currencyRates ?? {},
     tokenNumberAnimation: display.tokenNumberAnimation === 'count' ? 'count' : 'roll',
@@ -68,7 +71,7 @@ function showError(message = '') {
   error.textContent = message
 }
 
-export function createBridge() {
+export function createBridge(onVisibility?: (shown: boolean) => void) {
   const native = getCurrentWindow()
   const rate = rates()
   let current: DashboardState
@@ -89,7 +92,7 @@ export function createBridge() {
   let nextScan = 0
   let scanTimer: number | undefined
   let stopped = false
-  let notifySettings: (settings: Settings) => void
+  let notifySettings: (settings: DashboardSettings) => void
   let notifyMaterial: (data: Material) => void
   let notifyStats: (event: StatsEvent) => void
   let refresh: () => void
@@ -151,6 +154,7 @@ export function createBridge() {
     document.documentElement.toggleAttribute('data-still-flow', current.options.flow_animation === false)
     const wasSuspended = document.documentElement.hasAttribute('data-suspended')
     document.documentElement.toggleAttribute('data-suspended', !current.visible)
+    onVisibility?.(current.visible)
     if (!current.visible) {
       clearTimeout(scanTimer)
       scanTimer = undefined
@@ -484,7 +488,7 @@ export function createBridge() {
     onNativeMaterialState(fn: typeof notifyMaterial) { notifyMaterial = fn },
     onStatsPush(fn: typeof notifyStats) { notifyStats = fn },
     onDashboardHistoryChanged(fn: typeof refresh) { refresh = fn },
-    onDashboardLiveRates(fn: (data: unknown) => void) {
+    onDashboardLiveRates(fn: (data: { all: LiveRate | null; devices: Record<string, LiveRate> }) => void) {
       rate.subscribe(reading => fn(reading.sample
         ? { all: reading, devices: { local: reading } }
         : { all: null, devices: {} }))

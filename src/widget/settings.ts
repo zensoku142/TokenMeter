@@ -4,6 +4,9 @@ import type { Palette, Preset } from '../appearance'
 import { version as applicationVersion } from '../../package.json'
 import { appearanceSettings, systemTheme } from '../dashboard/appearance'
 import { prefs, nativeMaterial, local } from '../state'
+import { interfaceLocale } from '../presentation/language'
+import { palettes as defaults } from '../presentation/palette'
+import { DEFAULT_DISPLAY_FONT } from '../presentation/fonts'
 
 import { readView, saveView, type WidgetSettings } from './display'
 export type View = { period: string; breakdown: string }
@@ -21,7 +24,7 @@ export function settingsFor(state: DashboardState) {
   const p = prefs.value
   const ui = readView()
   const lang = p.language === 'system' ? 'auto' : p.language
-  const locale = window.TokenMonitorI18n.resolveLocale(lang, navigator.languages)
+  const locale = interfaceLocale(lang)
   const providers = [...new Set(state.accounts.map(a => a.provider))]
   const hidden = new Set(Array.isArray(ui.hiddenLimitProviders) ? ui.hiddenLimitProviders : [])
   const enabled = providers.filter(id => !hidden.has(id))
@@ -36,7 +39,7 @@ export function settingsFor(state: DashboardState) {
     ...appearance,
     showLiveTokenRate: false, showToolIcons: true, titleIconOnly: true, tokenNumberAnimation: 'roll',
     showCompactTotalTokens: false, compactTokenUnits: 'localized',
-    displayFontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif',
+    displayFontFamily: DEFAULT_DISPLAY_FONT,
     interfaceFontFamily: '', zoomFactor: 1, periodTabOrder: [], periodMonthMode: 'month',
     currency: 'USD', currencyRates: {}, refreshMs: 15000, hubMode: 'local', deviceId: 'local',
     limitsEnabled: enabled.length > 0, showLimitUsed: false,
@@ -65,8 +68,8 @@ export function themePatch(p: Preferences, patch: WidgetSettings) {
   const palettes = { ...p.palettes }
   function setColors(name: Preset, override: unknown) {
     if (override == null || typeof override !== 'object') return
-    const preset = window.TokenMonitorThemePresets.THEME_PRESETS.find(x => x.id === (name === 'classic' ? 'default' : name))!
-    const colors: Palette = { ...preset.colors, ...override }
+    const preset = defaults[name]
+    const colors: Palette = { ...preset, ...override }
     if (name === 'classic') next.classic_accent = colors.accent
     else {
       next.sync_accent = false
@@ -74,7 +77,7 @@ export function themePatch(p: Preferences, patch: WidgetSettings) {
       else next.dark_accent = colors.accent
     }
     const { bg, text, muted, chart } = colors
-    if (bg === preset.colors.bg && text === preset.colors.text && muted === preset.colors.muted && chart === preset.colors.chart)
+    if (bg === preset.bg && text === preset.text && muted === preset.muted && chart === preset.chart)
       delete palettes[name]
     else palettes[name] = { bg, text, muted, chart }
     next.palettes = palettes

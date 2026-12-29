@@ -35,3 +35,55 @@ export function saveView(patch: WidgetSettings) {
   localStorage.setItem(widgetKey, JSON.stringify(ui))
 }
 
+// 老配置按平台保存隐藏项。不同编码的同一项只占一个名额，损坏的键不占名额。
+function storedQuotaKey(raw: unknown) {
+  if (typeof raw !== 'string') return
+  const key = raw.trim()
+  if (key === 'credits' || key === 'spend' || key === 'resets') return key
+  if (key.length > 400 || !key.startsWith('[')) return
+  let parts
+  try { parts = JSON.parse(key) } catch { return }
+  if (!Array.isArray(parts)) return
+  if (parts.length === 4) {
+    const [kind, label, metric, extra] = parts
+    if (typeof kind === 'string' && kind && typeof label === 'string' &&
+        typeof metric === 'string' && typeof extra === 'boolean') return JSON.stringify(parts)
+  }
+  // 有独立额度 ID 的项也计入旧设置的 64 项上限，不与同名的本机周期混用。
+  if (parts.length === 6 && parts[0] === 'id') {
+    const [, id, kind, metric, extra, minutes] = parts
+    if (typeof id !== 'string' || !id.trim() || typeof kind !== 'string' || !kind ||
+        typeof metric !== 'string' || typeof extra !== 'boolean' ||
+        !(minutes === null || typeof minutes === 'number' && minutes > 0)) return
+    return JSON.stringify(['id', id.trim(), kind, metric, extra, minutes])
+  }
+}
+
+export function hiddenQuotaKeys(value: unknown, provider: string) {
+  const id = provider.trim().toLowerCase()
+  const saved = value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as WidgetSettings)[id] : undefined
+  const hidden = new Set<string>()
+  if (Array.isArray(saved)) {
+    for (const item of saved) {
+      const key = storedQuotaKey(item)
+      if (key) hidden.add(key)
+      if (hidden.size === 64) break
+    }
+  }
+  return hidden
+}
+
+// 旧偏好用 credits 代表货币余额，与 WorkBuddy 等账户的积分读数是不同的显示项。
+export function quotaItemKey(provider: string, item: {kind: string; label: string; metric?: unknown}) {
+  if (item.kind === 'balance' && item.metric === 'credits') return 'credits'
+  if (provider === 'claude' && item.kind === 'billing' && item.label === 'Usage credits') return 'spend'
+  return JSON.stringify([item.kind, item.label, '', false])
+}
+
+export function visibleQuota(value: unknown, provider: string) {
+  const id = provider.trim().toLowerCase()
+  const hidden = hiddenQuotaKeys(value, id)
+  return (item: Parameters<typeof quotaItemKey>[1]) => !hidden.has(quotaItemKey(id, item))
+}
+

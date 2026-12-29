@@ -1,0 +1,93 @@
+.dash-trends-open,.dash-ledger-open { display:flex; flex-direction:column; gap:12px; }
+.dash-control-row,.dash-trend-series-controls,.dash-trend-filter-trigger,.dash-trend-filter-option,.dash-trend-filter-actions {
+  display:flex; gap:8px; align-items:center;
+}
+.dash-control-row { flex-wrap:wrap; }
+.dash-trend-series-controls { align-items:stretch; gap:6px; min-width:0; }
+#trendsPane .seg-btn { letter-spacing:normal; }
+.dash-range-group { margin-left:auto; }
+.dash-trend-filter-trigger {
+  anchor-name:--series-button; min-width:0; width:96px; padding:4px 9px; justify-content:space-between; font-weight:500;
+  border-radius:9px; border:1px solid rgba(var(--line-rgb),.085); background:rgba(var(--overlay-rgb),.043);
+}
+.dash-trend-filter-trigger span,.dash-legend-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.dash-trend-filter-trigger::after {
+  content:''; flex:none; box-sizing:content-box; height:5px; width:5px; border:solid currentColor; border-width:0 1px 1px 0;
+  transform:translateY(-1px) rotate(45deg);
+}
+.dash-trend-filter-trigger:is(.is-filtered,:hover,[aria-expanded=true]) { background:rgba(var(--overlay-rgb),.11); }
+.dash-trend-filter-trigger.is-filtered:focus-visible { outline:none; }
+.dash-trend-filter {
+  width:min(280px,100vw - 20px); padding:8px; margin:4px 0; max-height:calc(100vh - 20px);
+  position-anchor:--series-button; position-area:block-end span-inline-end; place-self:start;
+  position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline;
+  font:.625rem/1.6 var(--ui-font);
+}
+.dash-trend-filter:popover-open { display:grid; grid-template-rows:auto minmax(0,1fr) auto; gap:6px; }
+.dash-trend-filter input[type=search] {
+  min-width:0; color:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px;
+  background:rgba(var(--overlay-rgb),.06); user-select:text;
+}
+.dash-trend-filter-options { max-height:235px; overflow:auto; }
+.dash-trend-filter-option { cursor:pointer; padding:5px 4px; gap:7px; overflow-wrap:anywhere; }
+.dash-trend-filter-option:hover { background:rgba(var(--overlay-rgb),.06); }
+.dash-trend-filter-option input { flex:none; margin:0; }
+.dash-trend-filter-actions { justify-content:space-between; gap:6px; }
+.dash-trend-filter-empty,.dash-quotas-empty { display:grid; place-items:center; color:var(--readable-muted); height:100%; }
+
+.dash-chart-wrap { height:290px; min-height:220px; }
+.dash-chart { display:block; height:100%; width:100%; }
+.dash-chart .grid-line { stroke:rgba(var(--line-rgb),.07); }
+.dash-chart .axis-base { stroke:rgba(var(--line-rgb),.18); }
+.dash-chart .axis-label { font-size:10px; fill:rgba(var(--line-rgb),.55); }
+.dash-chart .bar-seg { transition:opacity .1s; }
+.dash-chart .bar-seg.is-dimmed { opacity:.16; }
+.bar-stack,.candle-body { transform-box:fill-box; transform-origin:center bottom; }
+.candle-body { transform-origin:center; }
+.bar-hover { cursor:pointer; fill:transparent; pointer-events:all; }
+.bar-hover:hover { fill:rgba(var(--overlay-rgb),.08); }
+.candle-wick { stroke-width:1.5; }
+.candle-up { fill:#4ec77f; stroke:#4ec77f; }
+.candle-down { fill:#f06a7b; stroke:#f06a7b; }
+.dash-trend-ghost-chart { pointer-events:none; }
+.dash-trend-ghost-chart .axis-label { opacity:.42; }
+.dash-trend-ghost-bar { fill:rgba(var(--line-rgb),.045); }
+.dash-trend-ghost-body { fill:rgba(var(--line-rgb),.06); }
+.dash-trend-ghost-wick { stroke:rgba(var(--line-rgb),.14); stroke-width:1.5; }
+
+.dash-legend { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:4px 12px; max-height:150px; overflow-y:auto; scrollbar-width:none; }
+.dash-speed-models .seg-btn { color:inherit; }
+.dash-legend-row { display:grid; grid-template-columns:minmax(0,1fr) auto auto; padding:5px 8px; gap:10px; align-items:center; font-size:12px; text-align:left; border-radius:7px; }
+.dash-legend-row:hover { background:rgba(var(--overlay-rgb),.05); }
+.dash-legend-row.is-solo { background:rgba(var(--overlay-rgb),.1); }
+.dash-legend-row.is-dimmed { opacity:.4; }
+.dash-legend-name { display:flex; gap:8px; align-items:center; opacity:.92; }
+.dash-legend-swatch { flex:none; border-radius:3px; width:10px; height:10px; box-shadow:inset 0 0 0 1px rgba(var(--overlay-rgb),.18); }
+.dash-legend-val,.dash-legend-pct { font-variant-numeric:tabular-nums; opacity:.84; }
+.dash-legend-pct { text-align:right; min-width:44px; opacity:.56; }
+.dash-ledger { max-height:260px; display:flex; flex-direction:column; overflow-y:auto; gap:2px; }
+.dash-ledger-row {
+  display:grid; grid-template-columns:92px minmax(110px,1fr) 90px 84px 70px; align-items:center; gap:10px;
+  padding:6px 8px; border-radius:7px; text-align:left; font-size:12px; font-variant-numeric:tabular-nums;
+}
+.dash-ledger-row.is-head {
+  font-size:10px; font-weight:700; text-transform:uppercase; color:var(--readable-muted);
+  letter-spacing:.06em; border-bottom:1px solid var(--row-divider); border-radius:0;
+}
+.dash-ledger-row[data-day]:hover { background:rgba(var(--overlay-rgb),.045); }
+.dash-ledger-tool { display:flex; gap:6px; align-items:center; min-width:0; white-space:nowrap; overflow:hidden; }
+.dash-ledger-num,.dash-ledger-delta { text-align:right; }
+.dash-ledger-delta { font-size:11px; color:var(--readable-muted); }
+.dash-ledger-delta.is-up { color:var(--success); }
+.dash-ledger-delta.is-down { color:var(--red); }
+.dash-ledger-pages { display:flex; align-items:center; justify-content:space-between; padding-block:6px; }
+.dash-ghost-days { display:grid; gap:2px; }
+.dash-ghost-days .dash-ledger-row { min-height:29px; }
+.dash-ghost-days .ghost-bar { width:48px; }
+.dash-ghost-days .dash-ledger-row > span:first-child i { height:6px; }
+.dash-ghost-days .dash-ledger-row > span:last-child { font-size:11px; }
+.dash-ghost-days .dash-ledger-tool .ghost-bar { width:92px; }
+.dash-ghost-days .dash-ledger-row:nth-child(even) .dash-ledger-tool i:last-child { width:68px; }
+.dash-ghost-days .dash-ledger-tool i:first-child { border-radius:2px; }
+.dash-ghost-days .dash-ledger-num .ghost-bar { width:34px; }
+.dash-ghost-days .dash-ledger-num:last-child .ghost-bar { width:24px; height:6px; }

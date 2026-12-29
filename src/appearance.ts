@@ -1,5 +1,6 @@
 import type { Appearance, DashboardState, Preferences } from './types'
 import { ref } from 'vue'
+import { shouldReduceMotion, textScaleForSize } from './presentation/fonts'
 
 export type Palette = Record<'accent' | 'bg' | 'text' | 'muted' | 'chart', string>
 export type Preset = Exclude<Preferences['theme'], 'system'>
@@ -11,13 +12,11 @@ export function paletteKey(theme: Preferences['theme'], dark: boolean): Preset {
 export const glassDefaults = { glass_strength: 35, glass_depth: 0 }
 // 和原生端一致。关闭“减少动态效果”即开启动画。
 export const defaultMotionReduction = 'off'
-// 同上游 shared/fontSettings.js，仅调整文字，不改变细环的物理尺寸。
-const textScales = { standard: 1, larger: 1.1, largest: 1.2 }
 const motion = typeof window === 'undefined' ? null : window.matchMedia('(prefers-reduced-motion: reduce)')
 let preference: Appearance['reduce_motion']
 export const reducedMotion = ref(false)
 function syncMotion() {
-  reducedMotion.value = preference === 'on' || (preference !== 'off' && !!motion?.matches)
+  reducedMotion.value = shouldReduceMotion(preference, motion?.matches)
   document.documentElement.toggleAttribute('data-reduced', reducedMotion.value)
 }
 motion?.addEventListener('change', syncMotion)
@@ -58,7 +57,7 @@ export function applyPalette(p: Appearance & Pick<Preferences, 'theme'>, dark: b
   root.dataset.preset = frosted && p.theme === 'classic' ? 'dark' : p.theme
   preference = p.reduce_motion ?? defaultMotionReduction
   syncMotion()
-  root.style.setProperty('--ui-scale', String(textScales[p.text_size ?? 'standard'] ?? 1))
+  root.style.setProperty('--ui-scale', String(textScaleForSize(p.text_size)))
   let light = !dark
   const tint = colors?.bg.slice(1)
   const rgb = tint && [0, 2, 4].map(i => parseInt(tint.slice(i, i + 2), 16))

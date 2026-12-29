@@ -1,5 +1,5 @@
 /* 共用表单和弹窗控件。限定在 Vue 窗口和管理子页内，主面板仍使用自己的按钮与排版。 */
-:where(#app, .meter-page, .day-tip) {
+:where(#app:not(.widget-root), .meter-page, .day-tip) {
   button,
   input,
   select,
