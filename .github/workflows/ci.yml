@@ -125,12 +125,14 @@ jobs:
           npm run package:mac
           cargo test --locked --manifest-path src-tauri/Cargo.toml
           cargo test --locked --manifest-path src-tauri/Cargo.toml pinned_cli_panel_then_dashboard -- --ignored
+      - name: Exercise packaged window and native dashboard with isolated usage
+        run: node scripts/test-macos-dashboard.mjs
       - name: Check dashboard startup and device selection in WebKit
         env:
           TOKENMETER_TEST_WEBKIT: "1"
         run: |
           npx playwright install webkit
-          npm test -- dashboard-startup.spec.ts device-sync.spec.ts
+          npm test -- dashboard-startup.spec.ts device-sync.spec.ts dashboard-session.spec.ts dashboard-trend.spec.ts dashboard-calendar.spec.ts
 
   # 保留分支保护使用的检查名。任何分片失败、取消或跳过时都不能报告成功。
   quality:

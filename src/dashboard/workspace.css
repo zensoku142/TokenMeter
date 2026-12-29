@@ -159,7 +159,8 @@ button { -webkit-app-region: no-drag; }
 .dash-velocity-model-val { font-variant-numeric:tabular-nums; white-space:nowrap; color:var(--readable-muted); }
 
 .dash-activity-col,.dash-quotas-col,.dash-work-col,.dash-attribution-col { display: flex; flex-direction: column; }
-.dash-activity-col { min-height:0; }
+/* 首次读到已保存的 2D 视图时直接应用目标高度，避免首帧后日格从指针下方移开。 */
+.dash-activity-col { min-height:0; transition-property:none; }
 .dash-activity-col[data-stage=flow] { min-height: 368px; }
 .dash-activity-col[data-stage=flow] .dash-heatmap-title-group { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 .dash-activity-controls { margin-left:auto; gap:7px; }
