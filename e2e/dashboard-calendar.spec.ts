@@ -70,16 +70,40 @@ test('3D 在实际柱面命中日期，旋转平移和重置不触发日志读�
   await page.locator('[data-view="3d"]').click()
   const canvas=page.locator('#dashSkylineCanvasHost canvas')
   await expect(canvas).toBeVisible()
-  const view=()=>canvas.evaluate(async el=>{
+  // 按同一个 Canvas 的完整像素比较。PNG 封装可能包含与视角无关的编码差异。
+  const capture=()=>canvas.evaluateHandle(async node=>{
+    await document.fonts.ready
     await new Promise(requestAnimationFrame)
     await new Promise(requestAnimationFrame)
-    return (el as HTMLCanvasElement).toDataURL()
+    const el=node as HTMLCanvasElement
+    // 高频读取放在一次性画布上，避免浏览器在拖拽途中切换实际图表的绘制后端。
+    const copy=document.createElement('canvas')
+    copy.width=el.width
+    copy.height=el.height
+    const pixels=copy.getContext('2d',{willReadFrequently:true})!
+    pixels.drawImage(el,0,0)
+    return pixels.getImageData(0,0,copy.width,copy.height)
   })
+  async function difference(reference:Awaited<ReturnType<typeof capture>>){
+    const actual=await capture()
+    const diff=await actual.evaluate((image,base)=>{
+      if(image.width!==base.width||image.height!==base.height)return {width:image.width,height:image.height}
+      let pixels=0,max=0
+      for(let i=0;i<image.data.length;i+=4){
+        let delta=0
+        for(let c=0;c<4;c++)delta=Math.max(delta,Math.abs(image.data[i+c]-base.data[i+c]))
+        if(delta>0){pixels++;max=Math.max(max,delta)}
+      }
+      return {pixels,max}
+    },reference)
+    await actual.dispose()
+    return diff
+  }
   const box=(await canvas.boundingBox())!
   const px=(r:number)=>box.x+box.width*r
   const py=(r:number)=>box.y+box.height*r
   await page.mouse.move(1,1)
-  const initial=await view()
+  const initial=await capture()
   await page.mouse.move(px(.6),py(.415))
   await expect(page.locator('#dashTooltip')).toContainText('8月11日')
   await page.mouse.click(px(.6),py(.415))
@@ -91,12 +115,14 @@ test('3D 在实际柱面命中日期，旋转平移和重置不触发日志读�
   await page.mouse.up()
   await page.mouse.move(1,1)
   await expect(page.locator('#dashDrawer')).not.toBeVisible()
-  const turned=await view()
-  expect(turned!==initial).toBeTruthy()
+  expect((await difference(initial)).pixels).toBeGreaterThan(0)
+  const turned=await capture()
   await canvas.press('Shift+ArrowUp')
-  expect((await view())!==turned).toBeTruthy()
+  expect((await difference(turned)).pixels).toBeGreaterThan(0)
   await canvas.press('0')
-  expect((await view())===initial).toBeTruthy()
+  await expect.poll(()=>difference(initial)).toEqual({pixels:0,max:0})
+  await turned.dispose()
+  await initial.dispose()
   await page.locator('[data-color=tool]').click()
   await expect(page.locator('#dashSkylineToolLegend')).toContainText('Claude')
   await page.locator('[data-view="2d"]').click()

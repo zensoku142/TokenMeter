@@ -455,7 +455,7 @@ export function createBridge(onVisibility?: (shown: boolean) => void) {
         ready = true
         if (!latest) status(t('正在读取本机用量…'))
         document.documentElement.classList.add('meter-ready')
-        void revealDashboard(current?.platform).catch(() => showError(t('刷新失败，请重试')))
+        void revealDashboard(current).catch(() => showError(t('刷新失败，请重试')))
       },
     },
     async getNativeMaterialState() {

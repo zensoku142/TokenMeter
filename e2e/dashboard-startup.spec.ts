@@ -236,6 +236,8 @@ test('Windows 显窗回执失败仍可读额度并重试，标题栏操作不穿
   await page.addInitScript(()=>document.addEventListener('readystatechange',()=>{
     if(document.readyState!=='interactive')return
     const w=window as any
+    // 同一个 WebKit 会在 Mac 上回放不带 platform 字段的 Windows 快照。
+    Object.defineProperty(navigator,'platform',{value:'MacIntel'})
     const invoke=w.__TAURI_INTERNALS__.invoke
     w.__TAURI_INTERNALS__.invoke=async(command:string,args:any)=>{
       const res=await invoke(command,args)
