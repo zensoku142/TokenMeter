@@ -549,7 +549,45 @@ test('widget switches quota and billing together across Codex profiles with the 
   expect(errors).toEqual([])
 })
 
-test('主页保留新版平台排序，同平台按账户顺序显示，关闭多账户仍能编辑档案', async ({page}) => {
+test('多账户可直接添加第二个 Codex，只有点连接才会启动 CC Switch', async ({page}, info) => {
+  const errors = await start(page, {appearance:{theme:'dark', cc_switch:true}})
+  await page.keyboard.press('Control+k')
+  await page.getByRole('button',{name:'添加账户',exact:true}).click()
+  await page.getByText('管理多账户').click()
+  const panel = page.locator('.meter-page')
+  await expect(panel.getByText('连接 CC Switch')).toHaveCount(0)
+  await page.evaluate(() => {
+    const w = window as any
+    const invoke = w.__TAURI_INTERNALS__.invoke
+    w.__TAURI_INTERNALS__.invoke = async (command:string,args:any) => {
+      if (command === 'connect_cc' || command === 'save_connection') {
+        w.calls.push({command,args})
+        if (command === 'connect_cc') throw 'CC_SWITCH_NOT_CONFIGURED'
+        return
+      }
+      return invoke(command,args)
+    }
+  })
+  await panel.getByLabel('启用多账户').check()
+  const connect = panel.getByRole('button',{name:'连接 CC Switch'})
+  await expect(connect).toBeVisible()
+  await page.screenshot({path:info.outputPath('multi.png'),animations:'disabled'})
+  await panel.getByRole('button',{name:'添加另一个账户 · Codex'}).click()
+  await expect(panel.getByLabel('显示名称')).toHaveValue('')
+  await panel.getByLabel('Codex 主目录').fill('C:/example/other-codex')
+  await panel.getByText('保存并连接').click()
+  await expect(page.locator('#meter-title')).toHaveText('多账户')
+  const calls = await page.evaluate(() => (window as any).calls.filter((c:any) =>
+    ['connect_cc','save_connection'].includes(c.command)))
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).toMatchObject({command:'save_connection',args:{provider:'codex',fields:{HOME:'C:/example/other-codex'}}})
+  expect(calls[0].args.accountId).toBeUndefined()
+  await connect.click()
+  await expect(page.locator('#widgetNotice')).toContainText('未找到 CC Switch 托管账户')
+  expect(errors).toEqual([])
+})
+
+test('主页保留新版平台排序，同平台按账户顺序显示，关闭多账户仍能编辑档案', async ({page}, info) => {
   const errors = await start(page, {connections:'profiles', display:{limitProviderOrder:'antigravity,codex'}})
   const tabs = page.locator('#homeLimits .home-limit-account')
   await expect(tabs).toHaveCount(3)
@@ -576,9 +614,16 @@ test('主页保留新版平台排序，同平台按账户顺序显示，关闭�
   await page.getByRole('button',{name:'添加账户',exact:true}).click()
   await expect(page.locator('.picker [data-entry=codex],.picker [data-entry=codex-team]')).toHaveCount(1)
   await page.getByText('管理多账户').click()
-  await expect(page.getByRole('button',{ name:'添加账户' })).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'添加另一个账户 · Codex'})).toHaveCount(1)
+  const show = page.getByLabel('Codex Team 显示')
+  await expect(show).toBeChecked()
+  await page.screenshot({path:info.outputPath('profiles.png'),animations:'disabled'})
+  await show.uncheck()
+  await expect(show).not.toBeChecked()
+  await show.check()
   await page.getByLabel('启用多账户').uncheck()
   await expect(page.locator('.meter-page')).toContainText('多账户已关闭')
+  await expect(show).toHaveCount(0)
   await page.locator('.meter-page').getByText('编辑',{exact:true}).click()
   await expect(name).toHaveValue('Codex Team')
   await page.keyboard.press('Control+,')

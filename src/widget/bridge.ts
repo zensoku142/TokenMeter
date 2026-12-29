@@ -2,9 +2,9 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { currentMonitor, getCurrentWindow, LogicalSize, PhysicalPosition } from '@tauri-apps/api/window'
-import { computed, shallowReactive, watch } from 'vue'
+import { computed, ref, shallowReactive, watch } from 'vue'
 import { version } from '../../package.json'
-import { accounts, applySurface, choose, config, dark, nativeMaterial, prefs, readings, refresh, rendered, tasksAvailable } from '../state'
+import { accounts, applySurface, choose, config, dark, nativeMaterial, option, prefs, readings, refresh, rendered, tasksAvailable } from '../state'
 import { t } from '../i18n'
 import { usePanelTray } from '../panelTray'
 import { defaultMotionReduction } from '../appearance'
@@ -70,6 +70,28 @@ export function restoreQuotaProvider(provider: string) {
   if (!Array.isArray(hidden) || !hidden.includes(provider)) return
   saveView({ hiddenLimitProviders: hidden.filter(id => id !== provider) })
   syncDisplay()
+}
+
+// 额度账户和多账户页共用同一套显示开关，包含旧版整个平台隐藏的情况。
+export function useAccountVisibility() {
+  const savedHidden = readView().hiddenLimitProviders
+  const hidden = ref(new Set<string>(Array.isArray(savedHidden) ? savedHidden : []))
+  function shown(a: Account) {
+    return a.pinned && !hidden.value.has(a.provider)
+  }
+  async function setPinned(a: Account, event?: Event) {
+    const next = !shown(a)
+    const input = event?.target as HTMLInputElement | undefined
+    if (a.pinned !== next && !await option(a, { pinned: next })) {
+      if (input) input.checked = !next
+      return
+    }
+    if (next && hidden.value.has(a.provider)) {
+      restoreQuotaProvider(a.provider)
+      hidden.value.delete(a.provider)
+    }
+  }
+  return { shown, setPinned }
 }
 
 // 共享原生端生成的匿名键，避免 Web Crypto 不可用时整窗初始化和采集一起中断。

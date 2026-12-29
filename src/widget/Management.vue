@@ -116,7 +116,7 @@ onBeforeUnmount(() => {
       </div>
       <TaskMonitor v-else-if="page === 'tasks'" ref="tasks" />
       <Settings v-else v-show="!ordering" :key="page + !!target.updates" :page="page" :updates="target.updates"
-        @edit="edit" @order-rings="orderRings" />
+        @edit="edit" @add="target.previous?.page === 'add' ? back() : open({ page: 'add' })" @order-rings="orderRings" />
       <RingOrder v-if="ordering" @close="back" />
     </section>
   </Teleport>

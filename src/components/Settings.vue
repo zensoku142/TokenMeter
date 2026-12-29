@@ -12,13 +12,15 @@ import { onMounted, ref, computed } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import { nativeDialog } from '../widget/management'
-import { Trash2 } from '@lucide/vue'
-import { accounts, config, dayKey, error, icon, name, notify, prefs, save } from '../state'
+import { useAccountVisibility } from '../widget/bridge'
+import { Plus, Trash2 } from '@lucide/vue'
+import { accounts, config, dayKey, error, icon, name, notify, prefs, providers, save } from '../state'
 import type { Preferences, Account } from '../types'
 
 const props = defineProps<{ page: string; updates?: boolean }>()
 const emit = defineEmits<{
-  edit: [account: Account]
+  edit: [account?: Account, provider?: string]
+  add: []
   orderRings: []
 }>()
 type Flag = { [K in keyof Preferences]-?: Preferences[K] extends boolean ? K : never }[keyof Preferences]
@@ -118,51 +120,75 @@ function update(key: keyof Preferences, event: Event) {
 }
 const tab = ref(props.updates ? 1 : 0)
 const systemTabs = ['数据存储', '更新与关于']
-// 关闭多账户或 CC Switch 后，仍可从这里编辑保留的档案，不重复展示已启用的账户。
-const inactiveProfiles = computed(() => config.value?.accounts.filter(a => a.profile && !accounts.value.includes(a)) ?? [])
+const connectedProviders = computed(() => [...new Set(accounts.value.map(a => a.provider))])
+// 停用的账户仍可编辑，只有启用中的账户能切换显示和刷新。
+const profiles = computed(() => config.value?.accounts.filter(a => a.profile) ?? [])
+const { shown, setPinned } = useAccountVisibility()
 </script>
 <template>
   <div class="settings-page">
     <Extensions v-if="page === 'pets'" pets />
     <RingAccounts v-else-if="page === 'rings'" @order-rings="emit('orderRings')" />
     <template v-else-if="page === 'multi'">
-      <p class="settings-note">{{ t('独立管理同一平台的多个连接，不修改默认连接或 CLI 登录。') }}</p>
       <section class="settings-page-card">
-        <label
-          v-for="[key, title, help] in [
-            ['multi', '启用多账户', '关闭后停止所有账户档案的采集与展示，保留已有配置。'],
-            ['cc_switch', '连接 CC Switch', '自动发现 CC Switch 账户。只采集开启“显示”的账户，断开后保留配置。'],
-          ]"
-          :key="key"
-          class="tm-ui-row settings-item"
-        >
+        <label class="tm-ui-row settings-item">
           <span class="settings-item-text">
-            <span class="settings-item-title">{{ t(title) }}</span>
-            <small class="settings-item-desc">{{ t(help) }}</small>
+            <span class="settings-item-title">{{ t('启用多账户') }}</span>
+            <small class="settings-item-desc">{{ t('同时查看同一平台上个人和工作账户的额度，不会切换命令行登录。') }}</small>
           </span>
-          <input
-            class="tm-ui-checkbox settings-switch"
-            type="checkbox"
-            :checked="!!prefs[key as Flag]"
-            :disabled="key === 'cc_switch' && !prefs.multi"
-            @change="save({ [key]: !prefs[key as Flag] })"
-          />
+          <input class="tm-ui-checkbox settings-switch" type="checkbox" :checked="prefs.multi" @change="save({ multi: !prefs.multi })" />
         </label>
-        <template v-if="prefs.multi && prefs.cc_switch">
-          <small>{{ t('连接将为 CC Switch 启用仅本机可用的调试端口，查询其托管账户额度。') }}</small>
-          <button class="tm-ui-button push" :disabled="connecting" @click="connectCC">
-            {{ t('连接 CC Switch') }}
-          </button>
+        <small v-if="prefs.multi && profiles.length">{{ t('关闭后，其他账户会隐藏并暂停刷新，默认账户不受影响。') }}</small>
+      </section>
+      <section v-if="prefs.multi" class="settings-page-card">
+        <button v-if="!connectedProviders.length" class="main-view-link" @click="emit('add')">
+          <Plus aria-hidden="true" /><span class="main-view-link-title">{{ t('添加第一个账户') }}</span>
+          <span class="main-view-link-meta">{{ t('选择平台') }}</span>
+        </button>
+        <template v-else>
+          <h2>{{ t('添加另一个账户') }}</h2>
+          <p>{{ t('选择平台，填写另一个账户的登录信息。原账户会保留。') }}</p>
+          <div class="row">
+            <button v-for="id in connectedProviders" :key="id" class="tm-ui-button"
+              :aria-label="t('添加另一个账户') + ' · ' + providers[id]" @click="emit('edit', undefined, id)">
+              <img class="logo" :class="id" :src="icon(id)" alt="" />{{ providers[id] }}<Plus aria-hidden="true" />
+            </button>
+          </div>
         </template>
       </section>
-      <section v-if="inactiveProfiles.length" class="settings-page-card">
-        <h2 class="settings-group-header">{{ t('账户档案') }}</h2>
-        <p v-if="!prefs.multi">{{ t('多账户已关闭，已有配置已保留。') }}</p>
-        <div v-for="a in inactiveProfiles" :key="a.id" class="row">
-          <img class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />
-          <span class="clip space" :title="name(a)">{{ name(a) }}</span>
-          <button class="link push" @click="emit('edit', a)">{{ t('编辑') }}</button>
+      <section v-if="profiles.length" class="settings-page-card">
+        <div class="between">
+          <h2>{{ t('其他账户') }} · {{ profiles.length }}</h2>
+          <small v-if="prefs.multi">{{ t('显示并自动刷新') }}</small>
         </div>
+        <p v-if="!prefs.multi">{{ t('多账户已关闭，已有配置已保留。') }}</p>
+        <div v-for="a in profiles" :key="a.id" class="row">
+          <img class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />
+          <div class="settings-item-text">
+            <span class="clip" :title="name(a)">{{ name(a) }}</span>
+            <small v-if="a.fields.CC_SWITCH_ACCOUNT_ID">CC Switch</small>
+          </div>
+          <button class="link" @click="emit('edit', a)">{{ t('编辑') }}</button>
+          <input v-if="accounts.includes(a)" class="tm-ui-checkbox settings-switch" type="checkbox"
+            :aria-label="name(a) + ' ' + t('显示')" :title="t('显示并自动刷新')" :checked="shown(a)" @change="setPinned(a, $event)" />
+          <small v-else>{{ t('已暂停') }}</small>
+        </div>
+      </section>
+      <section v-if="prefs.multi" class="settings-page-card">
+        <label class="tm-ui-row settings-item">
+          <span class="settings-item-text">
+            <span class="settings-item-title">{{ t('自动导入 CC Switch 账户（可选）') }}</span>
+            <small class="settings-item-desc">{{ t('启动时导入托管的 Codex 账户，新账户默认隐藏。') }}</small>
+          </span>
+          <input class="tm-ui-checkbox settings-switch" type="checkbox" :checked="prefs.cc_switch"
+            @change="save({ cc_switch: !prefs.cc_switch })" />
+        </label>
+        <template v-if="prefs.cc_switch">
+          <small>{{ t('连接会开启仅限本机访问的调试端口。要查询额度，请打开对应账户的“显示并自动刷新”。') }}</small>
+          <button class="tm-ui-button push" :disabled="connecting" @click="connectCC">
+            {{ t(connecting ? '正在连接…' : '连接 CC Switch') }}
+          </button>
+        </template>
       </section>
     </template>
     <template v-else>

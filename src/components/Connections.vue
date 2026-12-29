@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import { nativeDialog } from '../widget/management'
-import { readView } from '../widget/display'
-import { restoreQuotaProvider } from '../widget/bridge'
+import { restoreQuotaProvider, useAccountVisibility } from '../widget/bridge'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open as pick } from '@tauri-apps/plugin-dialog'
@@ -20,7 +19,6 @@ import {
   name,
   message,
   notify,
-  option,
   prefs,
   providers,
   platformEntries,
@@ -194,8 +192,7 @@ function matches(a: Account) {
     .split(/\s+/)
     .every((word) => terms.includes(word))
 }
-const savedHidden = readView().hiddenLimitProviders
-const hidden = ref(new Set<string>(Array.isArray(savedHidden) ? savedHidden : []))
+const { shown, setPinned } = useAccountVisibility()
 const rows = computed(() => {
   if (!props.choosing) return platformEntries.value.filter(a => accounts.value.includes(a) && matches(a))
   // 普通添加只提供未连接的平台，新增同平台档案时每个平台只列一次。
@@ -206,9 +203,6 @@ const rows = computed(() => {
     return matches({ ...a, name: '' })
   })
 })
-function shown(a: Account) {
-  return a.pinned && !hidden.value.has(a.provider)
-}
 const selected = ref('')
 const list = ref<HTMLElement>()
 const cancelButton = ref<HTMLButtonElement>()
@@ -267,6 +261,9 @@ function handleListKey(e: KeyboardEvent) {
   }
 }
 const formLocal = computed(() => ['codex', 'cursor', 'claude', 'antigravity'].includes(provider.value))
+// 只改名称仍可能读到相同的本机登录，添加同平台账户时直接展示凭据和路径。
+const anotherLocal = computed(() => formLocal.value && !current.value && prefs.value.multi &&
+  accounts.value.some(a => a.provider === provider.value && !a.fields.CC_SWITCH_ACCOUNT_ID))
 const verifyOnSave = computed(() => ['openai', 'trae', 'qoder'].includes(provider.value))
 const builtIn = computed(() => !!current.value?.fields.CC_SWITCH_ACCOUNT_ID)
 const endpoints: Record<string, string> = {
@@ -282,18 +279,6 @@ const formPinned = computed(() =>
 const headings: Record<string, string> = {
   API_KEY: 'API Key（可选）',
   API_PLATFORM_PH: 'api-platform_ph',
-}
-async function setPinned(a: Account, event?: Event) {
-  const next = !shown(a)
-  const input = event?.target as HTMLInputElement | undefined
-  if (a.pinned !== next && !await option(a, { pinned: next })) {
-    if (input) input.checked = !next
-    return
-  }
-  if (next && hidden.value.has(a.provider)) {
-    restoreQuotaProvider(a.provider)
-    hidden.value.delete(a.provider)
-  }
 }
 function resetSelection() {
   selected.value = ''
@@ -382,7 +367,7 @@ onMounted(() => {
   provider.value = account?.provider || props.editor.provider || ''
   title.value = account?.name || ''
   fields.value = { ...account?.fields }
-  advanced.value = !!account
+  advanced.value = !!account || anotherLocal.value
 })
 onBeforeUnmount(cancel)
 </script>
@@ -394,7 +379,9 @@ onBeforeUnmount(cancel)
     </div>
     <section class="settings-page-card account-fields">
       <h2 class="settings-group-header">{{ formLocal ? t('本机登录') : providers[provider] + ' ' + t('凭据') }}</h2>
-      <p v-if="formLocal">{{ builtIn ? 'CC Switch' : t(hints[provider]) }}</p>
+      <p v-if="anotherLocal && provider === 'codex'">{{ t('请选择另一个账户已登录的 Codex 主目录。留空会读取本机默认登录。') }}</p>
+      <p v-else-if="anotherLocal">{{ t('请指定另一个账户的凭据或路径。只改显示名称仍可能读到原账户。') }}</p>
+      <p v-else-if="formLocal">{{ builtIn ? 'CC Switch' : t(hints[provider]) }}</p>
       <p v-else-if="['nayuto', 'qoder'].includes(provider)">{{ t(hints[provider]) }}</p>
       <button
         v-if="['claude', 'antigravity', 'openai', 'workbuddy', 'trae', 'qoder'].includes(provider)"
