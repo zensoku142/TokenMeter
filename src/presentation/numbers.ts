@@ -1,7 +1,6 @@
 // 让主窗、大窗和额度卡共用一套可中断的数字过渡。调用方仍控制何时结算或隐藏。
 const flight = 650
 export const duration = flight + 250
-export const normalize = (mode: unknown) => mode === 'count' ? 'count' : 'roll'
 const running = new WeakMap<HTMLElement, { finish: () => void; value?: number; letters?: Letter[] }>()
 export const currentCountValue = (node: HTMLElement) => running.get(node)?.value
 
@@ -257,26 +256,4 @@ export function beginRoll(node: HTMLElement, from: string, to: string, increasin
   }
   running.set(node, { letters: retained, finish })
   return finish
-}
-
-export function beginDigitRoll(el: HTMLElement, from: string, to: string, increasing: boolean) {
-  const ink = measureInk(el)
-  const animations: Animation[] = []
-  let first = 0
-  while (first < to.length && to[first] === from[first]) first++
-  for (let i = first; i < to.length; i++) {
-    const pair = el.children[i + 1] as HTMLElement
-    pair.style.setProperty('--prior', from[i])
-    const delay = (i - first) * 150 / Math.max(1, to.length - first - 1)
-    for (const glyph of pair.children) {
-      const outgoing = glyph === pair.firstElementChild
-      const points = initial.map(({ offset, y, alpha }) => {
-        const dy = (increasing ? 1 : -1) * .59375 * ink * ((outgoing ? 0 : 1) - y)
-        const opacity = outgoing ? 1 - alpha : alpha
-        return { offset, opacity, transform: `translateY(${dy}em) scale(${.3984375 + .6015625 * opacity})` }
-      })
-      animations.push(glyph.animate(points, { delay, duration: flight, fill: 'both' }))
-    }
-  }
-  return () => animations.forEach(a => a.cancel())
 }

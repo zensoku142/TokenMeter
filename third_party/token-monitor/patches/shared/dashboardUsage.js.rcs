@@ -1,5 +1,0 @@
-d42 2
-a43 3
-    // TokenMeter 的回退来源没有会话计时，只累计实测值，完全缺失时保留空值。
-    const sum = (field) => rows.some(row => Number.isFinite(row?.[field]))
-      ? rows.reduce((total, row) => total + Math.max(0, n(row?.[field])), 0)

@@ -43,10 +43,6 @@ export function resolveEffectiveFontSettings(settings: { interfaceFontFamily?: s
   return { interfaceFont, displayFont: chosen === DEFAULT_DISPLAY_FONT ? chinese + chosen : chosen || interfaceFont }
 }
 
-export function normalizeTextSize(value: unknown) {
-  return value === 'larger' || value === 'largest' ? value : 'standard'
-}
-
 export function textScaleForSize(value: unknown) {
   return value === 'larger' ? 1.1 : value === 'largest' ? 1.2 : 1
 }

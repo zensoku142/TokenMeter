@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { brandMark } from '../presentation/marks'
+import { modelBrand } from '../presentation/brandColors'
+import { seriesColor } from './series'
 import { useView } from './view'
-const {prefs,velocity,word,compact,save,current,liveCount}=useView()
+const {prefs,velocity,word,compact,save,liveCount}=useView()
 const sample=computed(()=>velocity.value?.sample)
 const speed=computed(()=>prefs.value?.tokenRateMode==='speed')
 const live=computed(()=>liveCount.value>0||!!sample.value&&!sample.value.idle)
@@ -10,10 +13,21 @@ const status=computed(()=>liveCount.value?word('fleet.activeAgents',{count:liveC
 function value(row:{speed:number;burn:number},useSpeed=speed.value) {
   return useSpeed?String(Math.round(row.speed*10)/10):compact(row.burn)
 }
-const models=computed(()=>sample.value?.devices.flatMap(d=>d.models).map(row=>{
-  const provider=Object.keys(current.value?.clientModels||{}).find(key=>current.value?.clientModels?.[key]?.[row.model])
-  return {...row,provider:provider||(/claude/i.test(row.model)?'claude':/gemini/i.test(row.model)?'gemini':'codex')}
-})||[])
+const models=computed(()=>{
+  const key=speed.value?'speed':'burn'
+  const totals=new Map<string,{model:string;speed:number;burn:number}>()
+  // 不同工具可同时使用同一型号。大窗按型号展示合计，排序跟随当前速率单位。
+  for(const device of sample.value?.devices||[])for(const row of device.models){
+    if(!row.model||row[key]<=0)continue
+    const total=totals.get(row.model)
+    if(total){
+      total.speed+=row.speed
+      total.burn+=row.burn
+    }else totals.set(row.model,{...row})
+  }
+  return [...totals.values()].sort((a,b)=>b[key]-a[key]||a.model.localeCompare(b.model))
+    .map(row=>({...row,mark:brandMark(modelBrand(row.model),'model')}))
+})
 const plot=computed(()=>{
   const latest=sample.value?.at
   if(!latest)return
@@ -68,8 +82,9 @@ const plot=computed(()=>{
       </div>
     </div>
     <div id="dashVelocityModels" class="dash-velocity-models">
-      <div v-for="model in models" :key="model.model" class="dash-velocity-model">
-        <span class="row-icon model-icon" :class="'row-icon-'+model.provider"></span>
+      <div v-for="model in models" :key="model.model" class="dash-velocity-model" :data-model="model.model">
+        <span v-if="model.mark" class="row-icon model-icon" v-bind="model.mark"></span>
+        <span v-else class="dash-bd-swatch" :style="{background:seriesColor(model.model,'model')}" />
         <span class="dash-velocity-model-label"><span class="dash-velocity-model-name">{{ model.model }}</span></span>
         <span class="dash-velocity-model-val">{{ value(model) }} {{ speed?'tok/s':'TPM' }}</span>
       </div>

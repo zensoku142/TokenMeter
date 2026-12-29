@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { brandMark } from '../presentation/marks'
 import { computed, nextTick, onActivated, onDeactivated, ref, shallowRef, watch } from 'vue'
 import { useView } from './view'
 import { useLines } from '../presentation/flow'
@@ -191,14 +192,14 @@ onDeactivated(()=>{
                 <SessionMark v-if="n.session" :row="n.session"/>
                 <span v-else-if="col.kind==='device'" class="device-kind-icon" :class="'device-kind-'+n.icon"/>
                 <span v-else-if="n.detail.kind==='workspace'" class="topo-folder"/>
-                <span v-else class="row-icon" :class="['row-icon-'+n.icon,{'dash-session-brand':col.kind==='endpoint'}]"/>
+                <span v-else class="row-icon" v-bind="brandMark(n.icon,n.detail.kind==='model'?'model':'tool')" :class="{'dash-session-brand':col.kind==='endpoint','model-icon':n.detail.kind==='model'}"/>
                 <span class="topo-node-title">{{ n.name }}</span>
               </span>
               <span class="topo-node-val">{{ compact(n.value) }}</span>
             </span>
             <span class="topo-node-sub">
               <span v-if="n.detail.kind==='workspace'" class="topo-tools">
-                <span v-for="id of tools(n).slice(0,3)" :key="id" class="row-icon" :class="'row-icon-'+id"/>
+                <span v-for="id of tools(n).slice(0,3)" :key="id" class="row-icon" v-bind="brandMark(id)"/>
                 <span v-if="tools(n).length>3">+{{ tools(n).length-3 }}</span>
               </span>
               <span v-else-if="n.speed" class="topo-node-sub-text"><span class="topo-live-rate">{{ n.note }}</span></span>
@@ -237,7 +238,7 @@ onDeactivated(()=>{
               <span>{{ [selected.note,selected.session.owner.reasoningEffort].filter(Boolean).join(' · ') }}</span>
               <span v-if="groupHint(selected.session)">{{ groupHint(selected.session) }}</span>
             </div>
-            <ContextMeter :row="selected.session.owner" detail/>
+            <ContextMeter v-if="!selected.session.review" :row="selected.session.owner" detail/>
           </template>
           <div v-for="[id,value] of sources" :key="id" class="tt-flow-source">
             <i :style="{backgroundColor:color(id)}"></i><span>{{ brands[id]?.name||id }}</span>

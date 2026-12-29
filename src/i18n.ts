@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import messages from './messages.json'
+import messages from './messages.json' with { type: 'json' }
 
 export const locale = ref('system')
 export const languageTag = computed(() =>

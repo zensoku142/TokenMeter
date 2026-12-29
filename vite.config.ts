@@ -1,27 +1,8 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import { compactMessages } from './scripts/compact-messages'
-import { prepareRenderer } from './scripts/monitor-renderer'
 
 export default defineConfig({
-  plugins: [vue(), {
-    name: 'token-monitor-renderer',
-    async config() {
-      return { resolve: { alias: { '@monitor': await prepareRenderer() } } }
-    },
-    transform(code, id) {
-      if (!id.includes('/token-monitor/src/')) return
-      // 兼容包只转换 JS 的选择器。CSS 同时匹配原生状态和旧 WebView 使用的类名。
-      if (id.endsWith('.css') && code.includes(':popover-open'))
-        return code.replaceAll(':popover-open', ':is(:popover-open, .\\:popover-open)')
-      if (id.endsWith('/electron/renderer/i18n.js'))
-        code = compactMessages(code, this.parse)
-      // 原版 UMD 同时支持 Node 和浏览器。只给它绑定 WebView 环境，防止 esbuild
-      // 把整段仪表盘打成 CommonJS 并尝试在浏览器中 require 本机模块。
-      if (id.endsWith('.js'))
-        return 'const module = undefined, require = undefined;\n' + code
-    },
-  }],
+  plugins: [vue()],
   clearScreen: false,
   // 桌宠构建会持续生成大量图像和压缩包，不参与前端热更新或依赖扫描。
   server: {

@@ -8,7 +8,7 @@ import Skyline from './Skyline.vue'
 import { calendar } from './calendar'
 import { overviewDay } from '../overview'
 
-const {prefs,word,save,clock,records,lang,compact}=useView()
+const {feedback,prefs,word,save,clock,records,lang,compact}=useView()
 const activeView=computed(()=>prefs.value?.dashboardStageView||'flow')
 const metric=computed(()=>prefs.value?.dashboardHeatmapMetric==='tokens'?'tokens':'cost')
 const grid=computed(()=>calendar(records.value?.daily||[],overviewDay(new Date(clock.value)),metric.value,lang.value,
@@ -35,7 +35,7 @@ const modes={flow:'flow','3d':'activity3d','2d':'activity2d'}
         </Segment>
       </div>
     </div>
-    <div id="meterFlowPending" class="dash-empty" hidden></div>
+    <div id="meterFlowPending" class="dash-empty" :hidden="!feedback.pending">{{ feedback.pending }}</div>
     <KeepAlive>
       <Topology v-if="activeView==='flow'"/>
     </KeepAlive>

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { dashboardUsage, panelUsage } from './usage-fixture'
 import { monitorFixture } from './monitor-fixture'
 import { decodeThemeCode, encodeThemeCode, mergeThemeColors } from '../src/presentation/palette'
 
@@ -225,8 +226,8 @@ async function expectDashboardShortcut(page: Page) {
 async function expectNoDetailCalls(page: Page) {
   expect(await page.evaluate(() => (window as any).calls
     .filter((c:any)=>['dashboard_session','save_subscriptions'].includes(c.command)))).toEqual([])
-  expect(await page.evaluate(() => ['getSessionDetail','getAllTimeSessions','getDashboardHistory','saveSubscriptions']
-    .filter(name=>name in (window as any).tokenMonitor))).toEqual([])
+  expect(await page.evaluate(() => Object.getOwnPropertyNames(window)
+    .filter(name=>name==='tokenMonitor'||name.startsWith('TokenMonitor')))).toEqual([])
   await expect(page.locator('#session-detail,#breakdown,#trendsPanel,#subscriptionsPanel,#subscriptionEditorHost,#trendCollectionInput,#modelAliasesAccountGroup,#resetClientDisplayOrderButton')).toHaveCount(0)
 }
 
@@ -300,23 +301,23 @@ test('widget replaces a same-day startup preview once and keeps live totals',asy
 test('widget daily summaries and the full dashboard agree for every period', async ({page}) => {
   await page.clock.setFixedTime(new Date('2026-12-26T08:00:00Z'))
   await page.addInitScript({content:'('+monitorFixture.toString()+')();if(!location.hash)('+widgetFixture.toString()+')()'})
-  const usage = () => page.evaluate(async () => {
-    const stats = await (window as any).tokenMonitor.getStats({streamCache:true})
-    const totals = Object.fromEntries(Object.entries(stats.periods).map(([period, value]:[string,any]) => [
+  function usage(stats: Awaited<ReturnType<typeof panelUsage>>) {
+    const totals = Object.fromEntries(Object.entries(stats.periods).map(([period, value]) => [
       period, [value.totalTokens, Math.round(value.costUsd*1e6), value.cacheReadTokens, value.cacheWriteTokens, value.outputTokens],
     ]))
-    return {totals, sessions:Object.keys(stats.periods.allTime.sessions).length, preview: !!stats.historyPreview}
-  })
+    return {totals, sessions:Object.keys(stats.periods.allTime.sessions).length, preview: 'historyPreview' in stats}
+  }
   await page.goto('/index.html#dashboard')
   // 分片首次打开大窗还要编译 Vue 模块。先确认挂载，再单独验证数字滚动后的最终文本。
   await expect(page.locator('html')).toHaveClass(/meter-ready/)
   await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
-  const dashboard = await usage()
+  const dashboard = usage((await dashboardUsage(page)).stats)
+  expect(dashboard.preview).toBe(true)
   expect(dashboard.sessions).toBeGreaterThan(0)
   await page.goto('/')
   await showHome(page)
   await expect(page.locator('#totalTokens')).toHaveText('108,649,564')
-  const panel = await usage()
+  const panel = usage(await panelUsage(page))
   expect(Object.keys(panel.totals).sort()).toEqual(['allTime','last30','last7','month','today','week','year','yesterday'])
   expect(panel.totals).toEqual(dashboard.totals)
   expect(panel.sessions).toBe(0)
@@ -2103,44 +2104,51 @@ test('widget background picker applies a local PNG, saves opacity and restores t
 })
 
 test('widget reuses the live snapshot, reprices on change and discards a delayed old scan', async ({page}) => {
+  await page.clock.install()
   const errors = await start(page)
   await showHome(page)
   const cost = page.locator('#cost')
   await expect(cost).toContainText('$55.97')
   const scans = () => page.evaluate(()=>(window as any).calls.filter((c:any)=>c.command==='dashboard_snapshot').length)
   const before = await scans()
-  await page.evaluate(async () => {
+  // 跨过一次真实的 15 秒轮询，命中缓存时不应再向原生层读快照。
+  await page.clock.fastForward(15100)
+  expect(await scans()).toBe(before)
+  await page.evaluate(() => {
     const w = window as any
-    await w.tokenMonitor.getStats({streamCache:true})
     w.snapshot.groups[0].priced_usd += 10
     w.send('prices-changed')
   })
   await expect(cost).toContainText('$65.97')
   expect(await scans()).toBe(before+1)
-  const after = await page.evaluate(async () => {
+  await page.evaluate(() => {
     const w = window as any
     const backend=w.__TAURI_INTERNALS__
     const invoke=backend.invoke
-    let release:()=>void
-    const gate=new Promise<void>(resolve=>release=resolve)
     let first=true
     backend.invoke=async (name:string,args:unknown)=>{
-      const delayed = name==='dashboard_snapshot'&&first
-      if(delayed) first=false
+      if (name!=='dashboard_snapshot'||!first) return invoke(name,args)
+      first=false
       const res=await invoke(name,args)
-      if(delayed)await gate
+      await new Promise<void>(resolve=>{ w.releaseOldScan=resolve })
       return res
     }
-    const prev=w.tokenMonitor.scanFullUsage()
-    await Promise.resolve()
-    w.snapshot.groups[0].priced_usd+=2
-    await w.tokenMonitor.scanFullUsage()
-    release!()
-    await prev
-    return (await w.tokenMonitor.getStats({streamCache:true})).periods.today.costUsd
+    w.send('dashboard-usage')
   })
-  expect(after).toBeCloseTo(67.97)
+  await page.waitForFunction(()=>!!(window as any).releaseOldScan)
+  await page.evaluate(() => {
+    const w = window as any
+    w.snapshot.groups[0].priced_usd+=2
+    w.send('dashboard-usage')
+  })
   await expect(cost).toContainText('$67.97')
+  await page.evaluate(async () => {
+    ;(window as any).releaseOldScan()
+    await new Promise(requestAnimationFrame)
+  })
+  await page.clock.fastForward(15100)
+  await expect(cost).toContainText('$67.97')
+  expect(await scans()).toBe(before+3)
   expect(errors).toEqual([])
 })
 
@@ -2212,7 +2220,7 @@ test('widget honors system motion, count up and explicit reduce motion', async (
   await expect(motion('off')).toBeChecked()
   await expect.poll(()=>page.evaluate(()=>(window as any).sample.reduce_motion)).toBe('off')
   await page.locator('#tokenNumberAnimationInput').selectOption('count',{force:true})
-  await expect.poll(()=>page.evaluate(async ()=>(await (window as any).tokenMonitor.getSettings()).tokenNumberAnimation)).toBe('count')
+  await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('tokenmeter.widget')||'{}').tokenNumberAnimation)).toBe('count')
   await page.locator('#settingsPageBack').click()
   await page.locator('#settingsButton').click()
   await page.locator('#periodTabs [data-period=allTime]').click()
@@ -2340,7 +2348,7 @@ test('widget ignores late blur on return and resumes once after a native minimiz
     await frame()
     const restored = watching()
     w.send('tauri://blur')
-    await w.tokenMonitor.close()
+    document.getElementById('closeButton')!.click()
     w.send('panel-hidden')
     resolve(false)
     await frame()

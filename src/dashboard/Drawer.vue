@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { brandMark } from '../presentation/marks'
 import { computed,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch } from 'vue'
-import { brands } from '../presentation/brandColors'
+import { brands, modelBrand } from '../presentation/brandColors'
+import { t } from '../i18n'
 import { useView } from './view'
-import { attributed, cachePercent, contextValue, topName } from './sessions'
+import { attributed, cachePercent, contextValue } from './sessions'
 import Segment from './Segment.vue'
 import { shortDate } from './calendar'
 import { seriesColor } from './series'
@@ -11,7 +13,6 @@ const {drawer,stats,devices,period,current,records,sessions,title,sessionName,gr
 const panel=ref<HTMLElement>()
 const body=ref<HTMLElement>()
 const stack=ref<'client'|'model'>('client')
-let trigger:HTMLElement|null=null
 const session=computed(()=>drawer.value?.kind==='session'?sessions.value.find(s=>s.key===drawer.value!.id):undefined)
 const member=ref('')
 let previousScroll=0
@@ -81,7 +82,7 @@ const parts=computed(()=>{
     const tool=kind==='tool'
     const tools=tool?{[id]:p.clients[id]}:Object.fromEntries(Object.entries(p.clientModels||{}).flatMap(([k,v])=>v[id]?[[k,v[id]]]:[]))
     if(!Object.hasOwn(tool?p.clients:p.models,id))return
-    return {...details,name:tool?brands[id]?.name||id:id,icon:tool?id:topName(tools),
+    return {...details,name:tool?brands[id]?.name||id:id,icon:tool?id:modelBrand(id),
       sub:word(tool?'stack.client':'stack.model'),tools,models:tool?p.clientModels?.[id]||{}:{[id]:p.models[id]},
       tokens:(tool?p.clients:p.models)[id],cost:(tool?p.clientCosts:p.modelCosts)[id]||0,
       read:(tool?p.clientCacheReads:p.modelCacheReads)[id]||0,write:(tool?p.clientCacheWrites:p.modelCacheWrites)[id]||0,
@@ -135,7 +136,7 @@ const price=computed(()=>{
   return [text.slice(digits),text.slice(0,digits).trim()]
 })
 const context=computed(()=>{
-  const row=single.value||session.value?.owner
+  const row=single.value||(session.value?.review?undefined:session.value?.owner)
   return row?contextValue(row,prefs.value?.sessionContextMetric,clock.value):null
 })
 const members=computed(()=>{
@@ -146,6 +147,16 @@ const members=computed(()=>{
 const latest=computed(()=>{
   const time=session.value?.last
   return time?new Date(time).toLocaleDateString(lang.value,{year:'numeric',month:'long',day:'numeric'}):''
+})
+const drawerIcon=computed(()=>{
+  const item=drawer.value
+  if(item?.kind==='machine'){
+    const type=devices.value.find(d=>d.deviceId===item.id)?.deviceKind||'desktop'
+    return {class:'device-kind-icon device-kind-'+type}
+  }
+  if(item?.kind==='workspace')return {class:'topo-folder'}
+  const mark=brandMark(parts.value?.icon,item?.kind==='model'?'model':'tool')
+  return mark && {...mark,class:['row-icon',mark.class]}
 })
 const attributedView=computed(()=>drawer.value?.kind==='tool'||drawer.value?.kind==='model')
 const related=computed(()=>{
@@ -174,16 +185,16 @@ const machines=computed(()=>{
   })
 })
 function percent(n:number,total=parts.value?.tokens||0){return (total?n*100/total:0).toFixed(1)+'%'}
+function scale(n:number,total=parts.value?.tokens||0){return 'scaleX('+(total?n/total:0)+')'}
 function time(stamp:string) {return stamp?new Date(stamp).toLocaleTimeString(lang.value,{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}):'—'}
 function close(){
   drawer.value=undefined
 }
-watch(drawer,async (next,prior)=>{
+watch(drawer,async next=>{
   member.value=''
   const el=panel.value
   if(!el)return
   if(next){
-    if(!prior)trigger=document.activeElement as HTMLElement
     stack.value='client'
     await nextTick()
     if(drawer.value!==next)return
@@ -191,8 +202,6 @@ watch(drawer,async (next,prior)=>{
     body.value!.scrollTop=0
   }else{
     el.hidePopover()
-    if(trigger?.isConnected)trigger.focus({preventScroll:true})
-    trigger=null
   }
 })
 watch(()=>stats.value?.historyRevision,()=>{if(drawer.value&&!parts.value)close()})
@@ -209,10 +218,10 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside))
       aria-modal="false" :data-kind="drawer?.kind==='tool'?'client':drawer?.kind" popover="manual">
       <div class="dash-drawer-head">
         <div class="dash-drawer-identity">
-          <span v-if="drawer?.kind!=='day'" id="dashDrawerIcon" class="dash-drawer-icon" :class="parts?.icon?'row-icon row-icon-'+parts.icon:drawer?.kind==='workspace'?'topo-folder':'device-kind-icon'"></span>
+          <span v-if="drawer?.kind!=='day'" id="dashDrawerIcon" class="dash-drawer-icon" v-bind="drawerIcon"></span>
           <div class="dash-drawer-titles"><h3 id="dashDrawerTitle">{{ parts?.name }}</h3><div id="dashDrawerSubtitle">{{ parts?.sub }}</div></div>
         </div>
-        <button id="dashDrawerClose" autofocus class="icon-button" @click="close">×</button>
+        <button id="dashDrawerClose" autofocus class="icon-button" :aria-label="t('关闭')" @click="close">×</button>
       </div>
       <div id="dashDrawerBody" ref="body" class="dash-drawer-body">
         <template v-if="parts&&drawer?.kind==='day'">
@@ -230,7 +239,7 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside))
             <h4 class="dash-drawer-section-title">{{ word('stack.'+(drawer.axis||'client')) }}</h4>
             <div class="dash-bd-row" v-for="entry of rows.filter(row=>row.value>0)" :key="entry.id">
               <span class="dash-bd-name"><i class="tt-dot" :style="{background:entry.color}"></i><span class="dash-bd-name-text">{{ entry.label }}</span></span>
-              <span class="dash-bd-bar-bg"><span class="dash-bd-bar-fill" :style="{backgroundColor:entry.color,width:percent(entry.value)}"/></span>
+              <span class="dash-bd-bar-bg"><span class="dash-bd-bar-fill" :style="{backgroundColor:entry.color,transform:scale(entry.value)}"/></span>
               <span class="dash-bd-val">{{ compact(entry.value) }}</span><span></span>
             </div>
           </div>
@@ -286,9 +295,9 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside))
               <button class="dash-drawer-member-row" :data-drawer-member-idx="i" @click="inspectMember(r.sessionId)">
                 <span class="dash-member-info">
                   <span class="dash-drawer-member-title">{{ sessionName(r) }}</span>
-                  <span v-if="session.review">{{ r.projectLabel }}</span>
+                  <span v-if="session.review" class="dash-member-project">{{ r.projectLabel }}</span>
                   <span class="dash-member-activity">{{ time(r.lastUsedAt) }}
-                    <span><i :style="{width:percent(r.totalTokens,maxMember),background:seriesColor(r.client,'client')}"/></span>
+                    <span><i :style="{transform:scale(r.totalTokens,maxMember),background:seriesColor(r.client,'client')}"/></span>
                   </span>
                 </span>
                 <span>{{ compact(r.totalTokens) }}</span><span class="dash-drawer-member-cost">{{ r.unpricedTokens&&!r.costUsd?'—':money(r.costUsd) }}</span>
@@ -308,7 +317,7 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside))
                 :data-related-kind="attributedView?(entry.kind==='tool'?'client':'model'):undefined"
                 @click="attributedView&&(drawer={kind:entry.kind,id:entry.id})">
                 <span class="dash-bd-name"><i :style="{backgroundColor:entry.color}"/><span class="dash-bd-name-text">{{ entry.label }}</span></span>
-                <span class="dash-bd-bar-bg"><span class="dash-bd-bar-fill" :style="{width:percent(entry.value),backgroundColor:entry.color}"/></span>
+                <span class="dash-bd-bar-bg"><span class="dash-bd-bar-fill" :style="{transform:scale(entry.value),backgroundColor:entry.color}"/></span>
                 <span class="dash-bd-val">{{ compact(entry.value) }}</span><span class="dash-bd-pct">{{ percent(entry.value) }}</span>
               </component>
             </section>
@@ -316,7 +325,7 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside))
               <h4>{{ word('work.devices') }}</h4>
               <div v-for="d of machines" :key="d.id" class="dash-bd-row">
                 <span class="dash-bd-name"><span class="device-kind-icon" :class="'device-kind-'+d.icon"/><span class="dash-bd-name-text">{{ d.name }}</span></span>
-                <span class="dash-bd-bar-bg"><span class="dash-bd-bar-fill" :style="{width:percent(d.tokens),backgroundColor:'currentColor'}"/></span>
+                <span class="dash-bd-bar-bg"><span class="dash-bd-bar-fill" :style="{transform:scale(d.tokens),backgroundColor:'currentColor'}"/></span>
                 <span class="dash-bd-val">{{ compact(d.tokens) }}</span><span class="dash-bd-pct">{{ percent(d.tokens) }}</span>
               </div>
             </section>

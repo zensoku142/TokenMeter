@@ -1,3 +1,4 @@
+import { dashboardUsage } from './usage-fixture'
 import { expect, test, type Page } from '@playwright/test'
 import { monitorFixture } from './monitor-fixture'
 
@@ -58,21 +59,17 @@ async function select(page: Page, device: string) {
 
 test('多设备面板按日合并，切换设备、刷新和离线后保留正确口径', async ({ page }, info) => {
   const errors = await open(page)
-  const totals = await page.evaluate(async () => {
-    const w = window as any
-    const stats = await w.tokenMonitor.getStats()
-    const history = await w.tokenMonitor.getDashboardHistory()
-    const expected = stats.devices.every((d: any) => d.periods.allTime.totalTokens ===
-      history.deviceHistories.find((h: any) => h.deviceId === d.deviceId).history.daily
-        .reduce((sum: number, row: any) => sum + row.tokens, 0))
-    const conserved = Object.entries<any>(stats.periods).every(([period, p]) => {
-      const groups = stats.devices.map((d: any) => d.periods[period])
-      return p.totalTokens === groups[0].totalTokens + groups[1].totalTokens &&
-        Math.abs(p.costUsd - groups[0].costUsd - groups[1].costUsd) < .00001
-    })
-    return [expected, conserved, stats.limits.providers.length, history.daily.at(-1).tokens,
-      stats.periods.today.models['claude-sonnet'], stats.devices[1].periods.yesterday.totalTokens]
+  const { stats, history } = await dashboardUsage(page)
+  const expected = stats.devices.every(d => d.periods.allTime.totalTokens ===
+    history.deviceHistories?.find(h => h.deviceId === d.deviceId)?.history.daily
+      .reduce((sum, row) => sum + row.tokens, 0))
+  const conserved = Object.entries(stats.periods).every(([period, p]) => {
+    const [local, remote] = stats.devices.map(d => d.periods[period])
+    return p.totalTokens === local.totalTokens + remote.totalTokens &&
+      Math.abs(p.costUsd - local.costUsd - remote.costUsd) < .00001
   })
+  const totals = [expected, conserved, stats.limits.providers.length, history.daily.at(-1)?.tokens,
+    stats.periods.today.models['claude-sonnet'], stats.devices[1].periods.yesterday.totalTokens]
   expect(totals).toEqual([true, true, 2, 108650564, 1000, 500])
   await expect(page.locator('#dashDeviceTrigger')).toBeVisible()
   await page.screenshot({ path: info.outputPath('all-devices.png') })

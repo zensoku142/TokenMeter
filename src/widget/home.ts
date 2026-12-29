@@ -216,7 +216,6 @@ export function useHome() {
     const bridge = api.value = createWidgetBridge()
     releaseFocus = handleActivation(bridge)
     void loadBackground()
-    Object.assign(window, { tokenMonitor: bridge })
     system.addEventListener('change', changeMotion)
     systemTheme.addEventListener('change', changeScheme)
     bridge.onOpenView((view, key) => { if (view === 'home') openAccount(key) })
@@ -225,7 +224,7 @@ export function useHome() {
       if (options.value) settings.value = true
       else pendingSettings = true
     })
-    bridge.onStatsPush(event => accept((event as { data: { stats: Stats } }).data.stats))
+    bridge.onStatsPush(accept)
     bridge.onSettingsPush(next => configure(next as Options))
     bridge.onLiveTokenRatePush(next => { rate.value = next })
     bridge.onWindowVisibilityPush(visible => {

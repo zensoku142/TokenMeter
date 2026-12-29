@@ -1,5 +1,0 @@
-a38 1
-      && document.documentElement.dataset.backdrop !== 'basic'
-d178 1
-a178 1
-    appearanceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-backdrop'] });

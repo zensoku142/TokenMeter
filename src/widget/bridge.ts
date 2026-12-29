@@ -3,17 +3,14 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { currentMonitor, getCurrentWindow, LogicalSize, PhysicalPosition } from '@tauri-apps/api/window'
 import { computed, onScopeDispose, ref, shallowReactive, watch } from 'vue'
-import { version } from '../../package.json'
-import { accounts, applySurface, choose, config, dark, nativeMaterial, option, prefs, readings, refresh, rendered, tasksAvailable } from '../state'
+import { accounts, applySurface, choose, config, dark, option, prefs, readings, refresh, rendered, tasksAvailable } from '../state'
 import { t } from '../i18n'
 import { usePanelTray } from '../panelTray'
-import { defaultMotionReduction } from '../appearance'
 import { resizeBackground } from '../background'
-import { checkUpdates, update, updateStatus, watchUpdates } from '../updates'
+import { update, watchUpdates } from '../updates'
 import { overviewDay } from '../overview'
 import { accountLimits, widgetStats, type Snapshot } from '../dashboard/model'
 import { rates, type RatePoint } from '../tokenRate'
-import { systemTheme } from '../dashboard/appearance'
 import { activeSessions, monitoredCount } from '../taskDisplay'
 import type { Account, DashboardState, Task } from '../types'
 import { saveSettings, settingsFor, type View } from './settings'
@@ -122,16 +119,6 @@ export async function selectAccount(account: Account) {
   onView?.('home', key)
 }
 
-function updateInfo() {
-  const release = update.value
-  const items = release?.notes.split(/\r?\n/).map(line => line.trim()).filter(Boolean) ?? []
-  return {
-    currentVersion: version, ...updateStatus, lastErrorKind: 'metadata', installSupported: true,
-    hasUpdate: !!release?.newer, showUpdateNotice: !!release?.newer && release.hash !== prefs.value.skipped,
-    latest: release && { version: release.version, releaseNotes: { zh: [{ title: t('应用更新'), items }] } },
-  }
-}
-
 async function chooseBackgroundImage() {
   const file = await nativeDialog(() => new Promise<File | undefined>(resolve => {
     const picker = document.createElement('input')
@@ -190,9 +177,8 @@ export function createWidgetBridge() {
   let logTimer: number | undefined
   let revalidateTimer: number | undefined
   let logsWaiting = false
-  let onStats: (event: unknown) => void
+  let onStats: (stats: Data) => void
   let onSettings: (settings: WidgetSettings) => void
-  let onMaterial: (settings: object) => void
   let onVisibility: (value: boolean) => void
   let onSummon: Signal
   let onCancel: Signal
@@ -204,10 +190,6 @@ export function createWidgetBridge() {
   const subscribe = <T>(name: string, fn: (payload: T) => void) => {
     void listen<T>(name, event => fn(event.payload)).then(register)
   }
-  const material = () => ({
-    type: nativeMaterial.value === 'solid' ? 'opaque' : 'transparent',
-    colorScheme: systemTheme.matches ? 'dark' : 'light',
-  })
   const settings = () => settingsFor(state)
   syncDisplay = () => onSettings?.(settings())
   function syncWatch() {
@@ -240,7 +222,7 @@ export function createWidgetBridge() {
     if (ticket === stateVersion && !disposed) state = value
   }
   function push(stats: Data) {
-    onStats?.({ event: 'stats', data: { stats, mode: stats.mode, reason: 'local' } })
+    onStats?.(stats)
   }
   function updateLimits() {
     if (!state || !last) return
@@ -481,7 +463,6 @@ export function createWidgetBridge() {
     const changed = p.glass !== old.glass || p.transparent !== old.transparent ||
       p.windows_backdrop !== old.windows_backdrop || isDark !== wasDark
     if (changed) await applySurface()
-    if (changed || p.theme !== old.theme) onMaterial?.(material())
     onSettings?.(settings())
   }, { flush: 'post' })
   void win.onScaleChanged(async () => {
@@ -551,20 +532,6 @@ export function createWidgetBridge() {
     },
     async getSettings() { await initial; return settings() },
     clientSources: (client: string) => invoke('widget_sources', { client }),
-    async getAppInfo() {
-      await initial
-      return { platform: 'win32', version, osRelease: '10.0.' + state.windows_build, loginItemSupported: true,
-        loginItemOpenAtLogin: prefs.value.autostart,
-        resettableSettingsDefaults: {
-          language: 'auto', startAtLogin: false, windowBehavior: 'normal', windowsBackdrop: 'acrylic',
-          systemGlass: true, textSize: 'standard', reduceMotion: defaultMotionReduction, tokenNumberAnimation: 'roll',
-          periodMonthMode: 'month', showToolIcons: true, titleIconOnly: true,
-          showCompactTotalTokens: false, compactTokenUnits: 'localized', settingsInTitlebar: false,
-          showLiveTokenRate: false, currency: 'USD',
-        },
-        systemDarkUi: systemTheme.matches, preferredLanguages: navigator.languages }
-    },
-    async getNativeMaterialState() { await initial; return material() },
     initialStats: () => ({mode: 'local', periods: {}, limits: accountLimits(state, true)}),
     async getStats(options?: { force?: boolean; streamCache?: boolean }) {
       await initial
@@ -587,21 +554,15 @@ export function createWidgetBridge() {
       if (!disposed && visible) push(data)
       return 'done'
     },
-    async getAppUpdateState() { return updateInfo() },
-    onAppUpdatePush(fn: (info: ReturnType<typeof updateInfo>) => void) {
-      cleanups.push(watch([updateStatus, update], () => fn(updateInfo())))
-    },
-    async checkAppUpdateNow() { await checkUpdates(false); return updateInfo() },
     async dismissAppUpdate(target: string) {
       const release = update.value
       if (release?.version === target) {
         await invoke('save_preferences', { patch: { skipped: release.hash } })
         if (release === update.value) update.value = undefined
       }
-      return updateInfo()
     },
     // 原生更新会验证发布版本和哈希并展示安装确认。这里仅打开对应版本的更新页。
-    async downloadAppUpdate() { if (update.value?.newer) manage('updates'); return updateInfo() },
+    downloadAppUpdate() { if (update.value?.newer) manage('updates') },
     updateSettings(patch: WidgetSettings) {
       const result = write.then(() => save(patch))
       write = result.then(() => {}, () => {})
@@ -610,9 +571,7 @@ export function createWidgetBridge() {
     setViewState(view: View) {
       saveView({lastViewState:view})
     },
-    accountsLabel: () => t('额度账户'),
     openAccounts: () => manage('platforms'),
-    getBackgroundImage: async () => new Uint8Array(await invoke<ArrayBuffer>('read_background')),
     chooseBackgroundImage,
     clearBackgroundImage: () => invoke('clear_background'),
     copyText: (text:string) => navigator.clipboard.writeText(text),
@@ -620,7 +579,6 @@ export function createWidgetBridge() {
     onStatsPush(fn: typeof onStats) { onStats = fn },
     onLiveTokenRatePush: rate.subscribe,
     onSettingsPush(fn: typeof onSettings) { onSettings = fn },
-    onNativeMaterialState(fn: typeof onMaterial) { onMaterial = fn },
     onWindowVisibilityPush(fn: typeof onVisibility) { onVisibility = fn },
     onWindowSummoned(fn: Signal) { onSummon = fn },
     onWindowSummonCancelled(fn: Signal) { onCancel = fn },

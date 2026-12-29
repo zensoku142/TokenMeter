@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { beginCount, beginRoll, capture, currentCountValue, duration } from '../presentation/numbers'
-import { brands } from '../presentation/brandColors'
+import { brands, clientColor } from '../presentation/brandColors'
 import { useView } from './view'
 import { cachePercent } from './sessions'
 import { visibleColor } from './topology'
 import ChartTip from './ChartTip.vue'
 
-const {prefs,word,days,current,period,compact,money,minutes,shown,reduced,lang,tab,drawer}=useView()
+const {feedback,prefs,word,days,current,period,compact,money,minutes,shown,reduced,lang,tab,drawer}=useView()
 const number=ref<HTMLElement>()
 const value=computed(()=>current.value?.totalTokens)
 const formatted=(n:number)=>Math.round(n).toLocaleString('en-US')
@@ -42,7 +42,7 @@ const segments=computed(()=>{
   if(prefs.value?.dashboardRibbonMode==='tokens')return pieces.value
   const custom=prefs.value?.vendorColors as Record<string,string>|undefined
   return Object.entries(p.clients).filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([k,n])=>({
-    kind:k,count:n,title:brands[k]?.name||k,color:visibleColor(custom?.[k]||brands[k]?.color||brands.default.color),
+    kind:k,count:n,title:brands[k]?.name||k,color:visibleColor(clientColor(k,custom)),
   }))
 })
 const hint=shallowRef<{box:DOMRect;key?:string}>()
@@ -117,7 +117,7 @@ onBeforeUnmount(()=>{stop();resize.disconnect()})
   <div class="dash-glass-card dash-hero-main">
     <div class="dash-hero-eyebrow">
       <span class="dash-hero-scope">TOTAL TOKENS</span>
-      <span id="meterProgress" role="status" hidden></span>
+      <span id="meterProgress" role="status" :hidden="!feedback.label">{{ feedback.label }}</span>
     </div>
     <div class="dash-hero-reading">
       <div class="total-number-row dash-hero-figure-row">
@@ -125,7 +125,7 @@ onBeforeUnmount(()=>{stop();resize.disconnect()})
         <span id="dashHeroApprox" v-show="approximation" class="total-compact">{{ approximation }}</span>
       </div>
       <div class="dash-hero-sub-row"><div id="dashHeroCost" class="cost dash-hero-cost">{{ cost }}</div></div>
-      <dl class="dash-hero-activity">
+      <dl class="dash-hero-activity" :title="feedback.activity">
         <div>
           <dt class="dash-hero-metric-label dash-hero-metric-messages">{{ word('stat.messages') }}</dt>
           <dd id="dashHeroMessages" class="dash-hero-meta-v">{{ messages==null?'—':formatted(messages) }}</dd>

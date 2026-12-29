@@ -1,4 +1,4 @@
-import { computed, inject, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, type InjectionKey } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, watch, type InjectionKey } from 'vue'
 import { t } from '../i18n'
 import { configureRates, formatCompactCurrencyFromUsd, formatCompactTokens, formatCurrencyFromUsd } from '../presentation/amounts'
 import { interfaceLocale } from '../presentation/language'
@@ -8,7 +8,7 @@ import { mount as mountSelects } from '../presentation/selects'
 import { type LiveRate } from '../tokenRate'
 import { overviewDay } from '../overview'
 import { groupSessions, sessionExpiry, type SessionGroup } from './sessions'
-import { createBridge, type DashboardSettings, type MonitorData } from './bridge'
+import { createBridge, type DashboardFeedback, type DashboardSettings, type MonitorData } from './bridge'
 import labels from './labels.json'
 import type { Axis,DayRow } from './series'
 
@@ -58,6 +58,7 @@ function applyAppearance(config: DashboardSettings) {
 }
 
 function useDashboard() {
+  const feedback = reactive<DashboardFeedback>({ error:'', label:'', busy:false, pending:'', activity:'' })
   const prefs = shallowRef<DashboardSettings>()
   const stats = shallowRef<Stats>()
   const history = shallowRef<MonitorData['history']>()
@@ -86,7 +87,22 @@ function useDashboard() {
     const result = Array.from(new Set(source)).filter((k): k is string => typeof k==='string' && periods.includes(k))
     return result.length ? result : ['today','month','allTime']
   })
-  const devices = computed(() => stats.value?.devices || [])
+  const quotaProviders = computed(() => {
+    const configured=(prefs.value?.dashboardQuotaProviderOrder||'').split(',')
+    const connected=new Set(accounts.value.map(a=>a.provider))
+    // 未指定顺序以及多个平台额度相同时，沿用额度列表的默认顺序。
+    const defaults=['claude','codex','openai','nayuto','opencode','cursor','antigravity','mimo','workbuddy','qoder','deepseek','gemini','trae']
+    return [...new Set([...configured,...defaults,...connected])].filter(id=>connected.has(id))
+  })
+  const devices = computed(() => {
+    // 旧偏好以 local 作为本机查看范围，按设备标识覆盖硬件检测值。
+    const selected = (prefs.value?.deviceIconOverrides as { local?: Record<string,string> })?.local
+    return (stats.value?.devices || []).map(d => {
+      const kind=selected?.[d.deviceId]||d.deviceKind
+      const deviceKind=['laptop','server','cloud','mini','workstation','linux'].includes(kind)?kind:'desktop'
+      return deviceKind===d.deviceKind?d:{...d,deviceKind}
+    })
+  })
   const device = computed(() => devices.value.find(d=>d.deviceId===deviceId.value))
   const current = computed(() => (device.value || stats.value)?.periods[period.value])
   const range = computed(() => (device.value || stats.value)?.nativeRangeWindows[period.value])
@@ -202,9 +218,8 @@ function useDashboard() {
     const ticket=++revision
     if (force) refreshing.value=true
     try {
-      const data=await bridge.getStats({force})
-      const full=await bridge.getDashboardHistory()
-      if (!stopped && ticket===revision && full) apply({stats:data,history:full})
+      const next=await bridge.getUsage(force)
+      if (!stopped && ticket===revision) apply(next)
     } catch {
       // 数据桥已显示重试入口，后来的失败不能抹掉先前可用的完整数据。
     } finally {
@@ -232,14 +247,13 @@ function useDashboard() {
   const api=()=>bridge
   watch([deviceId,period,tab],()=>{drawer.value=undefined;highlight.value=undefined})
   onMounted(async()=>{
-    bridge=createBridge(setVisible)
-    Object.assign(window,{tokenMonitor:bridge})
+    bridge=createBridge(feedback,setVisible)
     bridge.onSettingsPush(accept)
     bridge.onDashboardHistoryChanged(()=>void refresh())
-    bridge.onDashboardLiveRates(data=>{ live.value=data.all??undefined })
-    bridge.onStatsPush(({data})=>{
-      accounts.value=data.stats.limits.providers
-      if (stats.value && stats.value.historyRevision===data.stats.historyRevision) stats.value=data.stats
+    bridge.onDashboardLiveRates(data=>{ live.value=data })
+    bridge.onStatsPush(next=>{
+      accounts.value=next.limits.providers
+      if (stats.value && stats.value.historyRevision===next.historyRevision) stats.value=next
     })
     document.addEventListener('visibilitychange',visibility)
     system.addEventListener('change',onMotion)
@@ -259,11 +273,12 @@ function useDashboard() {
   })
   onBeforeUnmount(()=>{
     stopped=true
+    bridge.destroy()
     selects?.destroy()
     document.removeEventListener('visibilitychange',visibility)
     system.removeEventListener('change',onMotion)
   })
-  return {api,prefs,lang,mac,stats,records,accounts,devices,deviceId,device,current,period,range,days,keys,
+  return {api,feedback,prefs,lang,mac,stats,records,accounts,quotaProviders,devices,deviceId,device,current,period,range,days,keys,
     tab,drawer,highlight,shown,reduced,canUseDetails,velocity,refreshing,saveError,shortcutError,
     sessions,running,liveCount,projects,busyProjects,completeSessions,title,sessionName,groupHint,clock,word,compact,money,minutes,choose,refresh,save}
 }

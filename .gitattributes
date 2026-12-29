@@ -6,7 +6,6 @@
 
 # Shell / PowerShell scripts
 *.ps1 text eol=crlf
-*.rcs text eol=lf
 
 # Config files
 *.ini text

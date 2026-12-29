@@ -75,3 +75,27 @@ export const brands: Record<string, { name: string; color: string }> = {
   'thirdparty': { name: 'Third-party APIs', color: '#8090a6' },
   'default': { name: '其他工具', color: '#6ab4f0' },
 }
+
+// 采集来源与模型品牌分开识别，避免把第三方客户端的图标误用于模型。
+const companies:[string,RegExp][]=[
+  ['cursor',/^(cursor-)?auto$/],['ernie',/(^|\/)ernie($|[-_.:\s])/],
+  ['claude',/sonnet|opus|haiku|claude|anthropic/],
+  ['codex',/gpt|codex|openai|^o[134]($|-)|o[134]-(?:mini|pro|preview)/],
+  ['gemini',/gemini|google|gemma/],['xai',/grok|xai/],['deepseek',/deepseek/],
+  ['nvidia',/nvidia|nemotron/],['meta',/llama|meta|\bmuse-(spark|wonder|glimmer|image|voice)\b/],
+  ['mistral',/mistral|codestral|mixtral/],['qwen',/qwen|qwq|qmodel|qvq/],
+  ['kimi',/moonshot|kimi|k2d6-agent|(?:^|[^a-z0-9])k[23](?:$|[^a-z0-9])/],
+  ['zai',/zhipu|z\.ai|\bzai\b|\bglm-|chatglm/],['cohere',/command-r|cohere/],
+  ['xiaomi',/xiaomi|mimo/],['minimax',/minimax|\babab/],['doubao',/doubao|\bseed(?:$|-)/],
+  ['stepfun',/stepfun|step-/],['hunyuan',/hunyuan|hy\d/],['devin',/devin|cognition|^swe[_-]/],
+  ['thinkingmachines',/thinking[ -]?machines|inkling/],['opencode',/^big-pickle$/],
+]
+export function modelBrand(name: string) {
+  const id = name.toLowerCase()
+  return companies.find(([,test]) => test.test(id))?.[0]
+}
+
+// Gemini CLI 用工具专色。模型和额度仍遵循用户保存的 Gemini 配色。
+export function clientColor(id: string, custom?: Record<string,string>) {
+  return id === 'gemini' ? '#1e1e2e' : custom?.[id] || brands[id]?.color || brands.default.color
+}

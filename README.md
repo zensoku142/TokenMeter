@@ -158,7 +158,7 @@ Harness 读取 `DSH_HOME` 或默认的 `%USERPROFILE%\.dsh` 下的 `sessions`，
 
 主程序使用 Rust、Tauri 2、Vue 3 和 TypeScript，图表与悬浮窗使用本地 WebView2 渲染。可选桌宠使用独立的 C# 宿主。
 
-Windows 和 Mac 首次启动 Vite 时都需要系统自带的 `tar`。[准备脚本](scripts/monitor-renderer.ts)会下载 [Token Monitor v0.111.0 固定提交](https://github.com/Javis603/token-monitor/tree/b260a6546c6abc75343c4a231e85f17b01216620)的源码归档，校验后只提取清单内的界面文件，应用[本地补丁](third_party/token-monitor/README.md)。后续构建复用 `build/token-monitor`，已打包的应用不下载界面源码。离线构建可提前复制该缓存，或设置 `TOKENMETER_MONITOR_TGZ` 指向对应的原始归档。
+小窗和仪表盘由仓库内的 Vue 组件直接构建。前端开发、测试和打包无需另行下载 Token Monitor 的界面源码。离线时仍需提前准备 npm、Cargo 和对应平台的采集器依赖。[保留素材与许可](third_party/token-monitor/README.md)。
 
 从源码运行还需要 Visual Studio C++ Build Tools、Windows SDK、Rust stable MSVC 和 Node.js 24。
 
@@ -221,6 +221,6 @@ cargo test --manifest-path src-tauri/Cargo.toml packaged_host_roundtrip -- --ign
 
 TokenMeter 自有代码采用 [MIT License](LICENSE)。
 
-小窗和仪表盘复用了 [Token Monitor](third_party/token-monitor/LICENSE) 的界面与组件。本机用量采集使用 [tokscale](third_party/tokscale/LICENSE)。感谢 Javis、Junho Yeo 和上游贡献者。
+小窗和仪表盘的界面设计、部分文案与图标来自 [Token Monitor](third_party/token-monitor/README.md)。本机用量采集使用 [tokscale](third_party/tokscale/LICENSE)。感谢 Javis、Junho Yeo 和上游贡献者。
 
 桌宠核心及默认角色、动画来源于 [LorisYounger/VPet](https://github.com/LorisYounger/VPet)，感谢上游作者及贡献者。核心采用 [Apache-2.0](third_party/VPet/LICENSE)；角色与动画版权归虚拟主播模拟器制作组所有，适用单独授权，不属于本项目的 MIT 授权范围。详见 [第三方声明](pet_host/THIRD_PARTY_NOTICES.md)。

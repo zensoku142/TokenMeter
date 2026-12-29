@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { brandMark } from '../presentation/marks'
+import { modelBrand } from '../presentation/brandColors'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { formatCompactTokens } from '../presentation/amounts'
 import { liveTokenRateChart, type LiveRate } from '../tokenRate'
@@ -48,13 +50,6 @@ const chart = computed(() => {
   return liveTokenRateChart(data, Date.now())
 })
 const last = computed(() => chart.value.at(-1))
-function brand(model: string) {
-  if (/claude|sonnet|opus|haiku/i.test(model)) return 'claude'
-  if (/gpt|codex|openai|^o[134]/i.test(model)) return 'codex'
-  if (/gemini|gemma|google/i.test(model)) return 'antigravity'
-  if (/deepseek/i.test(model)) return 'deepseek'
-  return 'token-monitor'
-}
 function open() {
   if (!props.visible || !trigger.value || !card.value || card.value.matches(':popover-open')) return
   const box = trigger.value.getBoundingClientRect()
@@ -126,7 +121,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', keydown, true))
       </div>
       <div v-if="entries.length" class="live-rate-models">
         <div v-for="entry in entries" :key="entry.model" :data-key="entry.model" class="live-rate-model">
-          <span aria-hidden="true" class="row-icon model-icon" :class="'row-icon-'+brand(entry.model)"></span>
+          <span aria-hidden="true" class="row-icon model-icon" v-bind="brandMark(modelBrand(entry.model) || 'token-monitor','model')"></span>
           <span class="live-rate-model-name">{{ entry.model }}</span><span class="live-rate-model-value">{{ entry.value }}</span>
         </div>
       </div>

@@ -1,4 +1,4 @@
-import { brands } from '../presentation/brandColors'
+import { brands, clientColor } from '../presentation/brandColors'
 import { visibleColor } from './topology'
 import { topName } from './sessions'
 import type { MonitorData } from './bridge'
@@ -19,7 +19,7 @@ export function shortDate(date:string,lang:string){
 export function leadingTool(item:DayRecord,custom?:Record<string,string>):Tool|undefined{
   const key=topName(Object.fromEntries(Object.entries(item.perClient).map(([k,v])=>[k,v.tokens])))
   if(!key||!item.perClient[key].tokens)return
-  return {key,label:brands[key]?.name||key,color:visibleColor(custom?.[key]||brands[key]?.color||'#141421')}
+  return {key,label:brands[key]?.name||key,color:visibleColor(clientColor(key,custom))}
 }
 
 export function calendar(rows:DayRecord[],today:string,metric:Metric,lang:string,custom?:Record<string,string>){

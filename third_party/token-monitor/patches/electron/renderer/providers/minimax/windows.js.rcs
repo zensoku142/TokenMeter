@@ -1,9 +1,0 @@
-d9 1
-a9 1
-  const { windowsForKind, providerWindowText, limitWindowNode, providerWindowLabel, providerSpendNode, renderGenericWindows, limitAccountDefaultTitle, usageItems, settings, limitProviderUsageItems, limitAccountRowPolicy, renderLimitProviderRow, document, renderLimitProviderGroupFrame } = deps;
-d34 1
-a34 1
-    // The Code row owns the plan label, so it leads its group.
-d125 3
-a127 1
-  return { renderWindows, minimaxAccountGroups, minimaxAccountTitle, renderMinimaxAccount, rowPolicy, accountTitle, renderGroup };

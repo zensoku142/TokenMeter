@@ -281,8 +281,7 @@ export function limitWindow(provider: string, q: Quota, now = Date.now() / 1000)
   }
 }
 
-export function accountLimits(p: DashboardState, includeHidden = false, month?: Period) {
-  const now = Date.now() / 1000
+export function accountLimits(p: DashboardState, includeHidden = false, month?: Period, now = Date.now() / 1000) {
   const providers = p.accounts.filter(a => includeHidden || !p.options.hidden_cards.includes(a.key)).map(a => {
     const data = a.data
     const stale = !!(data && (a.error || data.warning || data.at + a.interval * 2 <= now))
@@ -333,8 +332,7 @@ function periodsFor(daily: Day[], today: string) {
 }
 
 // 两个窗口复用相同的日期边界、金额与 Token 聚合。只有仪表盘需要按月历史和明细。
-function snapshotUsage(source: Snapshot, p: DashboardState, revision: number, surface: 'widget' | 'dashboard') {
-  const now = Date.now()
+function snapshotUsage(source: Snapshot, p: DashboardState, revision: number, surface: 'widget' | 'dashboard', now: number) {
   const today = overviewDay(new Date(now))
   const valid = new Set([...new Set(source.groups.map(g => g.day))].filter(day =>
     day <= today && validDay(day)
@@ -389,17 +387,17 @@ function snapshotUsage(source: Snapshot, p: DashboardState, revision: number, su
     stats: {
       snapshot: { source: mode, id: revision },
       mode, localDeviceId: 'local', devices, ...aggregate,
-      limits: accountLimits(p, surface === 'widget', base.periods.month),
+      limits: accountLimits(p, surface === 'widget', base.periods.month, now / 1000),
     },
   }
 }
 
-export function widgetStats(source: Snapshot, p: DashboardState, revision: number) {
-  return snapshotUsage(source, p, revision, 'widget').stats
+export function widgetStats(source: Snapshot, p: DashboardState, revision: number, now = Date.now()) {
+  return snapshotUsage(source, p, revision, 'widget', now).stats
 }
 
-export function monitorSnapshot(source: Snapshot, p: DashboardState, revision: number) {
-  const { daily, today, months, stats, deviceHistories } = snapshotUsage(source, p, revision, 'dashboard')
+export function monitorSnapshot(source: Snapshot, p: DashboardState, revision: number, now = Date.now()) {
+  const { daily, today, months, stats, deviceHistories } = snapshotUsage(source, p, revision, 'dashboard', now)
   const history = { ...historyFor(daily, months, today), ...(deviceHistories.length ? { deviceHistories } : {}) }
   return {
     history,

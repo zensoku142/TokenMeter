@@ -72,7 +72,7 @@ export async function material(p: DashboardState) {
   const root = document.documentElement
   if (p.platform === 'darwin') {
     root.dataset.backdrop = 'solid'
-    return { type: 'opaque', colorScheme: dark ? 'dark' : 'light' }
+    return
   }
   root.style.setProperty('--ui-text-scale', String(p.text_size === 'largest' ? 1.2 : p.text_size === 'larger' ? 1.1 : 1))
   root.style.setProperty('--image-opacity', String((p.background_opacity ?? 28) / 100))
@@ -94,5 +94,4 @@ export async function material(p: DashboardState) {
     return isFrosted(p, target) ? 'basic' as const : 'solid' as const
   })
   if (request === applying) root.dataset.backdrop = actual
-  return { type: actual === 'solid' ? 'opaque' : 'transparent', colorScheme: dark ? 'dark' : 'light' }
 }

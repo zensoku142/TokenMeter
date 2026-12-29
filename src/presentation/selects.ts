@@ -1,29 +1,13 @@
 import { popupPosition } from './popup'
 import { fontFamilyForPreset } from './fonts'
-export { popupPosition }
 
-type Icon = (doc: Document) => Node
-type Detail = { description?: string; annotation?: string; fontFamily?: string; icon?: Icon }
-type Entry = Detail & { label: string; value: string; disabled: boolean; group: string }
-type Options = {
-  align?: string
-  searchable?: boolean | 'auto'
-  minPopupWidth?: number
-  maxPopupHeight?: number
-  getOptionMeta?: (option: HTMLOptionElement) => Detail
-  getValueLabel?: (item: Entry) => string
-  searchLabel?: () => string
-  emptyLabel?: () => string
+type Entry = {
+  label: string; value: string; disabled: boolean; group: string
+  description?: string; annotation?: string; fontFamily?: string
 }
-type Control = {
-  trigger: HTMLButtonElement
-  close: () => void
-  sync: () => void
-  destroy: () => void
-  isFocused: () => boolean
-}
+type Control = { trigger: HTMLButtonElement; close: () => void; destroy: () => void }
+type Translate = (key: string) => string
 
-const controls = new WeakMap<HTMLSelectElement, Control>()
 let active: Control | undefined
 let serial = 0
 
@@ -32,14 +16,6 @@ function element<T extends keyof HTMLElementTagNameMap>(tag: T, suffix: string, 
   el.className = 'select-control-' + suffix
   if (text) el.textContent = text
   return el
-}
-
-function icon(factory?: Icon) {
-  const span = element('span', 'icon')
-  span.setAttribute('aria-hidden', 'true')
-  span.hidden = !factory
-  if (factory) span.append(factory(document))
-  return span
 }
 
 function attr(el: HTMLElement, name: string, value?: string | null) {
@@ -57,15 +33,9 @@ function labelFor(select: HTMLSelectElement) {
   }).join(' ').replace(/\s+/g, ' ').trim()
 }
 
-export function isFocused(select: HTMLSelectElement) {
-  return controls.get(select)?.isFocused() ?? document.activeElement === select
-}
-
-// 表单和旧设置仍写入原生 select。这里只维护按钮和已打开的菜单，不在启动时构造全部选项。
-export function enhance(select: HTMLSelectElement, opts: Options = {}): Control | null {
-  if (!select || select.multiple || select.size > 1 || !HTMLElement.prototype.showPopover) return null
-  const managed = controls.get(select)
-  if (managed) return managed
+// Vue 继续持有表单值。按钮只反映当前选择，打开菜单时再生成选项。
+function enhance(select: HTMLSelectElement, t: Translate): Control | null {
+  if (select.multiple || select.size > 1 || !HTMLElement.prototype.showPopover) return null
   const id = 'select-control-' + (++serial)
   const button = element('button', 'trigger')
   button.id = (select.id || id) + '-trigger'
@@ -77,25 +47,23 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
   const value = element('span', 'value')
   const arrow = element('span', 'arrow')
   arrow.setAttribute('aria-hidden', 'true')
-  button.append(icon(), value, arrow)
+  button.append(value, arrow)
   const popup = element('div', 'popup')
   popup.setAttribute('popover', 'manual')
-  const list = opts.searchable ? element('div', 'list') : popup
+  const list = element('div', 'list')
   const search = element('input', 'search')
   const empty = element('div', 'empty')
   list.id = id + '-listbox'
   list.setAttribute('role', 'listbox')
-  if (opts.searchable) {
-    popup.classList.add('has-search')
-    search.type = 'search'
-    search.autocomplete = 'off'
-    search.spellcheck = false
-    search.setAttribute('role', 'combobox')
-    search.setAttribute('aria-controls', list.id)
-    search.setAttribute('aria-autocomplete', 'list')
-    empty.setAttribute('role', 'status')
-    popup.append(search, list, empty)
-  }
+  popup.classList.add('has-search')
+  search.type = 'search'
+  search.autocomplete = 'off'
+  search.spellcheck = false
+  search.setAttribute('role', 'combobox')
+  search.setAttribute('aria-controls', list.id)
+  search.setAttribute('aria-autocomplete', 'list')
+  empty.setAttribute('role', 'status')
+  popup.append(search, list, empty)
   const original = { hidden: select.hidden, tab: select.getAttribute('tabindex'), aria: select.getAttribute('aria-hidden') }
   const life = new AbortController()
   const events = { signal: life.signal }
@@ -109,12 +77,16 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
   let frame = 0
   let typed = ''
   let at = 0
-  let lastIcon: Icon | undefined
 
   function describe(option: HTMLOptionElement): Entry {
     const group = option.parentElement instanceof HTMLOptGroupElement ? option.parentElement : undefined
-    return { value: option.value, label: option.text.trim(), disabled: option.disabled || !!group?.disabled,
-      group: group?.label || '', ...opts.getOptionMeta?.(option) }
+    const font = select.id === 'interfaceFontPreset' || select.id === 'displayFontPreset'
+    return {
+      value: option.value, label: option.text.trim(), disabled: option.disabled || !!group?.disabled,
+      group: group?.label || '', description: option.dataset.tmSelectDescription,
+      annotation: select.id === 'languageInput' && option.value !== 'auto' ? option.value : '',
+      fontFamily: font ? fontFamilyForPreset(option.value, '', select.id === 'displayFontPreset' ? 'display' : 'interface') : '',
+    }
   }
   function name() {
     const text = labelFor(select)
@@ -122,11 +94,9 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
     for (const target of [button, search, list]) attr(target, 'aria-labelledby', by)
     attr(button, 'aria-label', text)
     attr(list, 'aria-label', by ? null : text)
-    if (opts.searchable) {
-      search.placeholder = opts.searchLabel?.() || ''
-      attr(search, 'aria-label', text || search.placeholder)
-      empty.textContent = opts.emptyLabel?.() || ''
-    }
+    search.placeholder = t('trayComposer.search')
+    attr(search, 'aria-label', text || search.placeholder)
+    empty.textContent = t('settings.search.noMatches')
   }
   function sync() {
     if (life.signal.aborted) return
@@ -139,11 +109,10 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
     button.tabIndex = Number(original.tab ?? 0)
     for (const key of ['aria-invalid', 'aria-describedby', 'title', 'interestfor', 'data-control-key'])
       attr(button, key, select.getAttribute(key))
-    const title = chosen && (opts.getValueLabel?.(chosen) || chosen.label)
-    if (value.textContent !== (title || '')) value.textContent = title || ''
-    if (lastIcon !== chosen?.icon) button.firstElementChild!.replaceWith(icon(lastIcon = chosen?.icon))
+    const title = chosen?.label || ''
+    if (value.textContent !== title) value.textContent = title
     name()
-    search.hidden = opts.searchable !== true && !(opts.searchable === 'auto' && entries.length >= 12)
+    search.hidden = entries.length < 12
     if (menu) {
       if (button.disabled || !visible()) return close()
       index = entries.findIndex(item => item.value === prior && !item.disabled)
@@ -181,7 +150,7 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
       row.setAttribute('role', 'option')
       row.setAttribute('aria-label', item.label)
       row.setAttribute('aria-disabled', String(item.disabled))
-      row.append(icon(item.icon), text)
+      row.append(text)
       const notes: string[] = []
       if (item.description) notes.push(more.id = row.id + '-description')
       if (item.annotation) {
@@ -232,7 +201,7 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
     if (!menu) return
     if (!visible()) return close()
     const rect = button.getBoundingClientRect()
-    const min = Math.max(rect.width, opts.minPopupWidth ?? 0)
+    const min = rect.width
     const available = Math.max(innerWidth - 16, 0)
     popup.style.maxWidth = Math.min(360, available) + 'px'
     popup.style.width = entries.some(v => v.description) ? Math.max(min, 220) + 'px' : 'max-content'
@@ -241,13 +210,13 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
     popup.style.width = width + 'px'
     const bounds = popupPosition(rect, { width: innerWidth, height: innerHeight }, {
       width, height: popup.offsetHeight + popup.scrollHeight - popup.clientHeight,
-      align: opts.align, heightLimit: opts.maxPopupHeight,
+      align: 'end',
     })
     popup.style.left = bounds.left + 'px'
     popup.style.top = bounds.top + 'px'
     popup.style.maxHeight = bounds.maxHeight + 'px'
     popup.dataset.side = bounds.opensAbove ? 'top' : 'bottom'
-    if (list !== popup) list.style.maxHeight = Math.max(0, bounds.maxHeight - (search.hidden ? 8 : search.offsetHeight + 16)) + 'px'
+    list.style.maxHeight = Math.max(0, bounds.maxHeight - (search.hidden ? 8 : search.offsetHeight + 16)) + 'px'
   }
   function schedule() {
     if (!frame) frame = requestAnimationFrame(() => { frame = 0; position() })
@@ -363,8 +332,7 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
   }
 
   const api: Control = {
-    trigger: button, sync, close: () => close(),
-    isFocused: () => document.activeElement === button || popup.contains(document.activeElement),
+    trigger: button, close: () => close(),
     destroy() {
       close()
       life.abort()
@@ -376,10 +344,8 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
       select.hidden = original.hidden
       attr(select, 'tabindex', original.tab)
       attr(select, 'aria-hidden', original.aria)
-      controls.delete(select)
     },
   }
-  controls.set(select, api)
   select.hidden = true
   select.tabIndex = -1
   select.setAttribute('aria-hidden', 'true')
@@ -396,7 +362,7 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
   select.addEventListener('change', sync, events)
   select.form?.addEventListener('reset', () => queueMicrotask(sync), events)
 
-  // 旧脚本与 Vue 都会直接回填 DOM 属性，MutationObserver 看不到这些赋值。
+  // Vue 回填和保存失败回滚都会直接赋值，MutationObserver 监听不到这些 DOM 属性。
   const restore: (() => void)[] = []
   for (const key of ['value', 'selectedIndex', 'focus', 'blur'] as const) {
     const previous = Object.getOwnPropertyDescriptor(select, key)
@@ -419,37 +385,16 @@ export function enhance(select: HTMLSelectElement, opts: Options = {}): Control 
   return api
 }
 
-type MountOptions = { root?: HTMLElement; t: (key: string) => string; providerIcon?: (provider: string) => Icon }
-export function mount({ root = document.body, t, providerIcon }: MountOptions) {
+export function mount({ root = document.body, t }: { root?: HTMLElement; t: Translate }) {
   const managed = new Map<HTMLSelectElement, Control>()
   function add(select: HTMLSelectElement) {
-    if (select.id === 'deviceIconInput' || select.hasAttribute('data-tm-native-select')) return
     const existing = managed.get(select)
     if (existing) {
       if (existing.trigger !== select.nextElementSibling) select.after(existing.trigger)
       return
     }
-    const id = select.id
-    const model = id === 'customPricingModelSelect' || /^modelAliases.*Select$/.test(id)
-    const antigravity = id === 'antigravityQuotaSourceSelect'
-    const font = id === 'interfaceFontPreset' || id === 'displayFontPreset'
     const focused = document.activeElement === select
-    const control = enhance(select, {
-      align: antigravity || id === 'hubProfileSelect' ? 'start' : 'end',
-      minPopupWidth: model ? 260 : antigravity ? 250 : 0,
-      searchable: model || (id === 'trayContentInput' || id === 'floatingBubbleContentInput' ? false : 'auto'),
-      searchLabel: () => t('trayComposer.search'),
-      emptyLabel: () => t('settings.search.noMatches'),
-      getOptionMeta(option) {
-        const key = option.dataset.selectDescription
-        return {
-          description: option.dataset.tmSelectDescription ?? (key ? t(key) : ''),
-          annotation: id === 'languageInput' && option.value !== 'auto' ? option.value : '',
-          fontFamily: font ? fontFamilyForPreset(option.value, '', id === 'displayFontPreset' ? 'display' : 'interface') : '',
-          icon: id === 'subscriptionProviderInput' ? providerIcon?.(option.value) : undefined,
-        }
-      },
-    })
+    const control = enhance(select, t)
     if (control) {
       managed.set(select, control)
       if (focused) control.trigger.focus({ preventScroll: true })

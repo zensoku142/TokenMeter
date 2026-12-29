@@ -1,5 +1,5 @@
 import type { DayRecord } from './calendar'
-import { brands } from '../presentation/brandColors'
+import { brands, clientColor, modelBrand } from '../presentation/brandColors'
 import { visibleColor } from './topology'
 
 export type Axis='client'|'model'
@@ -17,24 +17,11 @@ export interface Point {
 }
 export const shortKey=(day:string)=>day.includes('-')?Number(day.slice(5,7))+'/'+Number(day.slice(8,10)):day
 
-// 按显示中的模型系列识别配色。未知型号仍从现有六种备用色中稳定选择。
-const companies:[string,RegExp][]=[
-  ['cursor',/^(cursor-)?auto$/],['ernie',/(^|\/)ernie($|[-_.:\s])/],
-  ['claude',/sonnet|opus|haiku|claude|anthropic/],
-  ['codex',/gpt|codex|openai|^o[134]($|-)|o[134]-(?:mini|pro|preview)/],
-  ['gemini',/gemini|google|gemma/],['xai',/grok|xai/],['deepseek',/deepseek/],
-  ['nvidia',/nvidia|nemotron/],['meta',/llama|meta|\bmuse-(spark|wonder|glimmer|image|voice)\b/],
-  ['mistral',/mistral|codestral|mixtral/],['qwen',/qwen|qwq|qmodel|qvq/],
-  ['kimi',/moonshot|kimi|k2d6-agent|(?:^|[^a-z0-9])k[23](?:$|[^a-z0-9])/],
-  ['zai',/zhipu|z\.ai|\bzai\b|\bglm-|chatglm/],['cohere',/command-r|cohere/],
-  ['xiaomi',/xiaomi|mimo/],['minimax',/minimax|\babab/],['doubao',/doubao|\bseed(?:$|-)/],
-  ['stepfun',/stepfun|step-/],['hunyuan',/hunyuan|hy\d/],['devin',/devin|cognition|^swe[_-]/],
-  ['thinkingmachines',/thinking[ -]?machines|inkling/],['opencode',/^big-pickle$/],
-]
 const fallback=['#6ab4f0','#5fbf8a','#a57df0','#d97bc4','#f0d66a','#f06a7b']
 export function seriesColor(id:string,axis:Axis,overrides?:Record<string,string>){
   const name=id.toLowerCase()
-  const key=axis==='client'?id:companies.find(([,test])=>test.test(name))?.[0]
+  if(axis==='client')return visibleColor(clientColor(id,overrides))
+  const key=modelBrand(id)
   if(key)return visibleColor(overrides?.[key]||brands[key]?.color||brands.default.color)
   let n=0
   for(let i=0;i<name.length;i++)n=(Math.imul(n,31)+name.charCodeAt(i))|0

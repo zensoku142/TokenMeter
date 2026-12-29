@@ -1,6 +1,0 @@
-d9 1
-a9 1
-  const { windowForKind, creditsBalanceValue, limitWindowNode, tagUsageItem, usageItems, providerSpendNode, settings, presentationApi, knownAccounts, renderProviderWindows } = deps;
-d74 1
-a74 1
-    const known = knownAccounts().filter(/** @param {any} account @returns {any} */ (account) => account?.provider === 'workbuddy'

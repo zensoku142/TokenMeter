@@ -95,6 +95,12 @@ watch(dates,async keys=>{
   await nextTick()
   if(tabStop.value)focusOn(tabStop.value,true)
 })
+// 由日期格打开的抽屉关闭后返回原日期，避免其它抽屉关闭时再次触发节点悬浮提示。
+watch(drawer,async (next,prior)=>{
+  if(next || prior?.kind!=='day' || tab.value!=='activity')return
+  await nextTick()
+  if(dates.value.includes(prior.id))focusOn(prior.id,true)
+})
 watch([reduced,shown,tab,drawer],()=>{
   leave()
   if(reduced.value||!shown.value||tab.value!=='activity')enter.value=false

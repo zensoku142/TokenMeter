@@ -1,3 +1,4 @@
+import { dashboardUsage } from './usage-fixture'
 import { test, expect, type Page } from '@playwright/test'
 import { monitorFixture } from './monitor-fixture'
 
@@ -98,17 +99,14 @@ test('跨日续聊只恢复活动状态，前一天费用不转入今天，未�
   })
   await expect(page.locator('#dashHeroTokens')).toHaveText('5,804,000')
   await expect(page.locator('#dashHeroCost')).toContainText('$4.47')
-  const state=await page.evaluate(async()=>{
-    const h=window as any
-    const stats=await h.tokenMonitor.getStats()
-    const key='codex:'+h.snapshot.groups[0].session
-    return {
-      old:stats.periods.yesterday.sessions[key].totalTokens,
-      cost:stats.periods.yesterday.costUsd,
-      today:stats.periods.today.sessions[key]?.totalTokens??0,
-      recent:stats.periods.month.sessions[key].lastUsedAt,
-    }
-  })
+  const {stats}=await dashboardUsage(page)
+  const key=await page.evaluate(()=>'codex:'+(window as any).snapshot.groups[0].session)
+  const state={
+    old:stats.periods.yesterday.sessions[key].totalTokens,
+    cost:stats.periods.yesterday.costUsd,
+    today:stats.periods.today.sessions[key]?.totalTokens??0,
+    recent:stats.periods.month.sessions[key].lastUsedAt,
+  }
   expect(state).toMatchObject({old:102845564,today:0,recent:'2026-12-26T03:59:57.000Z'})
   expect(state.cost).toBeCloseTo(changes.yesterday,6)
   expect(changes.before).toBe(51.5)

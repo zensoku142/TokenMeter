@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { brandMark } from '../presentation/marks'
 import { computed, ref } from 'vue'
 import { useView } from './view'
-import { brands } from '../presentation/brandColors'
+import { brands, clientColor } from '../presentation/brandColors'
 import { projectPaint } from './topology'
 import { attributed } from './sessions'
 import Segment from './Segment.vue'
@@ -35,7 +36,7 @@ const summary=computed(()=>{
 // 总览是最近记录的摘要，上方计数仍来自完整分组。
 const maximum=12
 const percent=(n:number,total=current.value?.totalTokens||1)=>Math.round(n/Math.max(1,total)*100)+'%'
-const providerColor=(id:string)=>(prefs.value?.vendorColors as Record<string,string>)?.[id]||brands[id]?.color||'var(--accent)'
+const providerColor=(id:string)=>clientColor(id,prefs.value?.vendorColors as Record<string,string>|undefined)
 const paint=(totals:Record<string,number>)=>projectPaint(totals,prefs.value?.vendorColors as Record<string,string>|undefined)
 function shares(clients:Record<string,number>) {
   return Object.entries(clients).sort((a,b)=>b[1]-a[1])
@@ -82,7 +83,7 @@ function shares(clients:Record<string,number>) {
                 </template>
               </span>
               <span v-if="groupHint(s)" class="dash-session-badge">{{ groupHint(s) }}</span>
-              <ContextMeter :row="s.owner"/>
+              <ContextMeter v-if="!s.review" :row="s.owner"/>
             </span>
           </span>
           <span class="dash-session-metrics">
@@ -106,7 +107,7 @@ function shares(clients:Record<string,number>) {
                 <span v-for="[client,tokens] of shares(p.clients)" :key="client" class="dash-client-share"
                   :title="brands[client]?.name||client">
                   <i :style="{backgroundColor:providerColor(client)}"></i>
-                  <span class="row-icon" :class="'row-icon-'+client" />
+                  <span class="row-icon" v-bind="brandMark(client)" />
                   <span>{{ percent(tokens,p.tokens) }}</span>
                 </span>
               </span>

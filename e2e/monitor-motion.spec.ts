@@ -232,3 +232,48 @@ test('切图和重开不增加订阅，退出后释放原生监听与画布任�
   expect(await page.evaluate(()=>(window as any).paints)).toBe(paints)
 })
 
+test('大窗额度在消耗、重置、隐藏恢复和减少动效之间保留同一账户读数', async ({ page }) => {
+  await open(page)
+  const card=page.locator('#dashQuotas .home-limit-account').filter({hasText:'Codex'})
+  const track=card.locator('.home-limit-track')
+  const reading=card.locator('.home-list-value')
+  await expect(reading).toHaveText('95%')
+  const update=(remaining:number, visible=true, reset=false, reduced=false)=>page.evaluate(data=>{
+    const h=window as any
+    h.sample.visible=data.visible
+    h.sample.reduce_motion=data.reduced?'on':'off'
+    const limit=h.sample.accounts[0].data.windows[0]
+    limit.remaining=data.remaining
+    if(data.reset)limit.reset+=7*86400
+    h.send('dashboard-state')
+  },{remaining,visible,reset,reduced})
+  const percent=()=>track.evaluate(el=>parseFloat(getComputedStyle(el).getPropertyValue('--home-limit-fill')))
+  const timing=()=>track.evaluate(el=>el.getAnimations().map(a=>a.effect?.getTiming().duration))
+  await expect.poll(percent).toBe(95)
+  await update(41)
+  await expect.poll(timing).toContain(500)
+  const half=await track.evaluate(el=>{
+    const motion=el.getAnimations().find(a=>a.effect?.getTiming().duration===500)!
+    motion.pause()
+    motion.currentTime=250
+    const mid=parseFloat(getComputedStyle(el).getPropertyValue('--home-limit-fill'))
+    motion.finish()
+    return mid
+  })
+  expect(half).toBeCloseTo(43.3243, 2)
+  await expect(reading).toHaveText('41%')
+  await update(100,true,true)
+  await expect.poll(timing).toContain(1313)
+  await expect.poll(percent).toBe(100)
+  await update(20,false)
+  await expect(page.locator('html')).toHaveAttribute('data-suspended','')
+  await expect(reading).toHaveText('100%')
+  await update(39)
+  await expect.poll(timing).toContain(500)
+  await expect(reading).toHaveText('39%')
+  await update(8,true,false,true)
+  await expect(reading).toHaveText('8%')
+  await expect.poll(percent).toBe(8)
+  expect(await timing()).toEqual([])
+})
+

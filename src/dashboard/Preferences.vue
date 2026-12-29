@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { t } from '../i18n'
 import { useView } from './view'
 import common from '../widget/settingsLabels.json'
 import { displayNames } from '../widget/providerNames'
 
-const {prefs,word,save,saveError,api,lang,accounts,mac}=useView()
+const {prefs,word,save,saveError,api,lang,quotaProviders:ordered,mac}=useView()
 const panel=ref<HTMLElement>()
 const visible=ref(false)
 const ordering=ref(false)
@@ -29,11 +30,6 @@ const appearance:Setting[]=[
   {id:'dashBackdrop',field:'dashboardBackdrop',title:'settings.backdrop',options:{inherit:'settings.edgeDock.macBackdropInherit',solid:'settings.backdropSolid',acrylic:'appearance.windowsBackdropAcrylic',frosted:'appearance.windowsBackdropFrosted',mica:'appearance.windowsBackdropMica','mica-alt':'appearance.windowsBackdropMicaAlt',accent:'appearance.windowsBackdropAccent'}},
 ]
 const sections=[overview,appearance]
-const ordered=computed(()=>{
-  const list=[...new Set(accounts.value.map(a=>a.provider))]
-  const order=(prefs.value?.dashboardQuotaProviderOrder||'').split(',')
-  return [...new Set([...order.filter(p=>list.includes(p)),...list])]
-})
 const trigger=()=>document.getElementById('dashSettingsTrigger')!
 function position() {
   if(!visible.value || !panel.value)return
@@ -63,8 +59,6 @@ function outside(e: Event) {
   if(visible.value && !panel.value?.contains(target) && !trigger().contains(target) && !target.closest('.select-control-popup'))close(false)
 }
 function change(event:Event,field:string) {
-  // 主题选择也供原生层回写，由 createBridge 的单一 change 监听负责提交。
-  if(field==='dashboardTheme')return
   const el=event.target as HTMLInputElement
   const checked=el.type==='checkbox'
   const value=checked?el.checked:el.value
@@ -154,7 +148,7 @@ defineExpose({visible,close,toggle})
         </section>
       </div>
       <button id="dashOpenAppSettings" class="seg-btn" @click="close();api().dashboard.openAppSettings()">{{ word('settings.openApp') }}</button>
-      <button id="meterLocal" class="seg-btn"></button>
+      <button id="meterLocal" class="seg-btn" @click="close();api().dashboard.openLocal()">{{ t(mac?'采集与同步':'本机明细与导出') }}</button>
     </div>
     <div id="dashQuotaOrder" class="main-view-subpage" v-show="ordering">
       <button id="dashQuotaOrderBack" class="main-view-back" @click="ordering=false">{{ word('settings.title') }}</button>

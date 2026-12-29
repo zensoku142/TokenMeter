@@ -12,13 +12,13 @@ import type { DashboardOptions, DashboardState, WorkBuddyUsage } from '../types'
 import { appearanceSettings, material, refreshImage, systemTheme } from './appearance'
 import { isFrosted } from '../appearance'
 import { accountLimits, localPeriod, monitorPeriod, monitorSnapshot, type Snapshot } from './model'
-import { intervalLabel, timeLabel } from '../activity'
-import { projectActivity, showActivity, type ActivityDays } from './activity'
+import type { ActivityDays } from './activity'
 
 export type MonitorData = ReturnType<typeof monitorSnapshot>
 type Settings = Record<string, unknown>
-type Material = Awaited<ReturnType<typeof material>>
-type StatsEvent = { data: { stats: MonitorData['stats']; reason: 'local' } }
+export type DashboardFeedback = {
+  error: string; label: string; busy: boolean; pending: string; activity: string
+}
 const optionKeys = {
   dashboardFollowPeriodTabs: 'follow_periods', dashboardShowVelocity: 'show_velocity',
   dashboardShowQuotas: 'show_quotas', dashboardHighlightLowLimits: 'highlight_low',
@@ -37,9 +37,9 @@ function monitorSettings(p: DashboardState) {
   return {
     ...Object.fromEntries(Object.entries(optionKeys).map(([key, field]) => [key, options[field]])) as Choices,
     ...(p.platform === 'darwin' ? { dashboardShowQuotas: false, dashboardShowVelocity: false, dashboardFollowPeriodTabs: false } : {}),
-    ...appearanceSettings(p), locale: language, calendarLocale: 'zh-CN',
+    ...appearanceSettings(p), locale: language,
     fontContext: { platform: p.platform || 'win32', locale: interfaceLocale(language) },
-    hubMode: 'local', deviceId: 'local', compactTokenUnits: display.compactTokenUnits ?? 'localized',
+    compactTokenUnits: display.compactTokenUnits ?? 'localized',
     currency: display.currency ?? 'USD', currencyRatesEffective: display.currencyRates ?? {},
     tokenNumberAnimation: display.tokenNumberAnimation === 'count' ? 'count' : 'roll',
     dashboardFlowMode: options.flow_animation === false ? 'off' : options.flow_mode,
@@ -50,29 +50,21 @@ function monitorSettings(p: DashboardState) {
     dashboardVisiblePeriods: options.periods.map(monitorPeriod), vendorColors: display.vendorColors,
     defaultUsageRange: monitorPeriod(history.state?.period || 'today'), periodYearLabel: t('近一年'),
     showHomeLimitProviderNames: display.showHomeLimitProviderNames ?? true,
-    showToolIcons: display.showToolIcons ?? true, maskLimitAccountEmails: true,
+    showToolIcons: display.showToolIcons ?? true,
     showLimitUsed: display.showLimitUsed ?? false, limitProviderHiddenItems: display.limitProviderHiddenItems,
     deviceIconOverrides: display.deviceIconOverrides,
-    limitProviders: [...new Set(p.accounts.map(a => a.provider))],
     sessionTitlesEnabled: display.sessionTitlesEnabled ?? true,
     sessionContextMetric: display.sessionContextMetric ?? 'used',
   }
 }
 
-function localAnalysis(recent?: Snapshot['recent']) {
-  const selected = document.querySelector<HTMLElement>('#periodSelect [aria-pressed="true"]')?.dataset.period
-  // 同一 Tauri 窗口内保留原有按请求分页、定价和导出。交接只包含脱敏标识。
-  history.replaceState({ recent, period: selected && localPeriod(selected) }, '', '#local-analysis')
-  location.reload()
-}
-
-function showError(message = '') {
-  const error = document.getElementById('meterError')!
-  error.hidden = !message
-  error.textContent = message
-}
-
-export function createBridge(onVisibility?: (shown: boolean) => void) {
+export function createBridge(feedback: DashboardFeedback, onVisibility: (shown: boolean) => void) {
+  function localAnalysis(recent?: Snapshot['recent']) {
+    // 同一 Tauri 窗口内保留按请求分页、定价和导出。交接只包含脱敏标识和选中周期。
+    history.replaceState({ recent, period: localPeriod(selectedPeriod) }, '', '#local-analysis')
+    location.reload()
+  }
+  function showError(message: string) { feedback.error = message }
   const native = getCurrentWindow()
   const rate = rates()
   let current: DashboardState
@@ -94,24 +86,17 @@ export function createBridge(onVisibility?: (shown: boolean) => void) {
   let scanTimer: number | undefined
   let stopped = false
   let notifySettings: (settings: DashboardSettings) => void
-  let notifyMaterial: (data: Material) => void
-  let notifyStats: (event: StatsEvent) => void
+  let notifyStats: (stats: MonitorData['stats']) => void
   let refresh: () => void
   let saveQueue = Promise.resolve()
-  const theme = document.getElementById('meterTheme') as HTMLSelectElement
-  const local = document.getElementById('meterLocal')!
-  const progress = document.getElementById('meterProgress')!
-  const workspace = document.getElementById('dashWorkspace')!
   let verifyTimer: number | undefined
-  const flowPending = document.getElementById('meterFlowPending')!
   let cachedStamp = ''
   function status(label: string, busy = !!label) {
-    progress.textContent = label
-    progress.hidden = !label
-    workspace.setAttribute('aria-busy', String(busy))
+    feedback.label = label
+    feedback.busy = busy
     document.documentElement.toggleAttribute('data-no-usage', !latest)
-    flowPending.hidden = !!latest && !document.documentElement.hasAttribute('data-summary-only')
-    flowPending.textContent = busy ? t('正在读取工作区和会话…') : t('刷新失败，请重试')
+    feedback.pending = latest && !document.documentElement.hasAttribute('data-summary-only')
+      ? '' : t(busy ? '正在读取工作区和会话…' : '刷新失败，请重试')
   }
   const dispose: (() => void)[] = []
   let nextChange: number | undefined
@@ -138,24 +123,19 @@ export function createBridge(onVisibility?: (shown: boolean) => void) {
     if (!current.visible || stopped) return
     if (latest) {
       latest.stats = { ...latest.stats, limits: accountLimits(current, false, latest.stats.devices[0].periods.month) }
-      notifyStats?.({ data: { stats: latest.stats, reason: 'local' } })
+      notifyStats?.(latest.stats)
     }
     schedule()
   }
   async function paint() {
     locale.value = current.language || 'system'
     const mac = current.platform === 'darwin'
-    local.textContent = t(mac ? '采集与同步' : '本机明细与导出')
     document.documentElement.toggleAttribute('data-mac-dashboard', mac)
     document.title = 'TokenMeter · ' + t('仪表盘')
-    document.getElementById('minBtn')!.setAttribute('aria-label', t('最小化'))
-    document.getElementById('closeBtn')!.setAttribute('aria-label', t('关闭'))
-    document.getElementById('dashDrawerClose')!.setAttribute('aria-label', t('关闭'))
-    theme.value = current.options.theme || 'light'
     document.documentElement.toggleAttribute('data-still-flow', current.options.flow_animation === false)
     const wasSuspended = document.documentElement.hasAttribute('data-suspended')
     document.documentElement.toggleAttribute('data-suspended', !current.visible)
-    onVisibility?.(current.visible)
+    onVisibility(current.visible)
     if (!current.visible) {
       clearTimeout(scanTimer)
       scanTimer = undefined
@@ -164,12 +144,9 @@ export function createBridge(onVisibility?: (shown: boolean) => void) {
       if (ready && !wasSuspended) rate.clear()
     }
     const p = current
-    const actual = await material(p)
+    await material(p)
     if (p !== current || stopped || !p.visible) return
-    if (ready) {
-      notifyMaterial?.(actual)
-      notifySettings?.(monitorSettings(p))
-    }
+    if (ready) notifySettings?.(monitorSettings(p))
     if (!p.options.show_velocity) rate.clear()
   }
   // 积分查询可能分页，不能阻塞本机快照。仅在账户读数更新或重新打开时补查，复用账单缓存。
@@ -325,7 +302,7 @@ export function createBridge(onVisibility?: (shown: boolean) => void) {
           if (current.visible) refresh?.()
         }, fillDetails ? 0 : result.verify_after_ms ?? 0)
       }
-      document.querySelector<HTMLElement>('.dash-hero-activity')!.title = result.partial_activity
+      feedback.activity = result.partial_activity
         ? t('消息数和活跃时间仅统计有对应记录的来源') : ''
       const last = result.sync?.last_sync
       const lastSync = last ? ' · ' + t('上次同步') + ' ' + new Date(last * 1000).toLocaleString() : ''
@@ -401,9 +378,10 @@ export function createBridge(onVisibility?: (shown: boolean) => void) {
     if (current?.visible && current.options.show_velocity) rate.update(points)
   })
   systemTheme.addEventListener('change', onChange)
-  window.addEventListener('storage', event => {
+  function onStorage(event: StorageEvent) {
     if (event.key === widgetKey && ready && !stopped) notifySettings?.(monitorSettings(current))
-  })
+  }
+  window.addEventListener('storage', onStorage)
   function macVisibility() {
     if (current?.platform !== 'darwin' || stopped) return
     current.visible = !document.hidden
@@ -412,13 +390,14 @@ export function createBridge(onVisibility?: (shown: boolean) => void) {
       clearTimeout(nextChange)
       clearTimeout(verifyTimer)
     }
-    // 上游渲染器在重新可见时调用 getStats，恢复已停止的校验和定时检查。
+    // 恢复时由视图重新读取一次，接续隐藏时暂停的校验和定时检查。
     dirty = true
   }
   document.addEventListener('visibilitychange', macVisibility)
   const initial = syncState().catch(() => showError(t('刷新失败，请重试')))
-  window.addEventListener('pagehide', () => {
+  function destroy() {
     stopped = true
+    window.removeEventListener('storage', onStorage)
     clearTimeout(nextChange)
     clearTimeout(scanTimer)
     clearTimeout(verifyTimer)
@@ -427,27 +406,20 @@ export function createBridge(onVisibility?: (shown: boolean) => void) {
     rate.clear()
     dispose.forEach(off => off())
     systemTheme.removeEventListener('change', onChange)
-  }, { once: true })
-
-  theme.addEventListener('change', () => {
-    void updateSettings({ dashboardTheme: theme.value }).catch(() => {
-      theme.value = current.options.theme || 'light'
-      document.getElementById('dashSettingsError')!.classList.remove('hidden')
-    })
-  })
+  }
   function macSettings() {
-    document.getElementById('dashSettings')?.hidePopover?.()
     void import('./macSettings').then(({ openSettings }) => openSettings()).catch(() => showError(t('刷新失败，请重试')))
   }
-  local.addEventListener('click', () => current.platform === 'darwin' ? macSettings() : localAnalysis())
-  document.querySelector<HTMLElement>('.dash-header')!.addEventListener('mousedown', event => {
+  function startDrag(event: MouseEvent) {
     if (event.button !== 0 || current?.options.window === 'desktop' || (event.target as Element).closest('button,select,input,[role=group]')) return
     if (event.detail === 2) void native.toggleMaximize()
     else void native.startDragging()
-  })
+  }
   return {
+    destroy,
     dashboard: {
-      selectPeriod,
+      selectPeriod, startDrag,
+      openLocal: () => current.platform === 'darwin' ? macSettings() : localAnalysis(),
       initialStats: () => current ? { limits: accountLimits(current) } : null,
       minimize: () => native.minimize(), close: () => native.close(),
       openAppSettings: () => current.platform === 'darwin' ? macSettings() : invoke('dashboard_open_settings'),
@@ -458,41 +430,26 @@ export function createBridge(onVisibility?: (shown: boolean) => void) {
         void revealDashboard(current).catch(() => showError(t('刷新失败，请重试')))
       },
     },
-    async getNativeMaterialState() {
-      await initial
-      return current && material(current)
-    },
-    async getAppInfo() {
-      await initial
-      return current?.platform === 'darwin' ? { platform: 'darwin' } : { platform: 'win32', osRelease: '10.0.' + current?.windows_build }
-    },
     async getSettings() {
       await initial
       return current ? monitorSettings(current) : undefined
     },
     updateSettings,
-    async getStats(options?: { force?: boolean }) {
-      // WebView 获得焦点也会触发上游 refresh。按事件失效，避免每次切回都传输全部会话。
-      if (dirty || options?.force || day !== overviewDay(new Date()) || !reading) reading = read(!!options?.force)
-      return (await reading).stats
-    },
-    async getDashboardHistory() {
-      return (await reading)?.history
+    getUsage(force: boolean) {
+      // 汇总与历史必须来自同一次读取，窗口切回时复用未失效的快照。
+      if (dirty || force || day !== overviewDay(new Date()) || !reading) reading = read(force)
+      return reading
     },
     getDashboardIntraday(start: string, end: string) {
       return invoke<ActivityDays>('dashboard_intraday', { start, end, lastScan: scan, snapshotId })
     },
     localActivityHint: () => t('分时和速度仅保留在本机，请切换到本机查看。'),
-    projectActivity, showActivity, timeLabel, intervalLabel,
     getSessionDetail: detail,
     onSettingsPush(fn: typeof notifySettings) { notifySettings = fn },
-    onNativeMaterialState(fn: typeof notifyMaterial) { notifyMaterial = fn },
     onStatsPush(fn: typeof notifyStats) { notifyStats = fn },
     onDashboardHistoryChanged(fn: typeof refresh) { refresh = fn },
-    onDashboardLiveRates(fn: (data: { all: LiveRate | null; devices: Record<string, LiveRate> }) => void) {
-      rate.subscribe(reading => fn(reading.sample
-        ? { all: reading, devices: { local: reading } }
-        : { all: null, devices: {} }))
+    onDashboardLiveRates(fn: (reading?: LiveRate) => void) {
+      rate.subscribe(reading => fn(reading.sample ? reading : undefined))
     },
   }
 }

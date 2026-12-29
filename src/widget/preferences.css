@@ -404,9 +404,6 @@
 #currencyRateRow { display: grid; gap: 4px; }
 #currencyRateManualField { display: grid; align-items: center; grid-template-columns: auto minmax(0,1fr); gap: 8px; padding-bottom: 2px; color: var(--muted); }
 #currencyRateOverrideInput { background: rgba(var(--sunken-rgb),.48); height: 29px; }
-.settings-list-icon.row-icon-gemini { mask-image: url('../../third_party/token-monitor/assets/icons/gemini-cli.svg'); }
-.settings-list-icon.row-icon-opencode { mask-image: url('../../third_party/token-monitor/assets/icons/opencode.svg'); }
-.settings-list-icon.row-icon-zcode { mask-image: url('../../third_party/token-monitor/assets/icons/zai.svg'); }
 .tool-preference-list.filtered > .tool-preference-row, .settings-list-group-label + .tool-preference-row,
 .settings-list-group-toggle + .tool-preference-row { margin-top: 6px; }
 .tool-waiting { margin-inline: 2px; color: var(--muted); font-size: .59375rem; line-height: 1.2; }

@@ -1,12 +1,39 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { formatCurrencyAmount } from '../presentation/amounts'
-import { providerColors } from '../metrics'
+import { brandMark } from '../presentation/marks'
+import { createHomeLimitMotion } from '../presentation/meters'
+import { computed, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, watch } from 'vue'
+import { quotaRows } from '../presentation/quotas'
+import { brands } from '../presentation/brandColors'
+import { visibleColor } from './topology'
 import { displayNames } from '../widget/providerNames'
-import { visibleQuota } from '../widget/display'
-import { useView, type Account } from './view'
+import { useView } from './view'
 
-const {accounts,word,prefs,shown,canUseDetails}=useView()
+const {accounts,quotaProviders,word,prefs,lang,shown,reduced,tab,canUseDetails}=useView()
+const list = ref<HTMLElement>()
+const motion = createHomeLimitMotion({
+  formatPercent: value => Math.round(value) + '%',
+  numberMode: () => String(prefs.value?.tokenNumberAnimation || 'roll'),
+  prefersReducedMotion: () => reduced.value || tab.value !== 'activity',
+})
+let previous: ReturnType<typeof motion.capture> | undefined
+// 复用小窗的剩余量、重置和数字插值。先读上一帧，更新后按账户和额度窗口配对。
+onBeforeUpdate(() => {
+  previous = list.value && !reduced.value ? motion.capture(list.value) : undefined
+})
+function animateRows() {
+  const el = list.value
+  if (el) motion.animate(el, previous, {entry: !previous?.size})
+  previous = undefined
+}
+onMounted(animateRows)
+onUpdated(animateRows)
+watch([reduced,tab], () => {
+  if (!reduced.value && tab.value === 'activity') return
+  motion.settle()
+  list.value?.getAnimations({subtree:true}).forEach(a => a.cancel())
+})
+onBeforeUnmount(() => motion.settle())
+
 const now=ref(Date.now())
 const used=computed(()=>!!prefs.value?.showLimitUsed)
 let minute:number|undefined
@@ -17,37 +44,11 @@ watch(shown,visible=>{
   minute=window.setInterval(()=>{now.value=Date.now()},60_000)
 },{immediate:true})
 onBeforeUnmount(()=>clearInterval(minute))
-function countdown(ms:number) {
-  const minutes=Math.max(0,Math.round(ms/60000))
-  const hours=Math.floor(minutes/60)
-  if(hours>=24)return Math.floor(hours/24)+'d '+hours%24+'h'
-  if(hours)return hours+'h '+minutes%60+'m'
-  return minutes?minutes+'m':'<1m'
-}
-function metrics(account:Account) {
-  const provider=account.provider
-  const show=visibleQuota(prefs.value?.limitProviderHiddenItems,provider)
-  return account.windows.flatMap(w=>{
-    const kind=String(w.kind||'')
-    const label=String(w.label||'')
-    if(!show({kind,label,metric:w.metric}))return []
-    const remaining=w.remainingPercent==null?undefined:Number(w.remainingPercent)
-    const percent=remaining==null?undefined:used.value?100-remaining:remaining
-    const left=w.resetsAt?Date.parse(String(w.resetsAt))-now.value:0
-    const minutes=Number(w.windowMinutes)
-    const ratio=left/(minutes*60000)
-    const pace=ratio>0&&ratio<=1?(used.value?1-ratio:ratio)*100:undefined
-    const value=w.metric==='credits'?formatCurrencyAmount(Number(w.remaining),String(w.currency))
-      :percent==null?String(w.value??'—'):Math.round(percent)+'%'
-    return [{label,percent,value,reset:left>0?countdown(left):'',remaining,pace,
-      alert:prefs.value?.dashboardHighlightLowLimits && remaining!=null && remaining<20}]
-  })
-}
 const rows=computed(()=>{
   // 同步包只有用量。单独看远端设备时不可挂上本机的额度账户。
   if(!canUseDetails.value)return []
   const options=prefs.value
-  const order=(options?.dashboardQuotaProviderOrder||'').split(',').filter(Boolean)
+  const order=quotaProviders.value
   const colors=options?.vendorColors as Record<string,string>|undefined
   const siblings=new Map<string,number>()
   for(const a of accounts.value)siblings.set(a.provider,(siblings.get(a.provider)||0)+1)
@@ -56,11 +57,16 @@ const rows=computed(()=>{
     const name=displayNames[id]||id
     const suffix=a.accountName
     const title=!suffix||siblings.get(id)===1?name:options?.showHomeLimitProviderNames || !options?.showToolIcons?name+' · '+suffix:suffix
-    const color=colors?.[id]||providerColors[id]||'var(--accent)'
-    const windows=metrics(a)
-    return {id,title,color,key:a.accountKey,plan:a.planLabel,windows,
-      level:Math.min(...windows.map(w=>w.remaining===100?101:w.remaining??100)),rank:order.includes(id)?order.indexOf(id):order.length}
-  }).filter(a=>a.windows.length).sort((a,b)=>a.rank-b.rank||a.level-b.level)
+    const color=visibleColor(colors?.[id]||brands[id]?.color||brands.default.color)
+    const windows=quotaRows(a,lang.value,options?.limitProviderHiddenItems,used.value,now.value)
+    const label=(a.planLabel||suffix||'').trim()
+    const plan=label.includes('@')?'':label.replace(/^[a-z]/,c=>c.toUpperCase())
+    return {id,title,color,key:a.accountKey,plan,windows,
+      level:Math.min(...windows.map(w=>w.remaining??100)),rank:order.indexOf(id)}
+  }).filter(a=>a.windows.length).sort((a,b)=>{
+    // 用户指定排序后，同一平台的多个连接保持账户列表顺序；否则最低余额优先。
+    return (options?.dashboardQuotaProviderOrder ? 0 : a.level-b.level) || a.rank-b.rank
+  }).slice(0,24)
 })
 </script>
 <template>
@@ -70,7 +76,7 @@ const rows=computed(()=>{
       <span id="dashQuotasCount" class="dash-surface-sub">{{ word(!rows.length?'quotas.empty':used?'settings.limits.barsUsed':'settings.limits.barsRemaining') }}</span>
     </div>
     <div class="dash-quotas-viewport">
-      <div id="dashQuotas" class="home-module-body dash-quotas-list">
+      <div id="dashQuotas" ref="list" class="home-module-body dash-quotas-list">
         <div v-if="!rows.length" class="dash-ghost-list dash-ghost-list--quotas" aria-hidden="true">
           <div v-for="i in 3" :key="i" class="home-limit-account is-ghost">
             <div class="home-limit-account-head"><i class="ghost-fill"/><span class="home-list-name"><i class="ghost-bar"/></span></div>
@@ -82,22 +88,28 @@ const rows=computed(()=>{
         </div>
         <article v-for="row of rows" :key="row.key" class="home-limit-account" :data-provider="row.id" :style="{'--provider':row.color}">
           <div class="home-limit-account-head">
-            <span v-if="prefs?.showToolIcons!==false" class="home-list-mark row-icon limit-icon" :class="'row-icon-'+row.id"></span>
+            <!-- 小窗的图标开关只影响这里的账户标题，图标列始终存在。 -->
+            <span aria-hidden="true" class="home-list-mark row-icon limit-icon" v-bind="brandMark(row.id,'limit')"></span>
             <span class="home-list-name">{{ row.title }}</span><span v-if="row.plan" class="home-limit-plan">{{ row.plan }}</span>
           </div>
           <div class="home-limit-windows">
             <div v-for="(w,i) of row.windows" :key="i" class="home-limit-window"
-              :class="{'is-untouched':w.remaining===100,'is-alert':w.alert,'is-empty':w.alert&&!w.remaining,'is-value':w.percent==null}">
-              <span class="home-limit-window-label">{{ w.label }}</span>
+              :data-limit-motion-key="[row.key,row.title,w.key].join('\0')"
+              :data-limit-remaining-percent="w.remaining" :data-limit-reset-at="w.reset"
+              :class="{'is-untouched':w.remaining!=null&&w.remaining>=99.5,'is-low':prefs?.dashboardHighlightLowLimits&&w.remaining!=null&&w.remaining>0&&w.remaining<20,
+                'is-exhausted':prefs?.dashboardHighlightLowLimits&&w.remaining===0,'is-value':w.percent==null}">
+              <span class="home-limit-window-label">{{ w.title }}</span>
+              <span class="home-limit-reset">{{ w.countdown }}</span>
               <template v-if="w.percent!=null">
-                <span class="home-limit-reset">{{ w.reset }}</span>
-                <span class="home-limit-track" :class="{'has-pace':w.pace!=null}" :style="{'--fraction':w.percent+'%'}">
-                  <span class="home-limit-meter"><span class="home-limit-fill" /></span>
+                <span class="home-limit-track" :class="{'has-pace':w.pace!=null}" :data-limit-fill="w.percent.toFixed(1)"
+                  :style="{'--home-limit-fill':w.percent.toFixed(1)+'%', '--home-limit-pace':w.pace==null?undefined:w.pace.toFixed(1)+'%'}">
+                  <span class="home-limit-meter"><span class="home-limit-ghost" /><span class="home-limit-fill" /></span>
                   <span class="home-limit-tip" aria-hidden="true" />
-                  <span v-if="w.pace!=null" class="home-limit-pace" :style="{left:w.pace+'%'}"></span>
+                  <span v-if="w.pace!=null" class="home-limit-pace" aria-hidden="true"></span>
                 </span>
               </template>
-              <span class="home-list-value">{{ w.value }}</span>
+              <span class="home-list-value" :data-limit-motion-value="w.percent==null?undefined:Math.round(w.percent)"
+                :data-limit-motion-text="w.percent==null?undefined:w.value">{{ w.value }}</span>
             </div>
           </div>
         </article>

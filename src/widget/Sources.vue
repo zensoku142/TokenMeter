@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { brandMark } from '../presentation/marks'
 import { computed, ref } from 'vue'
 import { FolderOpen } from '@lucide/vue'
 import { t } from '../i18n'
@@ -16,7 +17,6 @@ const scanning = ref(false)
 const untracked = ref(false)
 const names: Record<string, string> = { ...local, claude:'Claude' }
 const order = ['claude','codex','opencode','antigravity','gemini','zcode','workbuddy','dsh']
-const iconClass = (id: string) => 'row-icon-' + (id === 'dsh' ? 'deepseek' : id)
 const clients = computed(() => options.value!.clients.split(',').filter(Boolean))
 const query = computed(() => filter.value.toLocaleLowerCase().trim())
 const split = computed(() => !query.value && groups.value[1].length > 0)
@@ -86,7 +86,7 @@ async function selectRoot(key: string) {
           <span class="settings-list-group-label">{{ label('tools.group.untracked',{count:group.length}) }}</span>
           <span class="settings-list-group-icons">
             <template v-if="!untracked">
-              <span v-for="id in group" :key="id" class="settings-list-group-icon"><span class="settings-list-icon" :class="iconClass(id)" /></span>
+              <span v-for="id in group" :key="id" class="settings-list-group-icon"><span class="settings-list-icon" v-bind="brandMark(id,'settings')" /></span>
             </template>
           </span>
           <span class="settings-list-group-action">{{ label(untracked?'list.group.collapse':'list.group.showAll') }}</span>
@@ -97,7 +97,7 @@ async function selectRoot(key: string) {
             :aria-controls="'toolHealthPanel-'+id" @click="inspect(id)">
             <span class="tool-preference-chevron"><span class="cursor-disclosure-icon"></span></span>
             <span class="tool-preference-label">
-              <span class="settings-list-icon" :class="iconClass(id)" aria-hidden="true"></span>
+              <span class="settings-list-icon" v-bind="brandMark(id,'settings')" aria-hidden="true"></span>
               <span class="tool-preference-name">{{ names[id] }}</span>
             </span>
           </button>

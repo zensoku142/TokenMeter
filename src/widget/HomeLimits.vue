@@ -1,13 +1,13 @@
 <script setup lang="ts">
+import { brandMark } from '../presentation/marks'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onBeforeUpdate, onUpdated, ref, watch } from 'vue'
 import { now } from '../state'
 import { displayNames as names } from './providerNames'
 import { t } from '../i18n'
 import { providerColors } from '../metrics'
-import { formatCurrencyAmount } from '../presentation/amounts'
+import { quotaRows } from '../presentation/quotas'
 import { createHomeLimitMotion } from '../presentation/meters'
 import { homeLabel } from './labels'
-import { visibleQuota } from './display'
 import { management } from './management'
 import { quotaPanel, type createWidgetBridge } from './bridge'
 import type { Limit, Options } from './home'
@@ -28,40 +28,14 @@ const word = (key: Parameters<typeof homeLabel>[1]) => homeLabel(props.options.l
 const modes = computed(() => props.options.homeLimitDisplayMode)
 const classic = computed(() => modes.value === 'text' || modes.value === 'bars')
 const used = computed(() => !!props.options.showLimitUsed)
-function resetLabel(ms: number) {
-  const total = Math.max(0, Math.round(ms / 60000))
-  const hours = Math.floor(total / 60)
-  if (hours >= 24) return Math.floor(hours / 24) + 'd ' + hours % 24 + 'h'
-  return hours ? hours + 'h ' + total % 60 + 'm' : total ? total + 'm' : '<1m'
-}
 
 function metrics(account: Limit) {
-  const provider = account.provider
-  const visible = visibleQuota(props.options.limitProviderHiddenItems, provider)
-  const filtered = account.windows.filter(w => visible({kind: String(w.kind), label: String(w.label), metric:w.metric}))
-  return filtered.map(w => {
-    const kind = String(w.kind || '')
-    const name = String(w.label || '')
-    const remaining = w.remainingPercent == null ? undefined : Number(w.remainingPercent)
-    const percent = remaining == null ? undefined : used.value ? 100 - remaining : remaining
-    let title = name
-    if (['session', 'weekly', 'daily', 'billing', 'monthly'].includes(kind) && provider !== 'antigravity') {
-      const generic = word(kind as 'session' | 'weekly' | 'daily' | 'billing' | 'monthly')
-      const named = !/^(session|5-hour|5h|daily|weekly|monthly|billing)?$/i.test(name)
-      const shared = filtered.some(other => other !== w && other.kind === kind)
-      title = kind === 'billing' && name ? name : shared && named ? name + ' ' + generic : generic
-    }
-    const reset = w.resetsAt ? String(w.resetsAt) : undefined
-    const left = reset ? Date.parse(reset) - now.value : 0
-    const duration = Number(w.windowMinutes) * 60000
-    const pace = left > 0 && left <= duration ? (used.value ? 1 - left / duration : left / duration) * 100 : null
-    const countdown = left > 0 ? resetLabel(left) : ''
-    const value = w.metric === 'credits' ? formatCurrencyAmount(Number(w.remaining), String(w.currency))
-      : w.value != null ? String(w.value) : percent == null ? '—' : Math.round(percent) + '%'
-    const warning = props.options.showHomeLimitBars && remaining != null && remaining < 20
-    return { key: kind + ':' + name, title, value, countdown, reset, pace, percent, remaining,
-      opacity: kind === 'session' || kind === 'daily' ? .95 : .68,
-      warn: warning && remaining !== 0, empty: warning && remaining === 0 }
+  const o = props.options
+  const rows = quotaRows(account, o.locale, o.limitProviderHiddenItems, used.value, now.value)
+  return (classic.value ? rows.slice(0, 2) : rows).map(item => {
+    const warning = o.showHomeLimitBars && item.remaining != null && item.remaining < 20
+    return { ...item, opacity: item.kind === 'session' || item.kind === 'daily' ? .95 : .68,
+      warn: warning && item.remaining !== 0, empty: warning && item.remaining === 0 }
   })
 }
 
@@ -160,7 +134,7 @@ onBeforeUnmount(() => {
           :style="{ '--provider': row.color }">
           <button class="home-limit-toggle" type="button" :aria-expanded="row.key === selected" @click="toggle(row.key)">
             <div class="home-limit-account-head">
-              <span class="home-list-mark" :class="options.showToolIcons ? 'row-icon row-icon-' + row.id + ' limit-icon' : ''"></span>
+              <span class="home-list-mark" v-bind="options.showToolIcons ? brandMark(row.id, 'limit') : undefined" :class="{'row-icon limit-icon':options.showToolIcons}"></span>
               <span class="home-list-name">{{ row.name }}</span>
               <span v-if="row.plan" class="home-limit-plan" :aria-label="row.plan">{{ row.plan }}</span>
             </div>

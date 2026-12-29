@@ -1,3 +1,4 @@
+import { dashboardUsage } from './usage-fixture'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
 import { monitorFixture } from './monitor-fixture'
@@ -231,13 +232,10 @@ test('resuming across midnight never moves historical charges or revives invalid
   })
   await expect(page.locator('#dashHeroTokens')).toHaveText('5,804,000')
   await expect(page.locator('.topo-node--endpoint.is-active')).toHaveCount(1)
-  const detail = await page.evaluate(async () => {
-    const h = window as any
-    const { periods } = await h.tokenMonitor.getStats()
-    const key = 'codex:' + h.snapshot.groups[0].session
-    return [periods.today.sessions[key] ?? null, Date.parse(periods.yesterday.sessions[key].lastUsedAt),
-      Date.parse(periods.month.sessions[key].lastUsedAt), periods.yesterday.sessions[key].totalTokens]
-  })
+  const { stats: { periods } } = await dashboardUsage(page)
+  const key = await page.evaluate(() => 'codex:' + (window as any).snapshot.groups[0].session)
+  const detail = [periods.today.sessions[key] ?? null, Date.parse(periods.yesterday.sessions[key].lastUsedAt),
+    Date.parse(periods.month.sessions[key].lastUsedAt), periods.yesterday.sessions[key].totalTokens]
   expect(detail).toEqual([null, Date.parse('2026-12-25T04:00:00Z'), Date.parse('2026-12-26T03:59:57Z'), 102845564])
 })
 

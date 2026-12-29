@@ -1,6 +1,6 @@
 @import '../brand.css';
 
-/* 玻璃染色直接沿用上游 styles.css 的 --glass，避免重复叠加主窗旧版不透明度。 */
+/* 背景图片按大窗透明度单独染色，避免叠加主窗的玻璃底色。 */
 :root[data-wallpaper]:not([data-frosted]) body {
   background: var(--wallpaper) center / cover no-repeat;
 }

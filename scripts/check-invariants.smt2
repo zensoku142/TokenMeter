@@ -355,15 +355,3 @@
             (not (= (+ tb (- 3600 (- tb ta))) (+ ta 3600)))))
 (check-sat)
 (pop)
-
-(echo "monitor-renderer.ts: one RCS replacement only changes the selected original interval")
-;; Delete b lines after position a, insert c there. Prefix and suffix are untouched.
-(define-fun shift ((i Int)) Int (ite (< i a) i (+ (- i b) c)))
-(push)
-(assert (and (<= 0 a) (<= 0 b) (<= 0 c) (<= (+ a b) len)
-             (<= 0 index) (< index len) (or (< index a) (>= index (+ a b)))))
-(assert (or (< (shift index) 0) (>= (shift index) (+ (- len b) c))
-            (and (<= a (shift index)) (< (shift index) (+ a c)))
-            (and (>= index (+ a b)) (not (= (- len index) (- (+ (- len b) c) (shift index)))))))
-(check-sat)
-(pop)

@@ -1,3 +1,0 @@
-d10 1
-a10 1
-  function createHost({ document, window, bridge, services = {}, importModule = url => import(/* @vite-ignore */ url), onError = () => {}, onLoaded = () => {} }) {

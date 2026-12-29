@@ -1,5 +1,5 @@
 import { computed, shallowRef, watch } from 'vue'
-import { brands } from '../presentation/brandColors'
+import { brands, clientColor, modelBrand } from '../presentation/brandColors'
 import type { Rail } from '../presentation/flow'
 import { topName, sessionExpiry, type SessionGroup } from './sessions'
 import { useView, type Detail, type Session } from './view'
@@ -48,7 +48,7 @@ export function projectPaint(values:Totals,colors:Record<string,string>|undefine
   const sorted=Object.entries(values).filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))
   const total=sorted.reduce((v,entry)=>v+entry[1],0)
   if(!total)return 'transparent'
-  const paints=sorted.map(([id])=>colors?.[id]||brands[id]?.color||'#141421')
+  const paints=sorted.map(([id])=>clientColor(id,colors))
   if(sorted.length===1)return paints[0]
   let start=0
   const stops=sorted.map(([,n],index)=>{
@@ -108,7 +108,7 @@ export function useTopology(){
   const mode=computed(()=>prefs.value?.dashboardFlowMode==='stagger'?'stagger':'sync')
   const palette=computed(()=>prefs.value?.vendorColors as Record<string,string>|undefined)
   const color=(key:string)=>{
-    return visibleColor(palette.value?.[key]||brands[key]?.color||'#141421')
+    return visibleColor(clientColor(key,palette.value))
   }
   const graph=computed(()=>{
     const p=current.value
@@ -230,7 +230,7 @@ export function useTopology(){
             active:false,shift:0,color:color(h.detail.id)})
         }
         const client=topName(owners)||topName(p.clients)
-        ends.push({key,name:id,connected:true,value:n,note:client,icon:client,cost:p.modelCosts[id],
+        ends.push({key,name:id,connected:true,value:n,note:client,icon:modelBrand(id),cost:p.modelCosts[id],
           missing:p.modelUnpricedTokens?.[id],detail:{kind:'model',id}})
       }
     }

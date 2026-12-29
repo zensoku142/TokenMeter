@@ -6,13 +6,12 @@ const { stats,devices,deviceId,device,period,word,compact }=useView()
 const button=ref<HTMLElement>()
 const panel=ref<HTMLElement>()
 const open=ref(false)
-const kind=(id?:string)=>['laptop','phone','tablet','server'].includes(id||'')?id:'desktop'
 const entries=computed(()=>{
   const rows=devices.value.map(d=>{
     const data=d.periods[period.value]
     const top=Object.values(data.projects).sort((a,b)=>b.tokens-a.tokens)[0]
     const system=d.platform==='darwin'?'macOS':d.platform==='win32'?'Windows':d.platform
-    return { id:d.deviceId,name:d.displayName,kind:kind(d.deviceKind),tokens:data.totalTokens,
+    return { id:d.deviceId,name:d.displayName,kind:d.deviceKind,tokens:data.totalTokens,
       sub:[d.isLocal?word('fleet.local'):system,top?.label].filter(Boolean).join(' · ') }
   })
   const total=stats.value?.periods[period.value].totalTokens||0
@@ -68,7 +67,7 @@ defineExpose({close})
   <div v-show="devices.length>1" id="dashDeviceScope" class="dash-device-scope" :class="{'is-open':open}">
     <button id="dashDeviceTrigger" ref="button" class="dash-device-trigger" aria-haspopup="menu" :aria-expanded="open"
       @click="toggle($event.detail===0)" @keydown.down.prevent="toggle(true)">
-      <span :class="'device-kind-icon device-kind-'+kind(device?.deviceKind)" />
+      <span :class="'device-kind-icon device-kind-'+(device?.deviceKind||'desktop')" />
       <span class="dash-device-trigger-label">{{ device?.displayName || word('fleet.all') }}</span>
       <span class="dash-device-trigger-chevron"></span>
     </button>

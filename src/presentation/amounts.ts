@@ -9,10 +9,6 @@ export function supportsLocalizedCompactTokenUnits(locale: string) {
   return /^(?:ko|ja|zh)(?:[-_]|$)/i.test(locale)
 }
 
-export function normalizeCompactTokenUnits(units: unknown) {
-  return units === 'localized' ? 'localized' : 'western'
-}
-
 export function effectiveCompactTokenUnits(units: string, locale: string) {
   return units === 'localized' && supportsLocalizedCompactTokenUnits(locale) ? 'localized' : 'western'
 }

@@ -1,43 +1,12 @@
 import * as values from './numbers'
 
-type Data = Record<string, unknown>
-const clean = (value: unknown) => String(value || '').trim()
-const lower = (value: unknown) => clean(value).toLowerCase()
-
-// 仅用于 DOM 复用。保留已有 FNV-1a 标识，不把邮箱、目录或账户名写进 DOM。
-function rowId(parts: string[]) {
-  const key = parts.join('\0')
-  let id = 0x811c9dc5
-  for (let i = 0; i < key.length; i++) id = Math.imul(id ^ key.charCodeAt(i), 0x01000193)
-  return (id >>> 0).toString(36)
-}
-export function providerKey(row: Data = {}) {
-  const kind = lower(row?.provider)
-  const id = [row?.accountKey, row?.webAccountKey, lower(row?.accountEmail), row?.accountName,
-    row?.accountLabel, row?.profileId].map(clean).find(Boolean) || 'default'
-  const parts = [kind, id]
-  if (kind === 'alibaba') parts.push(clean(row.region) || 'cn')
-  if (kind === 'muse') parts.push(lower(row.source))
-  return rowId(parts)
-}
-export function windowKey(label: string, row: Data = {}) {
-  const key = [row?.limitId, row?.id, row?.quotaId, row?.model, row?.group].map(clean).find(Boolean)
-  return rowId([lower(row?.kind), key || '', lower(row?.label || label), row?.additional === true ? 'additional' : 'canonical'])
-}
 function numeric(input: unknown) {
   return input == null || input === '' || !Number.isFinite(Number(input)) ? null : Number(input)
 }
-export function displayPercent(input: unknown) {
+function displayPercent(input: unknown) {
   const n = numeric(input)
   return n === null ? null : Math.min(100, Math.max(0, n))
 }
-export function remainingPercent(row?: Data) {
-  const remaining = displayPercent(row?.remainingPercent)
-  if (remaining != null) return remaining
-  const used = displayPercent(row?.usedPercent)
-  return used == null ? null : 100 - used
-}
-
 type Level = { remaining?: string; reset?: string; fill: number | null }
 type Motion = { from: number; to: number; at: number; duration: number; refill: boolean; ghost?: number }
 type Reading = Level & {
@@ -53,7 +22,7 @@ type Preferences = {
   prefersReducedMotion: () => boolean
   formatPercent: (value: number) => string
 }
-export const EASING = 'cubic-bezier(0.333, 0.667, 0.667, 1)'
+const EASING = 'cubic-bezier(0.333, 0.667, 0.667, 1)'
 const ease = 'cubic-bezier(0.22, 0.9, 0.24, 1)'
 const rows = (root: HTMLElement) => root.querySelectorAll<HTMLElement>('.home-limit-window[data-limit-motion-key]')
 function parts(row: HTMLElement) {
@@ -142,7 +111,7 @@ export function createHomeLimitMotion(prefs: Preferences) {
     setTimeout(() => { if (running.delete(finish)) finish() }, values.duration)
   }
 
-  function animate(root: HTMLElement, previous: ReturnType<typeof capture>, { entry = false } = {}) {
+  function animate(root: HTMLElement, previous: ReturnType<typeof capture> | undefined, { entry = false } = {}) {
     if (prefs.prefersReducedMotion() || !entry && !previous?.size) return
     const at = Number(document.timeline.currentTime ?? performance.now())
     let order = 0

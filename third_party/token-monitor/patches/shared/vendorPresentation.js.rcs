@@ -1,3 +1,0 @@
-a37 2
-    { id: 'openai', label: 'OpenAI API', icon: 'codex', color: '#49a3b0' },
-    { id: 'nayuto', label: 'NayutoAI', icon: 'thirdparty', color: '#73bdf5' },

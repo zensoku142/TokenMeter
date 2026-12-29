@@ -63,7 +63,7 @@ const cards=computed(()=>{
   <div id="dashCards" ref="root" class="dash-cards">
     <div v-for="[key,title,value] of cards" :key="key" class="dash-card" :data-stat="key">
       <div class="dash-card-v"><span class="dash-card-v-text">{{ value }}</span><span
-        v-if="key==='totalCost'&&unpriced" class="usage-cost-info" tabindex="0" :aria-label="hint" :title="hint" /></div>
+        v-if="key==='totalCost'&&unpriced" class="usage-cost-info" tabindex="0" :aria-label="hint" /></div>
       <span class="dash-card-k">{{ word(title) }}</span>
     </div>
   </div>

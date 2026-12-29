@@ -1,10 +1,10 @@
 <script setup lang="ts">
+import { brandMark } from '../presentation/marks'
 import { computed, ref } from 'vue'
-import { brands } from '../presentation/brandColors'
+import { brands, modelBrand } from '../presentation/brandColors'
 import Segment from './Segment.vue'
 import { useView } from './view'
-import { topName } from './sessions'
-import type { Axis } from './series'
+import { seriesColor, type Axis } from './series'
 
 const {current,sessions,completeSessions,word,compact,money,drawer,prefs,highlight}=useView()
 function linked(axis:Axis,id:string){
@@ -30,15 +30,15 @@ const groups=computed(()=>{
     const measures=tool?p.clients:p.models
     const prices=tool?p.clientCosts:p.modelCosts
     const rows=Object.keys(measures).map(id=>{
-      const provider=tool?id:topName(Object.fromEntries(Object.entries(p.clientModels||{}).map(([k,row])=>[k,row[id]||0])))
+      const mark=tool?brandMark(id):brandMark(modelBrand(id),'model')
       const value=cost?(prices[id]||0):measures[id]
       const count=tool&&completeSessions.value?counts.get(id):0
       const share=total?100*value/total:0
-      return {id,value,share,provider,color:overrides?.[provider]||brands[provider]?.color||'var(--accent)',
+      return {id,value,share,mark,color:seriesColor(id,which,overrides),
         label:tool?brands[id]?.name||id:id,
         detail:count?word(count===1?'tools.sessionMetaOne':'tools.sessionMeta',{count}):'',
         text:cost?money(value):compact(value)}
-    }).sort((a,b)=>b.value-a.value)
+    }).sort((a,b)=>b.value-a.value||a.label.localeCompare(b.label))
     return {which,rows:mode.value==='both'?rows.slice(0,6):rows}
   }
   return [data('client'),data('model')].filter(group=>mode.value==='both'?group.rows.length||!p.totalTokens:mode.value===group.which)
@@ -77,10 +77,11 @@ const groups=computed(()=>{
           @focus="highlight={axis:group.which,id:row.id}" @blur="highlight=undefined"
           :data-bd-kind="group.which" :data-bd-id="row.id" @click="drawer={kind:group.which==='client'?'tool':'model',id:row.id}">
           <span class="dash-bd-name">
-            <span class="dash-bd-icon row-icon" :class="'row-icon-'+row.provider" />
+            <span v-if="row.mark" class="dash-bd-icon row-icon" :class="{'model-icon':group.which==='model'}" v-bind="row.mark" />
+            <span v-else class="dash-bd-swatch" :style="{background:row.color}" />
             <span class="dash-bd-name-text">{{ row.label }}</span><span v-if="row.detail" class="dash-bd-name-meta">{{ row.detail }}</span>
           </span>
-          <span class="dash-bd-bar-bg"><span class="dash-bd-bar-fill" :style="{width:row.share+'%',background:row.color}" /></span>
+          <span class="dash-bd-bar-bg"><span class="dash-bd-bar-fill" :style="{transform:'scaleX('+row.share/100+')',background:row.color}" /></span>
           <span class="dash-bd-val">{{ row.text }}</span>
           <span class="dash-bd-pct">{{ row.share.toFixed(1) }}%</span>
         </button>

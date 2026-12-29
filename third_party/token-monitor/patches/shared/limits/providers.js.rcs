@@ -1,4 +1,0 @@
-a39 3
-    // TokenMeter 的 API 余额与 Codex 订阅是独立账户，不能合并或交叉匹配。
-    { id: 'openai', portableAccountKey: true, label: 'OpenAI API' },
-    { id: 'nayuto', portableAccountKey: true, label: 'NayutoAI' },

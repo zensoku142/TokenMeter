@@ -1,4 +1,6 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import { monitorSnapshot } from '../src/dashboard/model'
+import { dashboardUsage, usageInput } from './usage-fixture'
 import { monitorFixture } from './monitor-fixture'
 
 test.use({ viewport: { width: 1180, height: 760 } })
@@ -20,49 +22,46 @@ test.afterEach(async ({ page }) => {
 test('八个周期分别守恒，乱序、跨年和空会话不改变项目及模型归属', async ({ page }) => {
   await page.clock.setFixedTime(new Date(2024, 2, 1, 12))
   await open(page)
-  const checks = await page.evaluate(async () => {
-    const w = window as any
-    const days = ['2024-03-01', '2024-02-29', '2024-02-26', '2024-02-24', '2024-02-01',
-      '2023-12-31', '2023-03-03', '2023-03-02', '2024-02-30', '2024-03-02']
-    const rows = Array.from({ length: 180 }, (_, i) => ({
-      day: days[i % days.length], provider: i % 3 ? 'codex' : 'claude',
-      project: i % 4 ? 'p' + i % 3 : '', session: i % 5 ? 's' + i % 7 : '', model: 'm' + i % 4,
-      at: Date.now() - i, input: i, read: 2, write: 3, output: 4, unknown: 1,
-      priced_usd: i * .25, unpriced_tokens: i % 7,
-    }))
-    let checked = 0
-    for (const groups of [rows, [...rows].reverse(), rows.slice(17, 98), []]) {
-      w.snapshot = { ...w.snapshot, groups, activity: {}, titles: {}, live: {
-        s1: { latestModel: 'm3', lastActivityMs: Date.now() },
-        s2: { latestModel: 'absent', archived: true, lastActivityMs: Date.now() },
-      } }
-      const stats = await w.tokenMonitor.getStats({ force: true })
-      for (const [name, p] of Object.entries<any>(stats.periods)) {
-        const { start, end } = stats.nativeRangeWindows[name]
-        const matches = groups.filter(r => r.day !== '2024-02-30' && r.day >= start && r.day <= end)
-        const total = (items: typeof rows) => items.reduce((n, row) => n + row.input + 10, 0)
-        const projects = Object.values<any>(p.projects).reduce((n, v) => n + v.tokens, 0)
-        const sessions = Object.values<any>(p.sessions)
-        if (p.totalTokens !== total(matches) || projects !== total(matches.filter(r => r.project))
-          || sessions.reduce((n, s) => n + s.totalTokens, 0) !== total(matches.filter(r => r.session)))
-          throw Error(name + ' 用量不守恒')
-        for (const s of sessions) {
-          const items = matches.filter(r => r.session === s.sessionId && r.provider === s.client)
-          if (s.totalTokens !== total(items)) throw Error(name + ' 会话跨工具合并')
-          for (const model of new Set(items.map(r => r.model))) {
-            if (s.models[model] !== total(items.filter(r => r.model === model))) throw Error(name + ' 模型归属错误')
-          }
-          const latest = items.reduce((a, b) => b.at > a.at ? b : a)
-          const useLive = s.sessionId === 's1' && end === '2024-03-01'
-          if (s.latestModel !== (useLive && s.models.m3 ? 'm3' : latest.model)
-            || s.lastUsedAt !== new Date(useLive ? Date.now() : latest.at).toISOString()) throw Error(name + ' 活跃时间错误')
+  const { snapshot, sample, now } = await usageInput(page)
+  const days = ['2024-03-01', '2024-02-29', '2024-02-26', '2024-02-24', '2024-02-01',
+    '2023-12-31', '2023-03-03', '2023-03-02', '2024-02-30', '2024-03-02']
+  const rows = Array.from({ length: 180 }, (_, i) => ({
+    day: days[i % days.length], provider: i % 3 ? 'codex' : 'claude',
+    project: i % 4 ? 'p' + i % 3 : '', session: i % 5 ? 's' + i % 7 : '', model: 'm' + i % 4,
+    at: now - i, input: i, read: 2, write: 3, output: 4, unknown: 1,
+    priced_usd: i * .25, unpriced_tokens: i % 7,
+  }))
+  let checked = 0
+  for (const groups of [rows, [...rows].reverse(), rows.slice(17, 98), []]) {
+    const data = { ...snapshot, groups, activity: {}, titles: {}, live: {
+      s1: { latestModel: 'm3', lastActivityMs: now },
+      s2: { latestModel: 'absent', archived: true, lastActivityMs: now },
+    } }
+    const { stats } = monitorSnapshot(data, sample, 1, now)
+    for (const [name, p] of Object.entries<any>(stats.periods)) {
+      const { start, end } = stats.nativeRangeWindows[name]
+      const matches = groups.filter(r => r.day !== '2024-02-30' && r.day >= start && r.day <= end)
+      const total = (items: typeof rows) => items.reduce((n, row) => n + row.input + 10, 0)
+      const projects = Object.values<any>(p.projects).reduce((n, v) => n + v.tokens, 0)
+      const sessions = Object.values<any>(p.sessions)
+      if (p.totalTokens !== total(matches) || projects !== total(matches.filter(r => r.project))
+        || sessions.reduce((n, s) => n + s.totalTokens, 0) !== total(matches.filter(r => r.session)))
+        throw Error(name + ' 用量不守恒')
+      for (const s of sessions) {
+        const items = matches.filter(r => r.session === s.sessionId && r.provider === s.client)
+        if (s.totalTokens !== total(items)) throw Error(name + ' 会话跨工具合并')
+        for (const model of new Set(items.map(r => r.model))) {
+          if (s.models[model] !== total(items.filter(r => r.model === model))) throw Error(name + ' 模型归属错误')
         }
-        checked++
+        const latest = items.reduce((a, b) => b.at > a.at ? b : a)
+        const useLive = s.sessionId === 's1' && end === '2024-03-01'
+        if (s.latestModel !== (useLive && s.models.m3 ? 'm3' : latest.model)
+          || s.lastUsedAt !== new Date(useLive ? now : latest.at).toISOString()) throw Error(name + ' 活跃时间错误')
       }
+      checked++
     }
-    return checked
-  })
-  expect(checks).toBe(32)
+  }
+  expect(checked).toBe(32)
 })
 
 async function capture(page: Page, info: TestInfo, name: string) {
@@ -260,12 +259,18 @@ test('dashboard exposes only overview and trends without a subscription editor o
   await open(page)
   await expect(page.locator('.dash-tabs [data-tab]')).toHaveText(['总览', '趋势'])
   await expect(page.locator('#subscriptionsTab, #subscriptionsPane, .dash-subs-add')).toHaveCount(0)
-  expect(await page.evaluate(async () => {
+  await page.locator('#dashSettingsTrigger').click()
+  await page.locator('#dashShowQuotas').uncheck()
+  await expect(page.locator('#dashQuotasCard')).toBeHidden()
+  await page.keyboard.press('Escape')
+  const writes = await page.evaluate(() => (window as any).calls.filter((c: any) => c.command === 'save_dashboard_settings'))
+  expect(writes).toHaveLength(1)
+  expect(writes[0].args.options.show_quotas).toBe(false)
+  expect(await page.evaluate(() => {
     const host = window as any
-    const settings = await host.tokenMonitor.getSettings()
-    return 'saveSubscriptions' in host.tokenMonitor || 'subscriptions' in settings
-      || 'subscriptionProviders' in settings || 'TokenMonitorSubscriptionEditor' in host
-      || host.calls.some((c: any) => c.args?.event === 'subscriptions-changed')
+    return 'tokenMonitor' in host || Object.getOwnPropertyNames(host).some(key => key.startsWith('TokenMonitor'))
+      || host.calls.some((c: any) => c.command === 'save_subscriptions' || c.args?.event === 'subscriptions-changed'
+        || c.args?.options && ('subscriptions' in c.args.options || 'subscriptionProviders' in c.args.options))
   })).toBe(false)
   for (const tab of ['trends', 'activity']) {
     await page.locator('#' + tab + 'Tab').click()
@@ -471,17 +476,16 @@ test('WorkBuddy 积分独立展示，仪表盘只按本机 Token 归属会话与
   await expect(quotas).toContainText('本机本月 Token')
   await expect(quotas).toContainText('暂无记录')
   await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
-  const totals = await page.evaluate(async () => {
+  await page.evaluate(() => {
     const host = window as any
     host.snapshot.groups = [{ ...host.snapshot.groups[0], provider:'workbuddy', project:'Example',
       session:'wb1', model:'deepseek-v4-pro', input:10, read:40, write:0, output:20, unknown:0, priced_usd:0 }]
     host.snapshot.titles = { wb1:'WorkBuddy 测试' }
     host.snapshot.activity = { [host.snapshot.groups[0].day]: [1, 5000] }
-    const { periods: {today} } = await host.tokenMonitor.getStats({force:true})
-    return [today.totalTokens, today.projects.Example.tokens, today.sessions['workbuddy:wb1'].totalTokens,
-      today.clientModels.workbuddy['deepseek-v4-pro']]
   })
-  expect(totals).toEqual([70,70,70,70])
+  const { stats: { periods: { today } } } = await dashboardUsage(page)
+  expect([today.totalTokens, today.projects.Example.tokens, today.sessions['workbuddy:wb1'].totalTokens,
+    today.clientModels?.workbuddy['deepseek-v4-pro']]).toEqual([70,70,70,70])
   await page.evaluate(() => (window as any).send('dashboard-usage'))
   await expect(page.locator('#dashHeroTokens')).toHaveText('70')
   await expect(quotas).toContainText('70')
@@ -730,5 +734,131 @@ test('monitor follows the glass controls and uses readable transparency when nat
   })
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
   await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
+})
+
+test('设备图标沿用已存覆盖，工具、模型和速率各按实际身份选取图标', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('tokenmeter.widget',
+    JSON.stringify({deviceIconOverrides:{local:{local:'cloud'}}})))
+  await open(page)
+  await expect(page.locator('.topo-node--device .device-kind-cloud')).toBeVisible()
+  await page.evaluate(() => {
+    const host = window as any
+    const seed = host.snapshot.groups[0]
+    host.snapshot.groups = [
+      {...seed,provider:'gemini',model:'gemini-pro'},
+      {...seed,provider:'dsh',model:'deepseek-v4'},
+      {...seed,provider:'opencode',model:'unknown-1234'},
+    ]
+    host.send('dashboard-usage')
+    const point = { at:Date.now(), recent:true, timedTokens:1000, timedOutputTokens:100, timedDurationMs:10000 }
+    host.send('dashboard-rate', [
+      {...point,provider:'codex',model:'gemini-pro'},
+      {...point,provider:'opencode',model:'gemini-pro'},
+      {...point,provider:'opencode',model:'qwen3',timedOutputTokens:300},
+      {...point,provider:'dsh',model:'deepseek-v4'},
+    ])
+  })
+  const rows = page.locator('#dashVelocityModels .dash-velocity-model')
+  const titles = rows.locator('.dash-velocity-model-name')
+  await expect(titles).toHaveText(['gemini-pro','deepseek-v4','qwen3'])
+  await expect(rows.first().locator('.row-icon-gemini')).toBeVisible()
+  await page.locator('#dashVelocityFigure').click()
+  await expect(titles).toHaveText(['qwen3','gemini-pro','deepseek-v4'])
+  await expect(rows.nth(1)).toContainText('20 tok/s')
+  const tools = page.locator('#dashBreakdown [data-bd-kind=client]')
+  const models = page.locator('#dashBreakdown [data-bd-kind=model]')
+  await expect(tools.locator('.row-icon-gemini')).toHaveCSS('background-image', /url\(/)
+  await expect(models.locator('.row-icon-gemini')).toHaveCSS('mask-image', /url\(/)
+  await expect(tools.locator('.row-icon-dsh')).toHaveCSS('mask-image', /url\(/)
+  await expect(models.locator('.row-icon-deepseek')).toHaveCSS('mask-image', /url\(/)
+  await expect(models.filter({hasText:'unknown-1234'}).locator('.dash-bd-swatch')).toBeVisible()
+})
+
+test('大窗同时保留最紧张的 24 个账户，手动排序后沿用各平台的连接顺序',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await open(page)
+  await page.evaluate(()=>{
+    const h=window as any
+    const base=h.sample.accounts[0]
+    h.sample.accounts=Array.from({length:28},(_,i)=>({
+      ...base,key:String(i).padStart(64,'0'),alias:'#'+(i+1),
+      data:{...base.data,plan:'team',windows:[{...base.data.windows[0],title:'7d',remaining:87-i}]},
+    }))
+    h.send('dashboard-state')
+  })
+  const rows=page.locator('#dashQuotas .home-limit-account')
+  await expect(rows).toHaveCount(24)
+  await expect(rows.first().locator('.home-list-name')).toHaveText('Codex · #28')
+  await expect(rows.last().locator('.home-list-name')).toHaveText('Codex · #5')
+  await expect(rows.first().locator('.home-limit-plan')).toHaveText('Team')
+  await expect(rows.first().locator('.home-limit-window-label')).toHaveText('Weekly')
+  await page.evaluate(()=>{
+    const h=window as any
+    const [first,next]=h.sample.accounts
+    first.data.windows[0].remaining=45
+    next.data.windows[0].remaining=0
+    first.data.windows.push({...first.data.windows[0],title:'5h',minutes:300,remaining:20})
+    h.sample.accounts=[first,next,{...first,alias:'',key:'f'.repeat(64),provider:'claude'}]
+    h.send('dashboard-state')
+  })
+  await expect(rows).toHaveCount(3)
+  await expect(rows.locator('.home-list-name')).toHaveText(['Codex · #2','Claude','Codex · #1'])
+  await expect(rows.last().locator('.home-limit-window-label')).toHaveText(['Session','Weekly'])
+  await page.locator('#dashSettingsTrigger').click()
+  await page.locator('#dashQuotaOrderOpen').click()
+  await page.locator('#dashQuotaOrderList .preference-order-handle').first().press('End')
+  await expect(rows.locator('.home-list-name')).toHaveText(['Codex · #1','Codex · #2','Claude'])
+  expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.command==='dashboard_snapshot'))).toHaveLength(1)
+})
+
+test('上下文不足时区分两档提醒，自动审查组不显示单个成员的上下文',async({page})=>{
+  await open(page)
+  await page.evaluate(()=>{
+    const h=window as any
+    for(const [i,entry] of Object.values<any>(h.snapshot.live).entries()){
+      entry.contextTokens=[920,700,750,801,982,330][i%6]
+      entry.contextWindow=1000
+    }
+    h.send('dashboard-usage')
+  })
+  for(const prefix of ['#dashTopology','#dashWorkPanel']){
+    const meters=page.locator(prefix+' .home-session-context')
+    await expect(meters).toHaveText(['92%','75%'])
+    await expect(meters.first()).toHaveCSS('color','rgb(244, 160, 115)')
+    await expect(meters.last()).toHaveCSS('color','rgb(241, 217, 115)')
+  }
+})
+
+test('小窗关闭工具图标时大窗仍为账户留出图标列，经典主题高亮当前时段',async({page})=>{
+  await page.addInitScript(()=>document.addEventListener('readystatechange',()=>{
+    if(document.readyState!=='interactive')return
+    const h=window as any
+    h.sample.theme='classic'
+    h.sample.options.theme='inherit'
+    h.sample.language='en'
+    localStorage.setItem('tokenmeter.widget',JSON.stringify({showToolIcons:false}))
+  },{once:true}))
+  await open(page)
+  const first=page.locator('#dashQuotas .home-limit-account').first()
+  await expect(first.locator('.home-list-mark')).toBeVisible()
+  const layout=await first.evaluate(card=>{
+    const name=card.querySelector('.home-list-name')!
+    const logo=card.querySelector('.home-list-mark')!
+    return name.getBoundingClientRect().left-logo.getBoundingClientRect().right
+  })
+  expect(layout).toBe(8)
+  await expect(page.locator('#dashVelocity .dash-section-label')).toHaveCSS('text-transform','uppercase')
+  await expect(page.locator('.dash-topo-col-head').first()).toHaveCSS('text-transform','uppercase')
+  const selected=page.locator('#periodSelect [aria-pressed=true]')
+  const colors=await selected.evaluate(el=>{
+    const accent=getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
+    const swatch=document.createElement('span')
+    swatch.style.color=accent
+    document.body.append(swatch)
+    const target=getComputedStyle(swatch).color
+    swatch.remove()
+    return [getComputedStyle(el).color,target]
+  })
+  expect(colors[0]).toBe(colors[1])
 })
 

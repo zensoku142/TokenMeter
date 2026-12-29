@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { t } from '../i18n'
 import { provideDashboard, type Tab } from './view'
 import Segment from './Segment.vue'
 import DeviceMenu from './DeviceMenu.vue'
@@ -14,7 +15,7 @@ import Breakdown from './Breakdown.vue'
 import Drawer from './Drawer.vue'
 import Trends from './Trends.vue'
 
-const {api,prefs,word,mac,keys,period,choose,tab,refreshing,refresh,shortcutError,drawer}=provideDashboard()
+const {api,feedback,prefs,word,mac,keys,period,choose,tab,refreshing,refresh,shortcutError,drawer}=provideDashboard()
 const menu=ref<InstanceType<typeof Preferences>>()
 const deviceMenu=ref<InstanceType<typeof DeviceMenu>>()
 const tabs:Tab[]=['activity','trends']
@@ -46,7 +47,7 @@ onBeforeUnmount(()=>window.removeEventListener('keydown',shortcut))
 </script>
 <template>
   <div id="dashShell" class="dash-shell">
-    <header class="dash-header">
+    <header class="dash-header" @mousedown="api().dashboard.startDrag($event)">
       <div class="dash-header-brand">
         <span class="dash-brand-mark row-icon row-icon-token-monitor" role="img" aria-label="TokenMeter" />
         <DeviceMenu ref="deviceMenu" />
@@ -66,14 +67,14 @@ onBeforeUnmount(()=>window.removeEventListener('keydown',shortcut))
           :aria-busy="refreshing" :disabled="refreshing" @click="refresh(true)"><span class="refresh-button-icon"></span></button>
         <button id="dashSettingsTrigger" class="icon-button settings-icon-button dash-settings-trigger" :aria-label="word('settings.title')"
           aria-controls="dashSettings" aria-haspopup="dialog" :aria-expanded="!!menu?.visible" @click="menu?.toggle()" />
-        <button id="minBtn" class="icon-button" @click="api().dashboard.minimize()">−</button>
-        <button id="closeBtn" class="icon-button" @click="api().dashboard.close()">×</button>
+        <button id="minBtn" class="icon-button" :aria-label="t('最小化')" @click="api().dashboard.minimize()">−</button>
+        <button id="closeBtn" class="icon-button" :aria-label="t('关闭')" @click="api().dashboard.close()">×</button>
       </div>
     </header>
     <Preferences ref="menu" />
-    <div id="meterError" role="alert" hidden></div>
+    <div id="meterError" role="alert" :hidden="!feedback.error">{{ feedback.error }}</div>
     <div id="dashShortcutSaveError" role="status" v-if="shortcutError">{{ word('settings.saveFailed') }}</div>
-    <div id="dashWorkspace" class="dash-workspace">
+    <div id="dashWorkspace" class="dash-workspace" :aria-busy="feedback.busy">
       <main class="dash-stage" ref="scroll">
         <section id="activityPane" v-show="tab==='activity'" class="dash-pane">
           <section id="dashHero" class="dash-hero-band" :class="{single:!velocity}">
