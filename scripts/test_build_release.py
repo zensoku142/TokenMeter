@@ -3,13 +3,51 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 from scripts import build_release as release
+
+
+class DesktopReleaseTests(unittest.TestCase):
+    def test_versions_and_install_names_agree_between_all_consumers(self):
+        def read(path):
+            return (release.ROOT / path).read_text(encoding="utf-8")
+
+        manifest = tomllib.loads(read("src-tauri/Cargo.toml"))["package"]
+        npm = json.loads(read("package-lock.json"))
+        installer = read("packaging/installer/TokenMeter.iss")
+        rust = tomllib.loads(read("src-tauri/Cargo.lock"))["package"]
+        locked, = (p["version"] for p in rust if p["name"] == manifest["name"])
+        for version in (manifest["version"], locked, npm["version"], npm["packages"][""]["version"],
+                        re.search(r'#define MyAppVersion "([^"]+)"', installer)[1]):
+            self.assertEqual(version, release.APP_VERSION)
+        updater = read("src-tauri/src/updates.rs")
+        templates = re.findall(r'format!\("(TokenMeter-Setup-v[^"]+)"\)', updater)
+        self.assertTrue(templates)
+        name = re.search(r"OutputBaseFilename=(.+)", installer)[1] + ".exe"
+        for version in [release.APP_VERSION, "2.10.0", "3.0.0-beta.2"]:
+            expected = name.replace("{#MyAppVersion}", version)
+            for pattern in templates:
+                self.assertEqual(pattern.format(version=version), expected)
+        for target in ["AppPublisherURL", "AppSupportURL", "AppUpdatesURL"]:
+            base = re.search(r"^" + target + "=(https://github.com/[^/\n]+/[^/\n]+)", installer, re.M)[1]
+            self.assertIn(base + "/releases/download", updater)
+
+    def test_pet_workflow_covers_each_pack_and_uses_the_vendored_sources(self):
+        workflow = (release.ROOT / ".github/workflows/pet-release.yml").read_text(encoding="utf-8")
+        for folder in ["pet_host", "third_party/VPet", "scripts"]:
+            self.assertIn(folder, workflow.split("sparse-checkout: |")[1].split("- name:")[0].split())
+        templates = [release.PET_RELEASE_ASSET_TEMPLATE, release.PET_HOST_RELEASE_ASSET_TEMPLATE]
+        templates.extend(release.PET_CHARACTER_ASSET_TEMPLATE.replace("{character}", name)
+                         for name in release.CHARACTER_PATHS.values())
+        for template in templates:
+            self.assertIn("dist-pet/" + template.format(version="*"), workflow)
 
 
 class PetReleaseTests(unittest.TestCase):

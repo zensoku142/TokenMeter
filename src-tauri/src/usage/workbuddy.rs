@@ -151,8 +151,8 @@ pub(super) fn record(source: &mut Source, record: &Value) -> Option<()> {
         format!("{session}:{id}"),
         Row {
             provider: "workbuddy".into(),
-            session_key: tokscale::session_key("workbuddy", session),
-            project_key: tokscale::project_key(dir),
+            session_key: tokscale::session_key("workbuddy", session).into(),
+            project_key: tokscale::project_key(dir).into(),
             project: project(dir),
             model: model.into(),
             at,

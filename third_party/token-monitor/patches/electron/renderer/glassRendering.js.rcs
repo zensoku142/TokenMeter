@@ -1,0 +1,14 @@
+a23 10
+  }
+
+  function applyFrostedSurface(frosted, root = document.documentElement) {
+    if (frosted) {
+      root.dataset.frosted = frosted.dark ? 'dark' : 'light';
+      root.style.setProperty('--surface-alpha', String(frosted.alpha));
+    } else {
+      delete root.dataset.frosted;
+      root.style.removeProperty('--surface-alpha');
+    }
+d64 1
+a64 1
+  return { renderedGlassOpacity, normalizeBackgroundImageOpacity, normalizeNativeMaterialState, usesNativeMaterial, applyNativeMaterialClasses, applyFrostedSurface };

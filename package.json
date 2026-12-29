@@ -7,6 +7,8 @@
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "vue-tsc --noEmit && vite build",
     "tauri": "tauri",
+    "sync:hub": "node sync-hub/start.mjs",
+    "package:mac": "tauri build --bundles app -- --locked && node scripts/tokscale.mjs --check-mac-app",
     "test": "playwright test",
     "package": "tauri build --no-bundle -- --locked && node scripts/package-desktop.mjs",
     "audit:desktop": "node scripts/audit-desktop.mjs"

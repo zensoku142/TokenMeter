@@ -1,0 +1,12 @@
+services:
+  hub:
+    build: .
+    environment:
+      TOKEN_MONITOR_SECRET: ${TOKEN_MONITOR_SECRET:?Set TOKEN_MONITOR_SECRET}
+    ports:
+      - "${TOKEN_MONITOR_HOST:-127.0.0.1}:17321:17321"
+    volumes:
+      - data:/data
+    restart: unless-stopped
+volumes:
+  data:

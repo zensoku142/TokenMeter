@@ -204,6 +204,8 @@ export function useRailDock() {
   onUnmounted(() => window.removeEventListener('storage', sync))
   async function dock(target: Edge) {
     try {
+      // 仅托盘启动时可能还没有悬浮窗，首次创建时按保存的边和实际屏幕恢复位置。
+      if (prefs.value.floating === 'hidden') localStorage.setItem(key, target)
       await emitTo('floating', 'rail-dock', target)
       edge.value = target
       return true

@@ -171,6 +171,7 @@ export interface DashboardOptions {
 }
 export type WorkBuddyUsage = [credits: number | null, stale: boolean]
 export interface DashboardState extends Appearance {
+  platform?: 'win32' | 'darwin'
   workbuddyUsage?: Record<string, WorkBuddyUsage>
   minute_interval?: number
   minute_chart?: 'line' | 'bar'

@@ -43,12 +43,7 @@ impl Summary {
         };
         for g in source.groups.iter() {
             update_cell(&mut result.days, &g.day, &g.provider, |(parts, cost)| {
-                let item = &g.usage.parts;
-                parts.input += item.input;
-                parts.read += item.read;
-                parts.write += item.write;
-                parts.output += item.output;
-                parts.unknown += item.unknown;
+                parts.merge(&g.usage.parts);
                 cost.merge(g.usage.cost);
             });
         }
@@ -71,7 +66,9 @@ impl Summary {
         }
         Snapshot {
             groups: Arc::new(groups),
+            panel: Default::default(),
             last_scan,
+            snapshot_id: None,
             activity: self.activity,
             partial_activity: self.partial_activity,
             titles: Default::default(),
@@ -181,18 +178,36 @@ pub(super) fn cached_panel(source: &Snapshot) -> Option<Snapshot> {
     if source.revalidate || source.issues != 0 {
         return None;
     }
-    // 只有大窗或预读留下的完整快照才需要再次合并。日汇总直接共享原来的数组。
+    // 仅复用相同不可变快照的日汇总。不会从上次响应带回有效期和跳转状态。
     let mut panel = if source.summary_only {
         source.clone()
     } else {
-        Summary::from_snapshot(source).into_snapshot(source.last_scan)
+        source
+            .panel
+            .get_or_init(|| Summary::from_snapshot(source).into_snapshot(source.last_scan))
+            .clone()
     };
     panel.revalidate = false;
     panel.verify_after_ms = None;
     Some(panel)
 }
 
-pub(super) fn save(store: &crate::settings::Store, state: &Scanner, data: &Snapshot) {
+// 多个后台写任务可能逆序完成，秒级时间不能区分同秒重扫。序号只在进程内比较，
+// 写锁只保护落盘顺序，不占用扫描器或前台缓存。空摘要删除后也要挡住旧写入。
+fn persist(saved: &Mutex<u64>, id: u64, dir: &Path, key: &[u8], at: i64, summary: Summary) {
+    if let Ok(mut latest) = saved.lock() {
+        if id >= *latest && write(dir, key, at, summary).is_ok() {
+            *latest = id;
+        }
+    }
+}
+
+pub(super) fn save(
+    cache: &Cache,
+    store: &crate::settings::Store,
+    state: &Scanner,
+    data: &Snapshot,
+) {
     if data.issues != 0 || !state.collected.fallback.is_empty() {
         return;
     }
@@ -205,11 +220,23 @@ pub(super) fn save(store: &crate::settings::Store, state: &Scanner, data: &Snaps
     let Some(key) = scope(&config, &state.collected.zone) else {
         return;
     };
-    let at = data.last_scan;
+    let saved = cache.saved.clone();
+    let id = state.snapshot_id;
     let dir = store.dir.clone();
-    let summary = Summary::from_snapshot(data);
+    let data = data.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let _ = write(&dir, &key, at, summary);
+        // 小窗和磁盘共用同一份匿名日汇总，耗时的合并在扫描锁外进行。
+        if let Some(panel) = cached_panel(&data) {
+            drop(data);
+            persist(
+                &saved,
+                id,
+                &dir,
+                &key,
+                panel.last_scan,
+                Summary::from_snapshot(&panel),
+            );
+        }
     });
 }
 
@@ -244,11 +271,13 @@ mod tests {
         };
         Snapshot {
             last_scan: now.timestamp(),
+            snapshot_id: None,
             revalidate: false,
             verify_after_ms: None,
             summary_only: false,
             issues: 0,
             groups: Arc::new(vec![group(1), group(2)]),
+            panel: Default::default(),
             activity: Arc::new(BTreeMap::from([(day, (4, Some(42_000)))])),
             partial_activity: false,
             titles: Arc::new(BTreeMap::from([(
@@ -285,6 +314,14 @@ mod tests {
         data.partial_activity = true;
         let panel = cached_panel(&data).unwrap();
         assert!(panel.summary_only && !panel.revalidate && panel.partial_activity);
+        assert!(Arc::ptr_eq(
+            &panel.groups,
+            &cached_panel(&data.clone()).unwrap().groups
+        ));
+        assert!(Arc::ptr_eq(
+            &panel.groups,
+            &cached_panel(&panel).unwrap().groups
+        ));
         assert_eq!(panel.last_scan, data.last_scan);
         assert!(panel.verify_after_ms.is_none());
         assert_eq!(panel.activity, data.activity);
@@ -307,7 +344,7 @@ mod tests {
         }
         data.issues = 2;
         assert!(cached_panel(&data).is_none());
-        save(&store, &scanner, &data);
+        save(&Cache::default(), &store, &scanner, &data);
         assert!(!store.dir.join("monitor-v2.db").exists());
     }
 
@@ -398,6 +435,46 @@ mod tests {
         assert_ne!(scope(&cfg, "Asia/Shanghai").unwrap(), key);
         cfg.prefs.codex_archive = false;
         assert!(scope(&cfg, "Asia/Shanghai").is_none());
+    }
+
+    #[test]
+    fn same_second_preview_writes_are_order_independent_even_after_deletion() {
+        let data = sample();
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            for clear in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let latest = Mutex::new(0);
+                let mut expected = 0;
+                for id in order {
+                    expected = expected.max(id);
+                    let mut summary = Summary::from_snapshot(&data);
+                    summary
+                        .days
+                        .values_mut()
+                        .next()
+                        .unwrap()
+                        .get_mut("codex")
+                        .unwrap()
+                        .0
+                        .input = id;
+                    if id == 2 && clear {
+                        summary.days.clear()
+                    }
+                    persist(&latest, id, dir.path(), b"test", data.last_scan, summary);
+                    assert_eq!(
+                        read(dir.path(), b"test").map(|s| s.groups[0].usage.parts.input),
+                        (!(expected == 2 && clear)).then_some(expected)
+                    );
+                }
+            }
+        }
     }
 
     #[test]

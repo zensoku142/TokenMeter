@@ -251,6 +251,29 @@ pub async fn test_connection(
 mod tests {
     use super::*;
     #[test]
+    fn login_host_rules_hold_for_every_configured_site_and_subdomain() {
+        for provider in ["mimo", "trae", "workbuddy", "deepseek"] {
+            let s = site(provider).unwrap();
+            for url in [s.dashboard, s.usage] {
+                assert!(allowed(&url.parse().unwrap(), s.domains));
+            }
+            for domain in s.domains {
+                for prefix in ["", "login.", "account.member."] {
+                    let host = format!("{prefix}{domain}");
+                    for (url, ok) in [
+                        (format!("https://{host}/"), true),
+                        (format!("http://{host}/"), false),
+                        (format!("https://{host}.invalid/"), false),
+                        (format!("https://{host}:444/"), false),
+                    ] {
+                        assert_eq!(allowed(&url.parse().unwrap(), s.domains), ok);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn only_trusted_first_party_navigation() {
         let d = site("mimo").unwrap().domains;
         assert!(allowed(

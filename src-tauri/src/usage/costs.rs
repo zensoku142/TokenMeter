@@ -2,6 +2,7 @@
 use super::*;
 use crate::providers::billing;
 use std::fmt::Write;
+use tauri_plugin_dialog::DialogExt;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -103,16 +104,17 @@ fn estimates(scanner: &mut Scanner, filter: &Filter) -> Costs {
 
 #[tauri::command]
 pub async fn dashboard_costs(
-    scanner: State<'_, SharedScanner>,
-    store: State<'_, crate::settings::Shared>,
+    app: AppHandle,
     start: String,
     end: String,
     project: String,
     last_scan: i64,
+    snapshot_id: Option<u64>,
     bills: bool,
 ) -> Result<Costs, String> {
-    let scanner = scanner.inner().clone();
-    let store = store.inner().clone();
+    use tauri::Manager;
+    let scanner = app.state::<SharedScanner>().inner().clone();
+    let store = app.state::<crate::settings::Shared>().inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         check_range(&start, &end)?;
         if bills {
@@ -139,8 +141,8 @@ pub async fn dashboard_costs(
                 .collect();
             return Ok(Costs { rows, issues });
         }
-        let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
-        trend::check_snapshot(&state, &store, last_scan)?;
+        let mut state = scanner.for_details()?;
+        trend::check_snapshot(&state, &store, last_scan, snapshot_id)?;
         let filter = Filter {
             start,
             end,
@@ -150,7 +152,7 @@ pub async fn dashboard_costs(
             ..Default::default()
         };
         let result = estimates(&mut state, &filter);
-        trend::check_snapshot(&state, &store, last_scan)?;
+        trend::check_snapshot(&state, &store, last_scan, snapshot_id)?;
         Ok(result)
     })
     .await

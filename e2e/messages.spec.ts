@@ -3,8 +3,28 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { parseAst } from 'rollup/parseAst'
 import { compactMessages } from '../scripts/compact-messages'
+import { applyChanges, prepareRenderer } from '../scripts/monitor-renderer'
 
-const source = readFileSync('third_party/token-monitor/src/electron/renderer/i18n.js', 'utf8')
+test('界面补丁在任意合法区间都等价于逐行替换，原文之外的行保持不变', () => {
+  const lines = ['first', '', '汉字', 'a0 1', 'last'].map(line => line + '\n')
+  for (let length = 0; length <= lines.length; length++) {
+    for (let start = 0; start <= length; start++) {
+      for (let end = start; end <= length; end++) {
+        for (const insert of [[], ['\n'], ['d2 4\n', '新行\n']]) {
+          const patch = (end === start ? '' : `d${start + 1} ${end - start}\n`)
+            + (insert.length ? `a${end} ${insert.length}\n` + insert.join('') : '')
+          const expected = lines.slice(0, length)
+          expected.splice(start, end - start, ...insert)
+          const text = lines.slice(0, length).join('')
+          for (const eol of ['\n', '\r\n'])
+            expect(applyChanges(text, patch.replaceAll('\n', eol))).toBe(expected.join(''))
+        }
+      }
+    }
+  }
+  for (const invalid of ['a0 2\nonly\n', 'd0 1\n', 'd1 3\n', 'd1 1\nd1 1\n', 'garbage'])
+    expect(() => applyChanges('line\n', invalid)).toThrow()
+})
 
 function renderer(code: string) {
   const window = {} as { TokenMonitorI18n: {
@@ -15,7 +35,8 @@ function renderer(code: string) {
   return window.TokenMonitorI18n
 }
 
-test('共享翻译键后，各语言仍按需初始化并保留原顺序、变量和平台文案', () => {
+test('共享翻译键后，各语言仍按需初始化并保留原顺序、变量和平台文案', async () => {
+  const source = readFileSync((await prepareRenderer()) + '/electron/renderer/i18n.js', 'utf8')
   const packed = compactMessages(source, parseAst)
   expect(Buffer.byteLength(packed)).toBeLessThan(Buffer.byteLength(source))
   const before = renderer(source)

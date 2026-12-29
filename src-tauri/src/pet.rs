@@ -548,6 +548,9 @@ pub fn stop(app: &AppHandle) {
         .stopping
         .store(true, std::sync::atomic::Ordering::SeqCst);
     hosts.running.lock().unwrap().clear();
+    if let Some(workers) = app.try_state::<crate::settings::WorkerSignals>() {
+        workers.notify();
+    }
 }
 pub fn start(app: AppHandle) {
     thread::spawn(move || {
@@ -560,8 +563,18 @@ pub fn start(app: AppHandle) {
         }
         let mut active = false;
         let mut failed = Vec::new();
+        let (_, changes) = app.state::<crate::settings::WorkerSignals>().subscribe();
+        let mut idle = false;
         loop {
-            thread::sleep(Duration::from_millis(600));
+            // 没有角色时等配置变化。安装占用期间仍按原节奏复查，避免漏掉一次唤醒。
+            if idle {
+                if changes.recv().is_err() {
+                    return;
+                }
+                idle = false;
+            } else {
+                thread::sleep(Duration::from_millis(600));
+            }
             let Ok(_lock) = hosts.busy.try_lock() else {
                 active = false;
                 continue;
@@ -571,6 +584,7 @@ pub fn start(app: AppHandle) {
             if hosts.stopping.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
+            idle = config.prefs.pets.is_empty();
             let valid = |(slot, role): &(usize, String)| config.prefs.pets.get(*slot) == Some(role);
             running.retain(|key, _| valid(key));
             failed.retain(|k| valid(k));

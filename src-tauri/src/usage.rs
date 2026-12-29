@@ -2,7 +2,6 @@
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::sync::Arc;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -12,14 +11,13 @@ use std::{
     time::SystemTime,
 };
 use walkdir::WalkDir;
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-};
 pub mod archive;
 mod database;
 pub mod pricing;
+#[cfg(windows)]
 pub mod rate;
 pub mod report;
+pub(crate) mod sources;
 mod tokscale;
 mod workbuddy;
 const MAX_LINE: u64 = 2 * 1024 * 1024;
@@ -73,10 +71,11 @@ struct Row {
     // 仅供进程内统计分组，原始会话和日志路径不发送给 WebView。
     #[serde(skip)]
     session_tag: u64,
+    // 同一日志往往有数千行。只在切换项目或会话时创建新键，旧行仍引用写入当时的值。
     #[serde(skip)]
-    project_key: String,
+    project_key: Arc<str>,
     #[serde(skip)]
-    session_key: String,
+    session_key: Arc<str>,
     provider: String,
     project: String,
     model: String,
@@ -199,16 +198,15 @@ struct Signature {
 }
 
 fn open_log(path: &Path) -> Result<(File, fs::Metadata), &'static str> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(|_| "日志文件不可读")?;
-    let meta = file.metadata().map_err(|_| "日志文件不可读")?;
-    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err("日志文件不可读");
-    }
-    Ok((file, meta))
+    crate::log_file::open(path).map_err(|_| "日志文件不可读")
+}
+
+#[derive(Default)]
+enum Changes {
+    #[default]
+    None,
+    Rebuild,
+    Append(Vec<String>),
 }
 
 #[derive(Default)]
@@ -218,13 +216,13 @@ struct Source {
     boundary: Option<[u8; 32]>,
     offset: u64,
     session: String,
-    session_key: String,
+    session_key: Arc<str>,
     project: String,
-    project_key: String,
+    project_key: Arc<str>,
     model: String,
     previous: [u64; 4],
     events: HashMap<String, Arc<Row>>,
-    first_change_at: Option<i64>,
+    changes: Changes,
     timing: Timing,
     inspection: Option<Box<report::session::Inspection>>,
     errors: usize,
@@ -288,9 +286,9 @@ impl Source {
         if self.session != id {
             id.clone_into(&mut self.session);
             self.session_key = if Path::new(id).is_absolute() {
-                String::new()
+                Arc::default()
             } else {
-                tokscale::session_key(provider, id)
+                tokscale::session_key(provider, id).into()
             };
         }
     }
@@ -299,11 +297,8 @@ impl Source {
         if row.total == 0 {
             return;
         }
-        if self
-            .events
-            .get(&event)
-            .is_none_or(|old| old.total < row.total)
-        {
+        let previous = self.events.get(&event);
+        if previous.is_none_or(|old| old.total < row.total) {
             if row.session_tag == 0 {
                 row.session_tag = session_tag(&self.session);
             }
@@ -315,7 +310,16 @@ impl Source {
             }
             // 在建索引之前处理，筛选候选、分组、请求明细和导出都不会带上路径。
             row.model = safe_model(row.model);
-            self.first_change_at = Some(self.first_change_at.map_or(row.at, |at| at.min(row.at)));
+            // 只有通过旧边界校验的 Codex 追加才需要逐笔追踪。覆盖既有事件时重做去重。
+            if self.signature.is_none() || row.provider != "codex" || previous.is_some() {
+                self.changes = Changes::Rebuild;
+            } else {
+                match &mut self.changes {
+                    Changes::None => self.changes = Changes::Append(vec![event.clone()]),
+                    Changes::Append(ids) => ids.push(event.clone()),
+                    Changes::Rebuild => {}
+                }
+            }
             self.events.insert(event, Arc::new(row));
         }
     }
@@ -344,7 +348,7 @@ impl Source {
                             self.set_session(provider, session)
                         }
                         self.project = project(text(&p["cwd"]));
-                        self.project_key = tokscale::project_key(text(&p["cwd"]));
+                        self.project_key = tokscale::project_key(text(&p["cwd"])).into();
                         return Some(());
                     }
                     "turn_context" => {
@@ -411,7 +415,10 @@ impl Source {
                 }
                 if let Some(dir) = record["cwd"].as_str() {
                     self.project = project(dir);
-                    self.project_key = tokscale::project_key(dir);
+                    let key = tokscale::project_key(dir);
+                    if self.project_key.as_ref() != key {
+                        self.project_key = key.into();
+                    }
                 }
                 row.at = parse_time()?;
                 row.project = self.project.clone();
@@ -620,11 +627,17 @@ impl Source {
 pub struct Scanner {
     pending_session: Option<report::recent::Selection>,
     archive_failed: bool,
+    archived_snapshot: Option<u64>,
+    // 时间用于显示和判断新鲜度。同秒修改、未变重查都不能靠时间识别内容。
+    snapshot_id: u64,
     // CLI 只提供分组，绝不将分组伪装成可翻页的请求。
     collected: tokscale::Snapshot,
     details: Option<Box<Scanner>>,
     details_stale: bool,
+    detail_deadline: Option<std::time::Instant>,
     session: Option<Arc<report::session::Session>>,
+    session_indices: BTreeMap<String, report::session::Index>,
+    #[cfg(windows)]
     dsh: Arc<std::sync::Mutex<report::Harness>>,
     files: HashMap<(String, PathBuf), Source>,
     // 文件缓存与排序索引共享不可变读数，单次追加无需复制全部记录的模型和项目字符串。
@@ -656,11 +669,26 @@ impl Scanner {
             .sum::<u64>();
         (total > 0).then_some(total)
     }
-    pub fn scan(&mut self, roots: &BTreeMap<String, PathBuf>) {
-        // 只复用同一次扫描的结果，重扫时也要重新读取本地时区和异常数。
+    fn invalidate_queries(&mut self) {
+        // 切目录或扫描中断会重置 Scanner，旧窗口仍可能持有之前的标识。
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.snapshot_id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.pages = None;
         self.daily = None;
         self.session = None;
+        self.session_indices.clear();
+        self.choices.take();
+    }
+
+    pub fn scan(&mut self, roots: &BTreeMap<String, PathBuf>) {
+        let different_roots = self.scanned_roots != *roots;
+        if self.scan_files(roots) || different_roots {
+            self.invalidate_queries();
+        }
+    }
+
+    fn scan_files(&mut self, roots: &BTreeMap<String, PathBuf>) -> bool {
+        let mut changed = self.errors != 0;
         self.full_scan = false;
         let mut next = HashMap::with_capacity(self.files.len());
         let mut rebuild = false;
@@ -756,6 +784,8 @@ impl Scanner {
                     let pending = extension == "jsonl"
                         && (source.lagging_entry || source.offset < signature.size);
                     if source.signature.as_ref() != Some(&signature) || pending {
+                        // 即使没有增加 Token，续写上下文或修复残行也可能改变会话明细。
+                        changed = true;
                         let had_events = !source.events.is_empty();
                         let may_append = extension == "jsonl"
                             && source.signature.as_ref().is_some_and(|old| {
@@ -774,24 +804,23 @@ impl Scanner {
                             self.errors += 1;
                             continue;
                         }
-                        // 边界检查失败会重置来源。即便新文件没有有效记录也要移除旧记录。
-                        let append = source.signature.is_some();
-                        rebuild |= had_events && !append;
-                        if let Some(first) = source.first_change_at.take() {
-                            // Codex 事件键包含时间戳。仅一个文件追加且全晚于旧末行时，新旧键必不相交。
-                            // 多文件、乱序、同刻重放和其他来源仍完整去重，避免重复计费。
-                            if !rebuild
-                                && append
-                                && provider == "codex"
-                                && appended.is_empty()
-                                && self.rows.last().is_some_and(|last| first > last.at)
+                        // 重写后即使没有有效记录也要移除旧记录。只有单文件且全晚于旧末行
+                        // 才能跳过去重，按变更键取行，不再遍历该会话全部历史。
+                        rebuild |= had_events && source.signature.is_none();
+                        match std::mem::take(&mut source.changes) {
+                            Changes::None => {}
+                            Changes::Append(ids)
+                                if !rebuild
+                                    && appended.is_empty()
+                                    && self.rows.last().is_some_and(|last| {
+                                        ids.iter().all(|id| source.events[id].at > last.at)
+                                    }) =>
                             {
                                 appended.extend(ordered_events(
-                                    source.events.iter().filter(|(_, r)| r.at >= first),
+                                    ids.iter().map(|id| (id, &source.events[id])),
                                 ));
-                            } else {
-                                rebuild = true;
                             }
+                            _ => rebuild = true,
                         }
                         source.signature = Some(signature);
                     }
@@ -835,7 +864,8 @@ impl Scanner {
                     self.errors += 1;
                     continue;
                 };
-                rebuild |= source.first_change_at.take().is_some();
+                rebuild |= !source.events.is_empty();
+                source.changes = Changes::None;
                 source.signature = Some(signature);
                 self.errors += source.errors;
                 next.insert(key, source);
@@ -851,9 +881,17 @@ impl Scanner {
             self.choices.take();
             self.rows.extend(appended);
         }
+        changed || rebuild || self.errors != 0
     }
 
     fn index_files(&mut self) {
+        self.choices.take();
+        // 单文件内已经按事件键去重。打开单个会话时可直接排序，不再分配同样大的去重表。
+        if self.files.len() == 1 {
+            let source = self.files.values().next().unwrap();
+            self.rows = ordered_events(source.events.iter()).collect();
+            return;
+        }
         // 归档、分支和流式重放可重复同一条记录，只保留最大有效读数。
         let mut unique =
             HashMap::with_capacity(self.files.values().map(|file| file.events.len()).sum());
@@ -868,8 +906,6 @@ impl Scanner {
                 }
             }
         }
-        // 只有扫描结果改变才需要重建筛选选项，单纯的额度采样无需建立此索引。
-        self.choices.take();
         self.rows = ordered_events(unique.into_iter().map(|((_, id), row)| (id, row))).collect();
     }
 }

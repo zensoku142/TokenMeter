@@ -48,7 +48,7 @@ async function boot(page:Page, mode: string) {
   await expect(page.locator('html')).toHaveClass(/meter-ready/)
   await expect.poll(()=>page.evaluate(()=>(window as any).calls.filter((c:any)=>c.command==='dashboard_ready').length)).toBe(1)
 }
-const scans = (page:Page) => page.evaluate(()=>(window as any).scans)
+const scans = (page:Page) => page.evaluate(()=>(window as any).scans.map(({detailRange, ...args}: any) => args))
 const resume = (page:Page,index:number,increase?:number) =>
   page.evaluate(([i,n])=>(window as any).unblock[i!](n),[index,increase])
 
@@ -155,6 +155,63 @@ test('failed first read reveals a retryable window instead of false zero usage',
   await resume(page,1,0)
   await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
   await expect(page.locator('#meterError')).toBeHidden()
+})
+
+test('大历史保留全部日汇总，补取选中周期的项目，连续切换时丢弃迟到的归属',async({page})=>{
+  await page.clock.setFixedTime(new Date(2026, 11, 10, 12))
+  function scopedFixture() {
+    const host = window as any
+    const ipc = host.__TAURI_INTERNALS__
+    const invoke = ipc.invoke
+    host.requests = []
+    ipc.invoke = async (command: string, args: any) => {
+      const data = await invoke(command, args)
+      if (command !== 'dashboard_snapshot') return data
+      const range = args.detailRange
+      host.requests.push(args)
+      data.snapshot_id = 7
+      const prior = data.groups.find((g: any) => g.day === '2026-12-09')
+      Object.assign(prior, { project:'Previous',session:'9'.repeat(64),at:Date.now()-86400000 })
+      if (!range.start) return data
+      data.detail_range = range
+      for (const g of data.groups) {
+        if (g.day < range.start || g.day > range.end) Object.assign(g, {project:'',session:'',at:0})
+      }
+      if (host.requests.length === 2)
+        await new Promise(resolve => {host.resume = () => resolve(null)})
+      return data
+    }
+  }
+  await page.addInitScript({content:'('+monitorFixture.toString()+')();('+scopedFixture.toString()+')()'})
+  await page.goto('/#dashboard')
+  const period = (key:string) => page.locator('#periodSelect [data-period='+key+']')
+  const hero = page.locator('#dashHeroTokens')
+  const requests = () => page.evaluate(()=>(window as any).requests)
+  await expect(hero).toHaveText('108,649,564')
+  await expect(page.locator('#dashTopology')).toContainText('TokenSpider')
+  expect(await requests()).toEqual([{force:false,preferCached:true,detailRange:{start:'2026-12-10',end:'2026-12-10'}}])
+  await period('yesterday').click()
+  await expect.poll(async()=> (await requests()).length).toBe(2)
+  await expect(page.locator('#meterFlowPending')).toBeVisible()
+  await period('last7').click()
+  await page.evaluate(()=>(window as any).resume())
+  await expect(page.locator('#meterFlowPending')).toBeHidden()
+  await expect(page.locator('#dashTopology')).toContainText('Previous')
+  await expect(page.locator('#dashTopology')).toContainText('TokenSpider')
+  expect(await requests()).toHaveLength(3)
+  expect((await requests())[2]).toEqual({force:false,preferCached:true,detailRange:{start:'2026-12-04',end:'2026-12-10'}})
+  await period('yesterday').click()
+  await expect(hero).toHaveText('62,423,891')
+  await expect(page.locator('#dashTopology')).toContainText('Previous')
+  await period('today').click()
+  await expect(hero).toHaveText('108,649,564')
+  expect(await requests()).toHaveLength(3)
+  await period('allTime').click()
+  await expect.poll(async()=> (await requests()).length).toBe(4)
+  await expect(page.locator('#meterFlowPending')).toBeHidden()
+  await period('month').click()
+  await expect(page.locator('#dashTopology')).toContainText('Previous')
+  expect(await requests()).toHaveLength(4)
 })
 
 test('a warm open makes one request and checks for missed log writes only once when the preview expires',async({page})=>{

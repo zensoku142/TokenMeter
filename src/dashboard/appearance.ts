@@ -80,6 +80,10 @@ export async function material(p: DashboardState) {
   const glass = inherit ? p.glass : target !== 'solid'
   const transparent = inherit && !!p.transparent
   const root = document.documentElement
+  if (p.platform === 'darwin') {
+    root.dataset.backdrop = 'solid'
+    return { type: 'opaque', colorScheme: dark ? 'dark' : 'light' }
+  }
   root.style.setProperty('--ui-text-scale', String(p.text_size === 'largest' ? 1.2 : p.text_size === 'larger' ? 1.1 : 1))
   root.style.setProperty('--image-opacity', String((p.background_opacity ?? 28) / 100))
   if (imageEnabled !== inherit) {

@@ -1,0 +1,53 @@
+d1 17
+a17 1
+<main class="shell title-icon-only" tabindex="-1">
+d20 1
+a20 1
+          <div class="app-title"><span class="app-title-text">Token Monitor</span><span class="app-title-mark" aria-hidden="true">Σ</span><div id="pluginPageHeading" class="plugin-page-heading hidden"></div><span class="app-title-measure" aria-hidden="true">Token Monitor</span></div>
+a21 4
+        </div>
+        <div id="settingsPageHeading" class="settings-page-heading">
+          <button id="settingsPageBack" class="main-view-back" type="button"></button>
+          <strong id="settingsPageTitle" role="heading" aria-level="1"></strong>
+d30 8
+d171 1
+a171 1
+                <img class="about-settings-icon" src="icons/app-icon.png" alt="" width="36" height="36" decoding="async" loading="lazy" />
+d220 16
+a235 1
+            <div id="mainViewInspector" class="settings-subgroup settings-main-screen-group main-view-inspector"></div>
+d583 1
+a583 2
+              <div id="windowsBackdropRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="windowsBackdrop"><label for="windowsBackdropInput" class="settings-item-title" data-i18n="settings.appearance.windowsBackdrop">Windows Glass Style</label></span><select id="windowsBackdropInput" aria-describedby="windowsBackdropNote"><option value="acrylic" data-i18n="settings.appearance.windowsBackdropAcrylic">Acrylic</option><option value="accent" data-i18n="settings.appearance.windowsBackdropAccent" data-select-description="settings.appearance.windowsBackdropNote">Accent Blur (experimental)</option><option value="frosted" data-i18n="settings.appearance.windowsBackdropFrosted">Frosted glass</option><option value="mica" data-i18n="settings.appearance.windowsBackdropMica" data-select-description="settings.appearance.windowsBackdropMicaNote">Mica</option><option value="mica-alt" data-i18n="settings.appearance.windowsBackdropMicaAlt" data-select-description="settings.appearance.windowsBackdropMicaNote">Mica Alt</option></select><span id="windowsBackdropNote" class="settings-note settings-item-desc hidden" role="status"></span></div>
+              <div id="frostedControls" class="settings-item settings-slider-item hidden"></div>
+d648 1
+d694 1
+d696 1
+a696 1
+                <div class="checkbox-label settings-item hidden"><span class="settings-item-text" data-reset-setting="titleIconOnly"><label for="titleIconInput" class="settings-item-title" data-i18n="settings.appearance.titleIcon">Use Title Icon</label></span><input id="titleIconInput" type="checkbox" /></div>
+d709 6
+d733 20
+d775 14
+d825 133
+d1397 53
+d1651 1
+a1651 1
+      <section id="totalPanel" class="total-panel">
+d1653 1
+a1653 1
+        <div class="total-number-row"><div id="totalTokens" class="total-number">—</div><div id="totalTokensCompact" class="total-compact hidden" aria-hidden="true"></div></div>
+d1655 5
+a1659 1
+          <div id="cost" class="cost"></div>
+d1663 11
+d1675 7
+a1681 6
+      <section id="homePanel" class="home-panel hidden"><div id="homeLimits"></div></section>
+      <footer class="footer">
+        <div id="viewSwitcher" class="view-switcher">
+          <button type="button" id="dashboardButton" class="tm-ui-button" data-action="open-dashboard">
+            <span class="view-switcher-icon view-switcher-menu-ext" aria-hidden="true"></span>
+            <span class="view-switcher-label"></span>
+d1683 35
+d1753 3
+d1787 207

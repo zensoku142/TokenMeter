@@ -3169,7 +3169,8 @@
       sessions,
       nowMs
     });
-    const quotas = buildQuotaAccounts(stats, settings, nowMs);
+    // TokenMeter 的额度账户只存在本机，不把本机余额归到选中的远端设备。
+    const quotas = activeMachine && !activeMachine.isLocal ? [] : buildQuotaAccounts(stats, settings, nowMs);
 
     const desktopLiveRates = options.desktopLiveRates;
     // With only the local machine visible, the device picker is unavailable

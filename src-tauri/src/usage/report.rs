@@ -1,14 +1,23 @@
 use super::*;
-use rust_xlsxwriter::{Workbook, XlsxError};
 use std::{
     collections::BTreeSet,
     rc::Rc,
     sync::{Arc, Mutex},
 };
 use tauri::{AppHandle, Emitter, State};
-use tauri_plugin_dialog::DialogExt;
 
-pub type SharedScanner = Arc<Mutex<Scanner>>;
+#[path = "export.rs"]
+pub mod export;
+#[cfg(test)]
+pub(super) use export::workbook;
+#[cfg(test)]
+use export::{export_rows, export_to_path, write_workbook};
+
+#[path = "scan.rs"]
+mod scan;
+pub use scan::SharedScanner;
+#[cfg(test)]
+use scan::{panel_usage, scan_roots};
 
 #[path = "calendar.rs"]
 mod calendar;
@@ -30,6 +39,7 @@ mod collector_tests;
 #[path = "trend.rs"]
 pub mod trend;
 
+#[cfg(windows)]
 #[path = "costs.rs"]
 pub mod costs;
 
@@ -209,6 +219,14 @@ struct Parts {
 }
 
 impl Parts {
+    fn merge(&mut self, other: &Self) {
+        self.input += other.input;
+        self.read += other.read;
+        self.write += other.write;
+        self.output += other.output;
+        self.unknown += other.unknown;
+    }
+
     fn add(&mut self, cache_known: bool, t: &Totals) {
         let Totals {
             input,
@@ -371,8 +389,22 @@ impl Filter {
                 } else {
                     groups.partition_point(|g| g.day <= self.end)
                 };
-                groups[start.min(end)..end]
-                    .iter()
+                let start = start.min(end);
+                // 同一会话内下标单调递增，直接按日期切片的原始边界再二分。
+                let (all, selected) = if let Some(index) = scanner
+                    .session_indices
+                    .get(client)
+                    .filter(|_| !self.session_key.is_empty())
+                {
+                    let ids = index.groups(source, &self.session_key);
+                    let range =
+                        ids.partition_point(|&i| i < start)..ids.partition_point(|&i| i < end);
+                    (&groups[..0], &ids[range])
+                } else {
+                    (&groups[start..end], &[][..])
+                };
+                all.iter()
+                    .chain(selected.iter().map(|&i| &groups[i]))
                     .map(move |g| (client.as_str(), g))
             })
             .filter(move |(_, g)| {
@@ -456,8 +488,10 @@ fn summarize(scanner: &mut Scanner, filter: &Filter) -> Report {
     if filter.record_page.is_none() && (filter.activity || !filter.group.is_empty()) {
         return aggregate(scanner, filter, None);
     }
+    let last_scan = scanner.last_scan;
     let (pages, rows) = record_pages(scanner, filter);
     let mut report = pages.summary.clone();
+    report.last_scan = last_scan;
     if let Some(page) = filter.record_page {
         report.records = pages.page(page).map(|i| rows[i].as_ref().clone()).collect();
     }
@@ -587,10 +621,16 @@ impl Report {
                 r.provider.as_str(),
                 &r.model,
                 &r.project,
-                &r.project_key,
-                &r.session_key,
+                r.project_key.as_ref(),
+                r.session_key.as_ref(),
             ),
-            Group(client, g, _) => (client, &g.model, &g.project, &g.project_key, &g.session),
+            Group(client, g, _) => (
+                client,
+                &g.model,
+                &g.project,
+                g.project_key.as_str(),
+                g.session.as_str(),
+            ),
         };
         if filter.group == "cost" {
             self.costs
@@ -665,9 +705,7 @@ impl Scanner {
         }
         self.collected.prices.clone_from(prices);
         // 价格只影响估算与分页小计，不让价格编辑触发日志重扫。
-        self.pages = None;
-        // 让锁外仍在解析的旧会话也无法通过交付前的 Arc 身份检查。
-        self.session = None;
+        self.invalidate_queries();
         if let Some(detail) = &mut self.details {
             detail.set_prices(prices);
         }
@@ -680,12 +718,20 @@ impl Scanner {
             .collected
             .sources
             .values()
-            .flat_map(|s| s.groups.iter().map(|g| (&g.project_key, &g.project)))
-            .chain(self.rows.iter().map(|r| (&r.project_key, &r.project)))
+            .flat_map(|s| {
+                s.groups
+                    .iter()
+                    .map(|g| (g.project_key.as_str(), &g.project))
+            })
+            .chain(
+                self.rows
+                    .iter()
+                    .map(|r| (r.project_key.as_ref(), &r.project)),
+            )
         {
             if !k.is_empty() && !n.is_empty() && !names.contains_key(k) {
                 let base = project_basename(n, k);
-                names.insert(k.clone(), base.to_owned());
+                names.insert(k.to_owned(), base.to_owned());
                 *count.entry(base.to_lowercase()).or_insert(0) += 1;
             }
         }
@@ -694,14 +740,18 @@ impl Scanner {
                 *name = format!("{} · {}", name, &key[..8]);
             }
         }
-        for g in self
-            .collected
-            .sources
-            .values_mut()
-            .flat_map(|s| &mut s.groups)
-        {
-            if let Some(label) = names.get(&g.project_key) {
-                g.project.clone_from(label);
+        for source in self.collected.sources.values_mut() {
+            // 测速可能仍在读上一份清单。只有重名项目重新标注时才需要写时复制。
+            if source.groups.iter().any(|g| {
+                names
+                    .get(&g.project_key)
+                    .is_some_and(|name| name != &g.project)
+            }) {
+                for g in &mut Arc::make_mut(source).groups {
+                    if let Some(label) = names.get(&g.project_key) {
+                        g.project.clone_from(label);
+                    }
+                }
             }
         }
         self.apply_labels(&names);
@@ -710,7 +760,10 @@ impl Scanner {
 
     fn apply_labels(&mut self, names: &BTreeMap<String, String>) {
         for r in &mut self.rows {
-            if let Some(label) = names.get(&r.project_key).filter(|s| **s != r.project) {
+            if let Some(label) = names
+                .get(r.project_key.as_ref())
+                .filter(|s| **s != r.project)
+            {
                 Arc::make_mut(r).project.clone_from(label);
             }
         }
@@ -762,72 +815,18 @@ impl Scanner {
     }
 }
 
-fn scan_roots(
-    scanner: &mut Scanner,
-    mut roots: BTreeMap<String, PathBuf>,
-    force: bool,
-    requested: std::time::Instant,
-    current: &(dyn Fn() -> bool + Sync),
-) -> Result<(), String> {
-    if !current() {
-        return Err("设置已变更，请刷新".into());
-    }
-    // 入口已展开共享目录并按工具过滤，此处不得再从 Antigravity 补回已关闭的 Gemini。
-    roots.retain(|_, v| v.is_absolute());
-    let zone = iana_time_zone::get_timezone().unwrap_or_default();
-    // 同一批并发请求在锁外记录到达时间。手工刷新仍能重试先前失败的来源。
-    let same_scope = scanner.scanned_roots == roots && scanner.collected.zone == zone;
-    if same_scope
-        && (scanner.collected.finished.is_some_and(|t| t >= requested)
-            || (!force
-                && (0..30).contains(&(Utc::now().timestamp() - scanner.last_scan))
-                && DateTime::from_timestamp(scanner.last_scan, 0).is_some_and(|t| {
-                    t.with_timezone(&Local).date_naive() == Local::now().date_naive()
-                })))
-    {
-        return Ok(());
-    }
-    if scanner.scanned_roots.get("dsh") != roots.get("dsh") {
-        scanner.dsh = Default::default();
-    }
-    let mut snapshot = std::mem::take(&mut scanner.collected);
-    let legacy = match snapshot.refresh(
-        &roots,
-        zone,
-        current,
-        tokscale::binary().unwrap_or_default(),
-    ) {
-        Ok(legacy) => legacy,
-        Err(e) => {
-            *scanner = Scanner::default();
-            return Err(e.into());
-        }
-    };
-    scanner.scan(&legacy);
-    if !current() {
-        *scanner = Scanner::default();
-        return Err("设置已变更，请刷新".into());
-    }
-    scanner.scanned_roots = roots;
-    // 同一来源刷新后按需复查文件签名，沿用已解析的请求和追加游标，不复用旧报表。
-    if !same_scope || snapshot.sources.is_empty() {
-        scanner.details = None;
-    }
-    scanner.details_stale = scanner.details.is_some();
-    scanner.choices.take();
-    scanner.collected = snapshot;
-    scanner.label_projects();
-    scanner.collected.finished = Some(std::time::Instant::now());
-    Ok(())
-}
-
 fn same_sources(a: &crate::settings::Config, b: &crate::settings::Config) -> bool {
-    use crate::providers::billing::overview_accounts;
-    a.prefs.roots == b.prefs.roots
-        && a.prefs.disabled_clients == b.prefs.disabled_clients
-        && overview_accounts(a)
+    #[cfg(windows)]
+    {
+        use crate::providers::billing::overview_accounts;
+        if !overview_accounts(a)
             .map(|x| (&x.id, &x.revision))
             .eq(overview_accounts(b).map(|x| (&x.id, &x.revision)))
+        {
+            return false;
+        }
+    }
+    a.prefs.roots == b.prefs.roots && a.prefs.disabled_clients == b.prefs.disabled_clients
 }
 
 // 切换目录或采集开关后，明细、导出与历史查询都不能继续使用旧快照。
@@ -924,11 +923,13 @@ fn local_overview(scanner: &mut Scanner, range: &Filter) -> UsageOverview {
     }
 }
 
+#[cfg(windows)]
 #[derive(Default)]
 pub(super) struct Harness {
     cache: crate::tasks::dsh::UsageCache,
 }
 
+#[cfg(windows)]
 impl Harness {
     fn merge(&mut self, home: &Path, range: &Filter, summary: &mut UsageOverview) {
         // 固定版可能只漏掉同日的一部分 totalTokens-only 事件。用已有按文件缓存核对覆盖，
@@ -951,6 +952,7 @@ impl Harness {
     }
 }
 
+#[cfg(windows)]
 #[tauri::command]
 pub async fn usage_overview(
     app: AppHandle,
@@ -973,18 +975,14 @@ pub async fn usage_overview(
                 && store.config.lock().is_ok_and(|s| same_sources(&s, &config))
         };
         let (mut summary, range, dsh) = {
-            let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
-            let previous = state.collected.finished;
-            state.set_prices(&config.model_prices);
-            scan_roots(
-                &mut state,
+            let mut state = scanner.refresh(
+                &store,
+                true,
                 config.prefs.usage_roots(),
                 force.unwrap_or_default(),
                 requested,
                 &current,
             )?;
-            state.full_scan = true;
-            archive::capture(&mut state, &store, previous);
             let range = overview_range(Local::now().date_naive());
             (local_overview(&mut state, &range), range, state.dsh.clone())
         };
@@ -1034,27 +1032,6 @@ pub async fn usage_overview(
     .map_err(|_| "汇总失败")?
 }
 
-// 平台面板只持久化按日合计，本机统计和导出仍以原始日志为准。
-pub(crate) fn panel_usage(
-    scanner: &mut Scanner,
-    mut roots: BTreeMap<String, PathBuf>,
-    provider: &str,
-    force: bool,
-) -> BTreeMap<String, (u64, u64)> {
-    // 切换日志目录后必须先重扫，不能将上一目录的内存快照写入新目录的历史。
-    if force || scanner.last_scan == 0 || scanner.scanned_roots.get(provider) != roots.get(provider)
-    {
-        // 平台面板自动刷新时只扫描当前来源，完整扫描由本机统计页触发。
-        roots.retain(|key, path| key == provider && path.is_absolute());
-        let _ = scan_roots(scanner, roots, true, std::time::Instant::now(), &|| true);
-    }
-    daily_usage(scanner, &Filter::default())
-        .providers
-        .get(provider)
-        .cloned()
-        .unwrap_or_default()
-}
-
 #[tauri::command]
 pub async fn scan_usage(
     app: AppHandle,
@@ -1068,7 +1045,6 @@ pub async fn scan_usage(
     let lifetime = Arc::new(());
     let active = Arc::downgrade(&lifetime);
     tauri::async_runtime::spawn_blocking(move || {
-        let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
         let configured = store.snapshot();
         if roots
             .iter()
@@ -1078,17 +1054,13 @@ pub async fn scan_usage(
         }
         let full = roots == configured.prefs.roots;
         let roots = configured.prefs.usage_subset(roots);
-        state.set_prices(&configured.model_prices);
-        let previous = state.collected.finished;
-        scan_roots(&mut state, roots, true, requested, &|| {
+        drop(scanner.refresh(&store, full, roots, true, requested, &|| {
             active.strong_count() > 0
                 && store
                     .config
                     .lock()
                     .is_ok_and(|s| same_sources(&s, &configured))
-        })?;
-        state.full_scan = full;
-        archive::capture(&mut state, &store, previous);
+        })?);
         if full {
             let _ = app.emit_to(crate::dashboard::LABEL, "dashboard-usage", ());
         }
@@ -1107,7 +1079,7 @@ pub async fn local_report(
     let scanner = scanner.inner().clone();
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
+        let mut state = scanner.for_details()?;
         if !roots_current(&state, &store) {
             return Ok(Report::default());
         }
@@ -1133,6 +1105,7 @@ pub struct DashboardReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     recent: Option<recent::Selection>,
     prices: pricing::Prices,
+    snapshot_id: u64,
     last_scan: i64,
     issues: usize,
     collectors: BTreeMap<String, String>,
@@ -1177,6 +1150,7 @@ fn dashboard_data(scanner: &Scanner, start: String, end: String) -> DashboardRep
     DashboardReport {
         recent: None,
         prices: scanner.collected.prices.clone(),
+        snapshot_id: scanner.snapshot_id,
         last_scan: r.last_scan,
         issues: r.issues,
         collectors: r.collectors,
@@ -1217,7 +1191,80 @@ fn check_range(start: &str, end: &str) -> Result<(), String> {
     Ok(())
 }
 
-// 大窗与本机明细共享扫描、目录校验和归档。只有主动刷新或来源变化才强制重读。
+// 只从本机已去重的日志和定制 CLI 取数。账户额度、账单、其它设备及本机项目/会话不参与上传。
+pub(crate) async fn sync_days(
+    scanner: SharedScanner,
+    store: crate::settings::Shared,
+    force: bool,
+    models: bool,
+    published_id: Option<u64>,
+) -> Result<(u64, Option<crate::device_sync::protocol::Days>), String> {
+    use crate::device_sync::protocol::{Amount, Days};
+    with_dashboard(scanner, store, force, false, move |state, _| {
+        // DSH 与 OpenCode 没有后备的完整读取器，不能在 CLI 失败时用零覆盖已发布的用量。
+        if state.errors != 0
+            || ["dsh", "opencode"]
+                .iter()
+                .any(|id| state.collected.fallback.contains_key(*id))
+        {
+            return Err("本机采集不完整".into());
+        }
+        // Hub 仍保留这一版本时，只核对本机来源，不再遍历历史构造日表。
+        if published_id == Some(state.snapshot_id) {
+            return Ok((state.snapshot_id, None));
+        }
+        let prices = &state.collected.prices;
+        let filter = Filter::default();
+        let mut days = Days::new();
+        let mut record = |day: &str,
+                          provider: &str,
+                          model: &str,
+                          t: &Totals,
+                          cost: pricing::Charge,
+                          cache_known: bool| {
+            let mut parts = Parts::default();
+            parts.add(cache_known, t);
+            let amount = Amount {
+                tokens: t.total,
+                cost: cost.priced_usd,
+                unpriced_tokens: cost.unpriced_tokens,
+                cache_read_tokens: parts.read,
+                cache_write_tokens: parts.write,
+                output_tokens: parts.output,
+                unclassified_tokens: parts.unknown,
+            };
+            update_group(&mut days, day, |row| {
+                row.record(provider, if models { model } else { "" }, &amount)
+            });
+        };
+        for (client, g) in filter.groups(state) {
+            let cost = pricing::charge(prices, client, &g.model, &g.day, &g.stats, g.cli_cost);
+            record(&g.day, client, &g.model, &g.stats, cost, true);
+        }
+        for (_, row, _, day) in filter.matching(state) {
+            let totals = Totals::priced(row, prices, &day);
+            record(
+                &day,
+                &row.provider,
+                &row.model,
+                &totals,
+                totals.charge,
+                row.provider != "zcode",
+            );
+        }
+        let (activity, _) = snapshot::daily_activity(state);
+        for (day, row) in &mut days {
+            if let Some(&(messages, active_ms)) = activity.get(day) {
+                row.messages = Some(messages as u64);
+                row.active_time_ms = active_ms;
+            }
+        }
+        Ok((state.snapshot_id, Some(days)))
+    })
+    .await?
+}
+
+// 大窗、本机明细与同步共享扫描、目录校验和归档。只有主动刷新或来源变化才强制重读。
 async fn with_dashboard<T: Send + 'static>(
     scanner: SharedScanner,
     store: crate::settings::Shared,
@@ -1227,20 +1274,15 @@ async fn with_dashboard<T: Send + 'static>(
 ) -> Result<T, String> {
     let requested = std::time::Instant::now();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
         let config = store.snapshot();
-        state.set_prices(&config.model_prices);
-        // 大窗关闭期间监听已停止。复用 scan_roots 的 30 秒合并、跨日及目录检查。
-        let previous = state.collected.finished;
-        scan_roots(
-            &mut state,
+        let mut state = scanner.refresh(
+            &store,
+            true,
             config.prefs.usage_roots(),
             force,
             requested,
             &|| store.config.lock().is_ok_and(|s| same_sources(&s, &config)),
         )?;
-        state.full_scan = true;
-        archive::capture(&mut state, &store, previous);
         // 主面板与大窗共享同一份用量，但只有大窗可以消费细环交接的会话。
         let recent = if take_recent {
             state
@@ -1279,186 +1321,6 @@ pub async fn dashboard_report(
         },
     )
     .await
-}
-
-pub(super) fn workbook(scanner: &Scanner, filter: &Filter, path: &Path) -> Result<(), XlsxError> {
-    write_workbook(scanner, filter, path, None).map(|_| ())
-}
-
-fn write_workbook(
-    scanner: &Scanner,
-    filter: &Filter,
-    path: &Path,
-    trend: Option<&Report>,
-) -> Result<bool, XlsxError> {
-    let mut book = Workbook::new();
-    // 写明细时同时汇总模型，不为导出重复筛选或构造其他图表。
-    book.add_worksheet().set_name("Summary")?;
-    let mut by_model = BTreeMap::<&str, Totals>::new();
-    let sheet = book.add_worksheet().set_name("Usage")?;
-    sheet.write_row(
-        0,
-        0,
-        [
-            "Time",
-            "Provider",
-            "Project",
-            "Model",
-            "Input",
-            "Output",
-            "Cache read",
-            "Cache write",
-            "Total",
-            "Duration (ms)",
-            "First token (ms)",
-        ],
-    )?;
-    let mut index = 0;
-    for (_, row, at, day) in filter.matching(scanner) {
-        let totals = Totals::priced(row, &scanner.collected.prices, &day);
-        by_model.entry(&row.model).or_default().merge(&totals);
-        index += 1;
-        // 字符串按文本单元格写入，项目名不能变成 Excel 公式。
-        sheet
-            .write_string(index, 0, at.to_rfc3339())?
-            .write_string(index, 1, &row.provider)?
-            .write_string(index, 2, &row.project)?
-            .write_string(index, 3, &row.model)?;
-        sheet.write_row(
-            index,
-            4,
-            [
-                row.input as f64,
-                row.output as f64,
-                row.read as f64,
-                row.write as f64,
-                row.total as f64,
-            ],
-        )?;
-        if let Some(v) = row.duration {
-            sheet.write_number(index, 9, v as f64)?;
-        }
-        if let Some(v) = row.first {
-            sheet.write_number(index, 10, v as f64)?;
-        }
-    }
-    sheet.set_freeze_panes(1, 0)?.autofit();
-    // 汇总覆盖可能大于可查明细。趋势表沿用图表快照，Usage 只保留真实请求。
-    let mut partial = false;
-    if let Some(report) = trend {
-        partial = by_model.len() != report.by_model.len()
-            || by_model.iter().any(|(name, t)| {
-                report
-                    .by_model
-                    .get(*name)
-                    .is_none_or(|v| (v.calls, v.total) != (t.calls, t.total))
-            });
-        by_model = report
-            .by_model
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.clone()))
-            .collect();
-        let daily = book.add_worksheet().set_name("Daily")?;
-        daily.write_row(0, 0, ["Date", "Requests", "Total"])?;
-        for (i, (day, v)) in report.daily.iter().enumerate() {
-            let row = i as u32 + 1;
-            daily
-                .write_string(row, 0, day)?
-                .write_number(row, 1, v.calls as f64)?
-                .write_number(row, 2, v.total as f64)?;
-        }
-        if partial {
-            daily.write_string(0, 4, "Usage detail coverage differs from the summary")?;
-        }
-        daily.set_freeze_panes(1, 0)?.autofit();
-    }
-    let sheet = book.worksheet_from_index(0)?;
-    sheet.write_row(
-        0,
-        0,
-        [
-            "Model",
-            "Requests",
-            "Input",
-            "Output",
-            "Cache read",
-            "Cache write",
-            "Total",
-        ],
-    )?;
-    if trend.is_none() {
-        sheet.write_string(0, 7, "Estimated USD")?;
-    }
-    for (i, (&name, row)) in by_model.iter().enumerate() {
-        let index = i as u32 + 1;
-        sheet.write_string(index, 0, name)?;
-        sheet.write_row(
-            index,
-            1,
-            [
-                row.calls as f64,
-                row.input as f64,
-                row.output as f64,
-                row.read as f64,
-                row.write as f64,
-                row.total as f64,
-            ],
-        )?;
-        if let Some(usd) = row.usd.filter(|_| trend.is_none()) {
-            sheet.write_number(index, 7, usd)?;
-        }
-    }
-    sheet
-        .write_string(by_model.len() as u32 + 2, 0, "Incomplete records")?
-        .write_number(by_model.len() as u32 + 2, 1, scanner.errors as f64)?;
-    sheet.set_freeze_panes(1, 0)?.autofit();
-    book.save(path)?;
-    Ok(partial)
-}
-
-fn excel_target(app: &AppHandle) -> Result<Option<PathBuf>, String> {
-    let Some(file) = app
-        .dialog()
-        .file()
-        .add_filter("Excel", &["xlsx"])
-        .set_file_name("TokenMeter.xlsx")
-        .blocking_save_file()
-    else {
-        return Ok(None);
-    };
-    let target = file.into_path().map_err(|_| "请选择本机路径")?;
-    if target
-        .extension()
-        .is_none_or(|e| !e.eq_ignore_ascii_case("xlsx"))
-    {
-        return Err("请保存为 .xlsx".into());
-    }
-    Ok(Some(target))
-}
-
-#[tauri::command]
-pub async fn export_usage(
-    app: AppHandle,
-    scanner: State<'_, SharedScanner>,
-    store: State<'_, crate::settings::Shared>,
-    filter: Filter,
-) -> Result<bool, String> {
-    let scanner = scanner.inner().clone();
-    let store = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(target) = excel_target(&app)? else {
-            return Ok(false);
-        };
-        let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
-        if !roots_current(&state, &store) {
-            return Err("设置已变更，请刷新".into());
-        }
-        workbook(state.detail_scanner(&filter.provider), &filter, &target)
-            .map_err(|_| "导出失败，请检查文件是否被占用")?;
-        Ok(true)
-    })
-    .await
-    .map_err(|_| "导出失败")?
 }
 
 #[cfg(test)]

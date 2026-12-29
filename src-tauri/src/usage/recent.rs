@@ -1,6 +1,9 @@
 //! 细环只读本机快照，不扫描文件，不推测账户归属或运行状态。
 use super::*;
-use crate::settings::{Config, Shared};
+use crate::settings::Config;
+#[cfg(windows)]
+use crate::settings::Shared;
+#[cfg(windows)]
 use tauri::Manager;
 
 #[derive(Clone, Serialize)]
@@ -66,6 +69,7 @@ fn local_usage(state: &Scanner, provider: &str, today: chrono::NaiveDate) -> Opt
     (usage.month > 0).then_some(usage)
 }
 
+#[cfg(windows)]
 fn usage_enabled(config: &Config, provider: &str) -> bool {
     config.prefs.collects(provider)
         && config.prefs.floating == "light_ring"
@@ -76,6 +80,12 @@ fn usage_enabled(config: &Config, provider: &str) -> bool {
             .any(|a| a.provider == provider && config.enabled(a))
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn enabled(_: &Config, _: &str) -> bool {
+    false
+}
+
+#[cfg(windows)]
 pub(super) fn enabled(config: &Config, provider: &str) -> bool {
     config.prefs.ring_recent && usage_enabled(config, provider)
 }
@@ -133,6 +143,7 @@ pub(super) fn recent<'a>(scanner: &'a Scanner, filter: &'a Filter) -> Vec<Recent
     items
 }
 
+#[cfg(windows)]
 fn check(state: &Scanner, config: &Config, provider: &str) -> bool {
     usage_enabled(config, provider)
         && state.last_scan != 0
@@ -140,6 +151,7 @@ fn check(state: &Scanner, config: &Config, provider: &str) -> bool {
         && state.scanned_roots.get(provider) == config.prefs.roots.get(provider)
 }
 
+#[cfg(windows)]
 #[tauri::command]
 pub async fn ring_recent_sessions(
     scanner: State<'_, SharedScanner>,
@@ -176,6 +188,7 @@ pub async fn ring_recent_sessions(
     .map_err(|_| "汇总失败")?
 }
 
+#[cfg(windows)]
 #[tauri::command]
 pub async fn open_ring_session(
     app: AppHandle,
@@ -224,6 +237,7 @@ pub async fn open_ring_session(
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn session_toggle_does_not_authorize_or_disable_tool_totals() {
         let mut config = Config::default();
@@ -304,12 +318,12 @@ mod tests {
             expected.sort_by_key(|r| (std::cmp::Reverse((r.at, r.total)), &r.session_key));
             assert!(got
                 .iter()
-                .map(|v| &v.session_key)
-                .eq(expected.into_iter().take(3).map(|r| &r.session_key)));
+                .map(|v| v.session_key.as_str())
+                .eq(expected.into_iter().take(3).map(|r| r.session_key.as_ref())));
             scan.rows.push(Arc::new(Row {
                 at: 1_700_000_000_000 + n / 16,
                 total: 1 + n as u64 % 3,
-                session_key: format!("s{:02}", (n * 37) % 83),
+                session_key: format!("s{:02}", (n * 37) % 83).into(),
                 ..Default::default()
             }));
         }
@@ -339,7 +353,7 @@ mod tests {
             state.rows.push(Arc::new(Row {
                 provider: source.into(),
                 at: at + day * 86400000,
-                session_key: tokscale::session_key(source, id),
+                session_key: tokscale::session_key(source, id).into(),
                 project: format!("secret-{day}"),
                 model: "private".into(),
                 input: n,

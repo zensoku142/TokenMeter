@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import providers from '../../third_party/token-monitor/src/electron/serviceStatusProviders.json'
-import '../../third_party/token-monitor/src/electron/serviceStatus.js'
+import '@monitor/electron/serviceStatus.js'
 
 type Options = { force?: boolean; providerIds?: string[] }
 type Summary = { key: string; checkedAt: string; providers: Record<string, unknown>[] }

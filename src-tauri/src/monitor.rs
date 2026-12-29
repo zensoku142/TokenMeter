@@ -42,13 +42,21 @@ struct Job {
 #[derive(Default)]
 pub struct Monitor {
     jobs: Mutex<HashMap<String, Job>>,
-    codex: Mutex<crate::usage::Scanner>,
+    wake: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>>,
+    codex: Mutex<Option<crate::usage::Scanner>>,
 }
 impl Monitor {
+    fn wake(&self) {
+        if let Some(sender) = self.wake.get() {
+            let _ = sender.try_send(());
+        }
+    }
+
     pub fn refresh_after_checkin(&self, id: &str) {
         // 领取前开始的余额请求可能还在运行。保留一次后续刷新，等它结束后重新取数。
         let mut jobs = self.jobs.lock().unwrap();
         jobs.entry(id.into()).or_default().forced = true;
+        self.wake();
     }
 
     pub fn status(&self, id: &str) -> Option<Status> {
@@ -93,7 +101,8 @@ pub fn refresh(monitor: State<SharedMonitor>, store: State<Shared>, id: Option<S
         let mut jobs = monitor.jobs.lock().unwrap();
         let job = jobs.entry(account.id.clone()).or_default();
         if !job.status.loading {
-            job.forced = true
+            job.forced = true;
+            monitor.wake();
         }
     }
 }
@@ -418,11 +427,12 @@ fn collect(app: AppHandle, account: Account, request: u64) {
                         // 降幅不足时完全跳过日志遍历。双窗口满足条件时只扫描一次，使用同一份读数。
                         let scanner = std::cell::LazyCell::new(|| {
                             let mut scan = monitor.codex.lock().unwrap();
-                            scan.scan(&std::collections::BTreeMap::from([("codex".into(), root)]));
+                            scan.get_or_insert_with(Default::default)
+                                .scan(&std::collections::BTreeMap::from([("codex".into(), root)]));
                             scan
                         });
                         match remaining_tokens(db, scope, &data, |start, end| {
-                            scanner.codex_since(start, end)
+                            scanner.as_ref()?.codex_since(start, end)
                         }) {
                             Ok((window, amount)) => {
                                 status.remaining_tokens = Some(amount);
@@ -509,15 +519,30 @@ pub fn start(app: AppHandle) {
     thread::spawn(move || {
         let store = app.state::<Shared>();
         let monitor = app.state::<SharedMonitor>();
+        let (wake, changes) = app.state::<crate::settings::WorkerSignals>().subscribe();
+        let _ = monitor.wake.set(wake.clone());
         let mut active = String::new();
         let mut sequence = 0u64;
         let mut next_checkin = Instant::now();
         loop {
             let config = store.snapshot();
+            // 不再预测时释放独立日志缓存。若仍有采集在用，结束通知会再次触发检查。
+            if !config.prefs.forecast
+                || !config.prefs.collects("codex")
+                || !config
+                    .accounts
+                    .iter()
+                    .any(|a| a.provider == "codex" && config.enabled(a))
+            {
+                if let Ok(mut local) = monitor.codex.try_lock() {
+                    local.take();
+                }
+            }
             if config.prefs.auto_checkin && Instant::now() >= next_checkin {
                 next_checkin = Instant::now() + Duration::from_secs(10);
                 crate::providers::credits::schedule(&app, &config);
             }
+            let mut next = config.prefs.auto_checkin.then_some(next_checkin);
             {
                 let mut jobs = monitor.jobs.lock().unwrap();
                 jobs.retain(|id, _| {
@@ -542,10 +567,11 @@ pub fn start(app: AppHandle) {
                     if active != config.prefs.active && a.id == config.prefs.active {
                         job.next = None
                     }
-                    if running >= 4
-                        || job.status.loading
-                        || (!job.forced && job.next.is_some_and(|at| at > Instant::now()))
-                    {
+                    if running >= 4 || job.status.loading {
+                        continue;
+                    }
+                    if let Some(due) = job.next.filter(|at| !job.forced && *at > Instant::now()) {
+                        next = Some(next.map_or(due, |other| other.min(due)));
                         continue;
                     }
                     job.forced = false;
@@ -554,12 +580,24 @@ pub fn start(app: AppHandle) {
                     job.request = sequence;
                     emit(&app, &a.id, &job.status);
                     let (app, account) = (app.clone(), a.clone());
-                    thread::spawn(move || collect(app, account, sequence));
+                    let done = wake.clone();
+                    thread::spawn(move || {
+                        collect(app, account, sequence);
+                        // 释放一个并发名额后立即调度下一账户，不等下一秒。
+                        let _ = done.try_send(());
+                    });
                     running += 1;
                 }
             }
-            active = config.prefs.active;
-            thread::sleep(Duration::from_secs(1));
+            active.clone_from(&config.prefs.active);
+            drop(config);
+            // 到期、设置变化、手动刷新、签到或请求完成都会唤醒。睡眠恢复后重查时间。
+            if let Some(due) = next {
+                let delay = due.saturating_duration_since(Instant::now());
+                let _ = changes.recv_timeout(delay.min(Duration::from_secs(60)));
+            } else if changes.recv().is_err() {
+                break;
+            }
         }
     });
 }

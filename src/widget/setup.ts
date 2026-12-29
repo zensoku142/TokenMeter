@@ -1,5 +1,5 @@
 import './renderer'
-import markup from '../../third_party/token-monitor/src/electron/renderer/widget.html?raw'
+import markup from '@monitor/electron/renderer/widget.html?raw'
 import appIcon from '../../assets/TokenMeter.ico'
 import { createApp, effectScope, watchEffect } from 'vue'
 import { message } from '../state'
@@ -19,6 +19,7 @@ titlebar.append(titlebar.querySelector('.window-actions')!)
 titlebar.querySelector('.actions-hotspot')?.remove()
 // 额度账户直接进入同窗列表。原模板里的表单控件仍由渲染器同步，避免出现第二套账户开关。
 document.querySelector('[data-settings-section="limits"]')!.remove()
+document.querySelector('[data-settings-section="sync"]')!.remove()
 const settingsBack = document.getElementById('settingsPageBack')!
 const dashboardLabel = document.querySelector('#dashboardButton .view-switcher-label')!
 const usageLabel = document.querySelector('[data-settings-section="tools"] [data-i18n]')!

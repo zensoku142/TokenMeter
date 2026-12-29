@@ -69,6 +69,21 @@ async function capture(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: info.outputPath(name + '.png') })
 }
 
+test('仪表盘横向伸缩后两列等高，行距跟随实际高度，重复布局不重新读取用量', async ({ page }) => {
+  await open(page)
+  await expect(page.locator('#dashHeroMessages')).toHaveText('387')
+  for (const width of [1180, 1320, 1463, 1279, 1180]) {
+    await page.setViewportSize({ width, height: 800 })
+    await expect.poll(() => page.evaluate(() => {
+      const [a, b, c, d, e] = ['.dash-hero-main', '#dashVelocity', '#dashActivityCol', '#dashQuotasCard', '#dashCards']
+        .map(selector => document.querySelector(selector)!.getBoundingClientRect())
+      return [a.y - b.y, a.bottom - b.bottom, c.y - d.y, c.bottom - d.bottom, c.y - a.bottom,
+        e.y - c.bottom, c.x - a.x, b.right - d.right].map(value => Math.round(value) || 0)
+    })).toEqual([0, 0, 0, 0, 14, 14, 0, 0])
+  }
+  expect(await page.evaluate(() => (window as any).calls.filter((c: any) => c.command === 'dashboard_snapshot').length)).toBe(1)
+})
+
 test('monitor overview matches the original window and uses one local snapshot', async ({ page }, info) => {
   await open(page)
   await page.evaluate(() => (window as any).rate(390000, 6300))

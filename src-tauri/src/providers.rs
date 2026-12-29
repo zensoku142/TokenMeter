@@ -8,7 +8,7 @@ use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs::File, io::Read, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, fs::File, path::PathBuf, time::Duration};
 
 type Fields = BTreeMap<String, String>;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -65,32 +65,7 @@ pub(crate) fn timestamp(v: &Value) -> Option<i64> {
         .map(|t| t.timestamp())
         .filter(|&t| t > 0)
 }
-pub(crate) fn limited_json<T: serde::de::DeserializeOwned>(
-    reader: impl Read,
-    limit: u64,
-) -> Result<T> {
-    // from_reader 不自带缓冲，直接传文件或 HTTP 响应会逐字节读取。多读一字节以拒绝恰好截在完整 JSON 后的超长响应。
-    let mut bytes = Vec::new();
-    reader
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| {
-            // reqwest 在响应头到达后仍可能超时，此时错误封装在 io::Error 中。
-            if e.kind() == std::io::ErrorKind::TimedOut
-                || e.get_ref()
-                    .and_then(|cause| cause.downcast_ref::<reqwest::Error>())
-                    .is_some_and(reqwest::Error::is_timeout)
-            {
-                "NETWORK_TIMEOUT"
-            } else {
-                "NETWORK_ERROR"
-            }
-        })?;
-    if bytes.len() as u64 > limit {
-        return Err(INVALID);
-    }
-    serde_json::from_slice(&bytes).map_err(|_| INVALID)
-}
+pub(crate) use crate::http::limited_json;
 pub(crate) fn read(path: PathBuf, limit: u64) -> Result<Value> {
     let file = File::open(path).map_err(|_| MISSING)?;
     if file.metadata().map_err(|_| MISSING)?.len() > limit {
@@ -609,14 +584,16 @@ impl<'a> Source<'a> {
     fn mimo(&self, client: &Client, endpoint: &str, body: Option<Value>) -> RequestBuilder {
         let f = |key: &str| value(&self.fields, key);
         let mut cookie = f("COOKIE").trim_start_matches("Cookie:").trim().to_owned();
-        let ph = cookie
+        let inline = cookie
             .split(';')
-            .find_map(|v| v.trim().strip_prefix("api-platform_ph="))
+            .find_map(|v| v.trim().strip_prefix("api-platform_ph="));
+        let ph = inline
             .unwrap_or_else(|| f("API_PLATFORM_PH"))
             .trim_matches('"')
             .replace("%2F", "/")
             .replace("%3D", "=");
-        if !ph.is_empty() && !cookie.contains("api-platform_ph=") {
+        // 旧字段的名称或其他值也可能包含这个子串，只有完整同名项才优先于独立配置。
+        if !ph.is_empty() && inline.is_none() {
             cookie.push_str(&format!("; api-platform_ph=\"{ph}\""))
         }
         let url = format!("https://platform.xiaomimimo.com/api/v1/{endpoint}");
@@ -925,6 +902,7 @@ fn deepseek(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
     #[test]
     fn limited_json_matches_full_parse_for_all_splits_and_byte_limits() {
         for input in [
@@ -1039,6 +1017,55 @@ mod tests {
             assert_eq!(quota_request(|| once.take().unwrap()), Err(code));
         }
     }
+    #[test]
+    fn mimo_cookie_and_query_follow_only_the_exact_field_of_each_account() {
+        let client = Client::builder().no_proxy().build().unwrap();
+        for id in ["first", "second", "first"] {
+            for inline in ["", "api-platform_ph=\"new%2Fvalue%3D\"; "] {
+                for outer in ["", "Cookie: "] {
+                    let cookie = format!("{outer}{inline}account={id}; old_api-platform_ph=ignore");
+                    let source = Source {
+                        provider: "mimo".into(),
+                        fields: Fields::from([
+                            ("COOKIE".into(), cookie),
+                            ("API_PLATFORM_PH".into(), format!("{id}/fallback")),
+                        ]),
+                        current: &|| true,
+                        snapshot: None,
+                        scope: id.into(),
+                    };
+                    for body in [None, Some(serde_json::json!({}))] {
+                        let request = source.mimo(&client, "balance", body).build().unwrap();
+                        let expected = if inline.is_empty() {
+                            format!("{id}/fallback")
+                        } else {
+                            "new/value=".into()
+                        };
+                        assert_eq!(
+                            request
+                                .url()
+                                .query_pairs()
+                                .find(|(k, _)| k == "api-platform_ph")
+                                .unwrap()
+                                .1,
+                            expected
+                        );
+                        let header = request.headers()["Cookie"].to_str().unwrap();
+                        assert!(header.contains(&format!("account={id}")));
+                        assert_eq!(
+                            header
+                                .split(';')
+                                .filter(|p| p.trim().starts_with("api-platform_ph="))
+                                .count(),
+                            1
+                        );
+                        assert_eq!(request.headers()["x-timezone"], "Asia/Shanghai");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn codex_history_follows_account_not_rotating_access_token() {
         let mut source = Source {

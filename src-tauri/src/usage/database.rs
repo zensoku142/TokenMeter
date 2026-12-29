@@ -1,9 +1,7 @@
 use super::*;
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
-use std::os::windows::fs::MetadataExt;
 use std::time::Duration;
-use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 pub(super) fn read(provider: &str, path: &Path, source: &mut Source) -> Result<(), ()> {
     // 旧读取器回退时同样不能在用户工具目录新建 SQLite 旁文件。
@@ -27,10 +25,10 @@ pub(super) fn open_readonly(path: &Path, avoid_sidecars: bool) -> Result<Connect
     let shm = sidecar("-shm");
     let wal = sidecar("-wal");
     // 只读打开仍会跟随 SQLite 的旁文件，拒绝被换成重解析点的清单项。
-    if [path, &shm, &wal].iter().any(|p| {
-        fs::symlink_metadata(p)
-            .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-    }) {
+    if [path, &shm, &wal]
+        .iter()
+        .any(|p| fs::symlink_metadata(p).is_ok_and(|m| crate::log_file::linked(&m)))
+    {
         return Err(());
     }
     if avoid_sidecars && !shm.exists() {
@@ -67,9 +65,9 @@ fn zcode(db: &Connection, source: &mut Source) -> rusqlite::Result<()> {
             Row {
                 provider: "zcode".into(),
                 session_tag: session_tag(&session),
-                session_key: tokscale::session_key("zcode", &session),
+                session_key: tokscale::session_key("zcode", &session).into(),
                 project: project(&dir),
-                project_key: tokscale::project_key(&dir),
+                project_key: tokscale::project_key(&dir).into(),
                 model: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 at: r.get(3)?,
                 input: r.get(4)?,

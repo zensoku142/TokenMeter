@@ -12,7 +12,7 @@ import ModelPrice from './ModelPrice.vue'
 
 const props = defineProps<{
   range: { start: string; end: string }
-  report?: { last_scan: number; tools: object; models: object; projects: object; daily: Record<string, unknown>; prices?: Record<string, ModelRate> }
+  report?: { last_scan: number; snapshot_id?: number; tools: object; models: object; projects: object; daily: Record<string, unknown>; prices?: Record<string, ModelRate> }
   warning: string
 }>()
 const emit = defineEmits<{ retry: [] }>()
@@ -124,11 +124,11 @@ watch([query, () => props.report, mode], async ([filter, snapshot], _, cleanup) 
   try {
     if (fees.value) {
       const data = await invoke<{ rows: Cost[]; issues: number }>('dashboard_costs', {
-        ...filter, bills: billed.value, lastScan: snapshot.last_scan,
+        ...filter, bills: billed.value, lastScan: snapshot.last_scan, snapshotId: snapshot.snapshot_id,
       })
       if (active) costs.value = data
     } else {
-      const data = await invoke<Trend>('dashboard_trend', { filter, lastScan: snapshot.last_scan })
+      const data = await invoke<Trend>('dashboard_trend', { filter, lastScan: snapshot.last_scan, snapshotId: snapshot.snapshot_id })
       if (active) tokenTrend.value = data
     }
   } catch {
@@ -147,7 +147,7 @@ watch([day, selected, page], async ([date, key, index], _, cleanup) => {
   let active = true
   cleanup(() => { active = false })
   try {
-    const data = await invoke<Trend>('dashboard_trend', { filter, page: index, lastScan: props.report.last_scan })
+    const data = await invoke<Trend>('dashboard_trend', { filter, page: index, lastScan: props.report.last_scan, snapshotId: props.report.snapshot_id })
     if (active) detail.value = data
   } catch {
     if (active) detailError.value = true
@@ -166,13 +166,15 @@ async function download(singleDay = false) {
       if (saved && scope.value === filter && props.report === snapshot) message.value = t('已导出脱敏 CSV')
       return
     }
-    const partial = await invoke<boolean | null>('dashboard_export_trend', { filter, lastScan: snapshot.last_scan })
+    const partial = await invoke<boolean | null>('dashboard_export_trend', { filter, lastScan: snapshot.last_scan, snapshotId: snapshot.snapshot_id })
     if (partial != null && scope.value === filter && props.report === snapshot) {
       message.value = t('已导出 Excel 文件')
       if (partial) message.value += ' · ' + t('可查明细和汇总覆盖不同')
     }
-  } catch {
-    if (scope.value === filter && props.report === snapshot) message.value = t('导出失败，请检查文件是否被占用')
+  } catch (error) {
+    if (scope.value === filter && props.report === snapshot)
+      message.value = error === '请在仪表盘刷新本机记录' || error === '设置已变更，请刷新'
+        ? t('请在仪表盘刷新本机记录') : t('导出失败，请检查文件是否被占用')
   } finally {
     exporting.value = false
   }

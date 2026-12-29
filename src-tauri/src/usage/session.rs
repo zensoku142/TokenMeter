@@ -8,6 +8,70 @@ use exchanges::Exchange;
 pub use exchanges::GroupView;
 pub(in crate::usage) use exchanges::{Evidence, Inspection};
 
+// 文件按完整二进制键检索，免去逐个生成十六进制字符串。两份索引都稳定排序，
+// 同键时保留原日期、路径顺序，确保跨天合计、提问编号与逐项扫描一致。
+pub(in crate::usage) struct Index {
+    groups: Vec<usize>,
+    files: Vec<([u8; 32], PathBuf)>,
+}
+
+impl Index {
+    fn build(provider: &str, source: &tokscale::SourceData) -> Self {
+        let groups = &source.groups;
+        let mut files: Vec<([u8; 32], PathBuf)> = Vec::with_capacity(source.stamps.len());
+        for path in source.stamps.keys() {
+            if path.extension().is_none_or(|s| s != "jsonl") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !stem.is_empty() {
+                files.push((
+                    tokscale::session_digest(provider, stem).into(),
+                    path.clone(),
+                ));
+            }
+        }
+        files.sort_by_key(|entry| entry.0);
+        let mut order: Vec<_> = (0..groups.len()).collect();
+        order.sort_by_cached_key(|&i| groups[i].session.as_str());
+        Self {
+            groups: order,
+            files,
+        }
+    }
+
+    pub(super) fn groups<'a>(&'a self, source: &tokscale::SourceData, key: &str) -> &'a [usize] {
+        let session = |i: usize| source.groups[i].session.as_str();
+        let start = self.groups.partition_point(|&i| session(i) < key);
+        let end = self.groups.partition_point(|&i| session(i) <= key);
+        &self.groups[start..end]
+    }
+
+    fn files(&self, source: &tokscale::SourceData, key: &str) -> Vec<(PathBuf, u64, SystemTime)> {
+        // 入口已校验长度和字符。大写键在原来的大小写敏感比对中也不命中。
+        if key.len() != 64
+            || key
+                .bytes()
+                .any(|b| !b.is_ascii_hexdigit() || b.is_ascii_uppercase())
+        {
+            return Vec::new();
+        }
+        let digest =
+            std::array::from_fn(|i| u8::from_str_radix(&key[2 * i..2 * i + 2], 16).unwrap());
+        let start = self.files.partition_point(|(p, _)| *p < digest);
+        self.files[start..]
+            .iter()
+            .take_while(|(p, _)| *p == digest)
+            .map(|(_, path)| {
+                let (size, modified) = source.stamps[path];
+                (path.clone(), size, modified)
+            })
+            .collect()
+    }
+}
+
 pub(in crate::usage) struct Session {
     provider: String,
     key: String,
@@ -199,24 +263,19 @@ impl Session {
         let provider = filter.provider.clone();
         let key = filter.session_key.clone();
         let files = if let Some(source) = scanner.collected.sources.get(&provider) {
-            // 定制版 Codex 使用 rollout 文件名，Claude 使用会话 ID。只对照清单，不遍历读取其他日志。
-            source
-                .stamps
-                .iter()
-                .filter_map(|(path, &(size, modified))| {
-                    let stem = path.file_stem()?.to_str()?;
-                    (path.extension()? == "jsonl" && tokscale::session_key(&provider, stem) == key)
-                        .then(|| (path.clone(), size, modified))
-                })
-                .collect()
+            scanner.session_indices[&provider].files(source, &key)
         } else {
             let mut files: Vec<_> = scanner
                 .files
                 .iter()
                 .filter_map(|((client, path), source)| {
                     let sig = source.signature.as_ref()?;
-                    (client == &provider && source.events.values().any(|r| r.session_key == key))
-                        .then(|| (path.clone(), sig.size, sig.modified))
+                    (client == &provider
+                        && source
+                            .events
+                            .values()
+                            .any(|r| r.session_key.as_ref() == key))
+                    .then(|| (path.clone(), sig.size, sig.modified))
                 })
                 .collect();
             // 提问编号按文件读取顺序分配。回退清单来自 HashMap，需和 CLI 清单一样按路径固定顺序。
@@ -245,11 +304,8 @@ impl Session {
                 ..Default::default()
             };
             let read = || -> Result<File, ()> {
-                if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
-                    return Err(());
-                }
-                let file = File::open(path).map_err(|_| ())?;
-                let meta = file.metadata().map_err(|_| ())?;
+                // 在同一文件句柄上拒绝末级链接并核对元数据，避免先查路径再打开的竞争窗口。
+                let (file, meta) = open_log(path).map_err(|_| ())?;
                 if meta.len() < *size
                     || (meta.len() == *size && meta.modified().ok() != Some(*modified))
                 {
@@ -261,7 +317,7 @@ impl Session {
             let result = read().and_then(|file| {
                 source.read_lines(
                     &self.provider,
-                    BufReader::with_capacity(65536, file.take(*size)),
+                    BufReader::with_capacity((*size).clamp(1, 65536) as usize, file.take(*size)),
                 )
             });
             inspection = source.inspection.take().unwrap();
@@ -353,6 +409,12 @@ pub(super) fn prepare(
     if last_scan == 0 || last_scan != scanner.last_scan {
         return Err(REFRESH.into());
     }
+    if let Some(source) = scanner.collected.sources.get(&filter.provider) {
+        scanner
+            .session_indices
+            .entry(filter.provider.clone())
+            .or_insert_with(|| Index::build(&filter.provider, source));
+    }
     let (pages, _) = record_pages(scanner, filter);
     let totals = pages.summary.totals.clone();
     if totals.calls == 0 {
@@ -373,6 +435,7 @@ pub async fn dashboard_session(
     scanner: State<'_, SharedScanner>,
     store: State<'_, crate::settings::Shared>,
     last_scan: i64,
+    snapshot_id: Option<u64>,
     filter: Filter,
     groups: Option<GroupView>,
 ) -> Result<SessionPage, String> {
@@ -391,11 +454,10 @@ pub async fn dashboard_session(
             ..Default::default()
         };
         let (session, totals) = {
-            let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
-            if !roots_current(&state, &store) {
-                return Err(REFRESH.into());
-            }
-            prepare(&mut state, &query, last_scan)?
+            let mut state = scanner.for_details()?;
+            trend::check_snapshot(&state, &store, last_scan, snapshot_id)?;
+            let checked = state.last_scan;
+            prepare(&mut state, &query, checked)?
         };
         // 大文件解析不占用总览的锁。配置变更或新一轮扫描时丢弃迟到的明细。
         let result = session.page(&query, totals, groups)?;

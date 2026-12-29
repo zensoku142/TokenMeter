@@ -2,6 +2,7 @@
 use rusqlite::{params, Connection, Result, Transaction};
 use std::{path::Path, time::Duration};
 
+#[cfg(windows)]
 pub mod quota;
 
 pub fn open(dir: &Path) -> Result<Connection> {

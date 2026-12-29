@@ -1,0 +1,9 @@
+d465 91
+a5283 3
+  /* 小窗和仪表盘共用：有套餐才生成第三列，旧 WebView2 也不会换行挤掉账户名。 */
+  grid-auto-flow: column;
+  grid-auto-columns: fit-content(42%);
+d5315 3
+d11168 1
+a11168 1
+.shell.plugin-page-mode .app-title-text { display: none; }

@@ -4,7 +4,7 @@ import { accounts, providers, tasksAvailable } from '../state'
 export const pageTitles = {
   platforms: '额度账户', add: '选择平台', connections: '编辑账户', multi: '多账户',
   pets: '桌宠', rings: '细环颜色与排序', system: '系统与数据',
-  collection: '刷新与提醒',
+  collection: '刷新与提醒', sync: '多设备同步',
   sessions: '当前任务', tasks: '任务监控', 'ring-order': '细环排序',
 }
 export type Page = keyof typeof pageTitles

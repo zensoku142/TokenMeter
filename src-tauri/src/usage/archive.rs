@@ -35,35 +35,33 @@ fn scope(root: &Path, zone: &str) -> String {
 
 type Observations<'a> = BTreeMap<&'a str, BTreeMap<String, (u64, usize)>>;
 
-fn observations(scanner: &Scanner) -> Observations<'_> {
+fn observations(source: &tokscale::SourceData) -> Observations<'_> {
     let mut sessions = Observations::new();
-    if let Some(source) = scanner.collected.sources.get("codex") {
-        // 定制版还可能读到留在目录中的 .jsonl.disabled 等改名副本，并给它另一把键。
-        // 只用本次清单能核实的文件身份更新摘要，避免将临时副本作为新会话永久保留。
-        let verified = source
-            .stamps
-            .keys()
-            .filter_map(|path| {
-                let stem = match path.extension()?.to_str()? {
-                    "jsonl" => path.file_stem()?.to_str()?,
-                    "zst" | "zstd" => Path::new(path.file_stem()?).file_stem()?.to_str()?,
-                    _ => return None,
-                };
-                Some(tokscale::session_key("codex", stem))
-            })
-            .collect::<std::collections::HashSet<_>>();
-        for g in &source.groups {
-            if g.session.is_empty() || !verified.contains(&g.session) {
-                continue;
-            }
-            let item = sessions
-                .entry(&g.session)
-                .or_default()
-                .entry(g.day.clone())
-                .or_default();
-            item.0 += g.stats.total;
-            item.1 += g.stats.calls;
+    // 定制版还可能读到留在目录中的 .jsonl.disabled 等改名副本，并给它另一把键。
+    // 只用本次清单能核实的文件身份更新摘要，避免将临时副本作为新会话永久保留。
+    let verified = source
+        .stamps
+        .keys()
+        .filter_map(|path| {
+            let stem = match path.extension()?.to_str()? {
+                "jsonl" => path.file_stem()?.to_str()?,
+                "zst" | "zstd" => Path::new(path.file_stem()?).file_stem()?.to_str()?,
+                _ => return None,
+            };
+            Some(tokscale::session_key("codex", stem))
+        })
+        .collect::<std::collections::HashSet<_>>();
+    for g in &source.groups {
+        if g.session.is_empty() || !verified.contains(&g.session) {
+            continue;
         }
+        let item = sessions
+            .entry(&g.session)
+            .or_default()
+            .entry(g.day.clone())
+            .or_default();
+        item.0 += g.stats.total;
+        item.1 += g.stats.calls;
     }
     sessions
 }
@@ -106,37 +104,72 @@ fn reconcile(db: &mut Connection, scope: &str, mut live: Observations<'_>) -> Re
     tx.commit()
 }
 
+pub(super) struct Capture {
+    source: Arc<tokscale::SourceData>,
+    root: PathBuf,
+    zone: String,
+    id: u64,
+}
+
+fn enabled(store: &Store, root: &Path) -> bool {
+    store.config.lock().is_ok_and(|s| {
+        s.prefs.codex_archive
+            && s.prefs.collects("codex")
+            && s.prefs.roots.get("codex").is_some_and(|p| p == root)
+    })
+}
+
+impl Capture {
+    pub(super) fn prepare(
+        scanner: &mut Scanner,
+        store: &Store,
+        previous: Option<std::time::Instant>,
+    ) -> Option<Self> {
+        if previous == scanner.collected.finished {
+            return None;
+        }
+        let root = scanner.scanned_roots.get("codex")?;
+        if !enabled(store, root) {
+            scanner.archived_snapshot = None;
+            return None;
+        }
+        if scanner.archived_snapshot == Some(scanner.snapshot_id) {
+            return None;
+        }
+        if scanner.collected.zone.is_empty() || scanner.collected.fallback.contains_key("codex") {
+            // 残行或超时不能用残缺结果下修已保存的完整会话。
+            scanner.archive_failed = true;
+            return None;
+        }
+        Some(Self {
+            source: scanner.collected.sources.get("codex")?.clone(),
+            root: root.clone(),
+            zone: scanner.collected.zone.clone(),
+            id: scanner.snapshot_id,
+        })
+    }
+
+    pub(super) fn save(&self, store: &Store) -> Result<Option<u64>> {
+        let rows = observations(&self.source);
+        let mut db = history::open(&store.dir)?;
+        if !enabled(store, &self.root) {
+            return Ok(None);
+        }
+        reconcile(&mut db, &scope(&self.root, &self.zone), rows)?;
+        Ok(Some(self.id))
+    }
+}
+
+pub(super) fn completed(scanner: &mut Scanner, saved: Result<Option<u64>>) {
+    scanner.archive_failed = saved.is_err();
+    scanner.archived_snapshot = saved.ok().flatten();
+}
+
+#[cfg(test)]
 pub(super) fn capture(scanner: &mut Scanner, store: &Store, previous: Option<std::time::Instant>) {
-    if previous == scanner.collected.finished {
-        return;
+    if let Some(job) = Capture::prepare(scanner, store, previous) {
+        completed(scanner, job.save(store));
     }
-    let zone = &scanner.collected.zone;
-    let Some(root) = scanner.scanned_roots.get("codex") else {
-        return;
-    };
-    let enabled = || {
-        store.config.lock().is_ok_and(|s| {
-            s.prefs.codex_archive
-                && s.prefs.collects("codex")
-                && s.prefs.roots.get("codex") == Some(root)
-        })
-    };
-    if !enabled() {
-        return;
-    }
-    if zone.is_empty() || scanner.collected.fallback.contains_key("codex") {
-        // 尾行未提交、解析失败或 CLI 超时不应导致保留的完整会话被残缺数据下修。
-        scanner.archive_failed = true;
-        return;
-    }
-    scanner.archive_failed = history::open(&store.dir)
-        .and_then(|mut db| {
-            if !enabled() {
-                return Ok(());
-            }
-            reconcile(&mut db, &scope(root, zone), observations(scanner))
-        })
-        .is_err();
 }
 
 fn read(db: &Connection, scope: &str) -> Result<Vec<Day>> {

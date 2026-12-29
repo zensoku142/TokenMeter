@@ -1,0 +1,60 @@
+d1 16
+a16 1
+<div id="dashShell" class="dash-shell">
+d30 1
+a41 1
+      <p id="meterError" hidden role="alert"></p>
+a70 1
+                  <option value="off" data-i18n="settings.appearance.motion.off">Off</option>
+a80 23
+              <div class="settings-item">
+                <label for="meterTheme" class="settings-item-text settings-item-title" data-i18n="settings.appearance.themeTitle">Theme</label>
+                <select id="meterTheme">
+                  <option value="light" data-i18n="settings.appearance.preset.light">Light</option>
+                  <option value="dark" data-i18n="settings.appearance.preset.dark">Dark</option>
+                  <option value="inherit" data-i18n="dashboard.settings.followPeriods">Follow main app</option>
+                </select>
+              </div>
+              <div class="settings-item">
+                <label for="meterMotion" class="settings-item-text settings-item-title" data-i18n="settings.appearance.group.motion">Motion</label>
+                <select id="meterMotion">
+                  <option value="system" data-i18n="settings.appearance.motion.system">System</option>
+                  <option value="off" data-i18n="settings.appearance.motion.on">On</option>
+                  <option value="on" data-i18n="settings.appearance.motion.off">Off</option>
+                </select>
+              </div>
+              <div class="settings-item">
+                <label for="meterDigits" class="settings-item-text settings-item-title" data-i18n="settings.appearance.tokenNumberAnimation">Token number animation</label>
+                <select id="meterDigits">
+                  <option value="roll" data-i18n="settings.appearance.tokenNumberAnimation.roll">Digit roll</option>
+                  <option value="count" data-i18n="settings.appearance.tokenNumberAnimation.count">Count up</option>
+                </select>
+              </div>
+a95 1
+          <button id="meterLocal" type="button" class="seg-btn"></button>
+a115 1
+                  <span id="meterProgress" class="dash-surface-sub" role="status" hidden></span>
+a196 1
+                <div id="meterFlowPending" class="dash-topo-wrap dash-surface-sub" hidden></div>
+a276 1
+                    <button type="button" class="seg-btn" data-mode="intraday" aria-pressed="false" data-i18n="dashboard.mode.intraday">Intraday</button>
+a280 1
+                    <button type="button" class="seg-btn" data-tmetric="speed" aria-pressed="false" data-i18n="dashboard.trend.speed">Speed</button>
+a297 13
+                  <div id="dashIntradayControls" class="dash-intraday-controls hidden">
+                    <div class="seg dash-day-picker">
+                      <button type="button" class="seg-btn" data-shift="-1" data-i18n-aria-label="dashboard.trend.previous">‹</button>
+                      <input type="date" id="dashIntradayDate" data-i18n-aria-label="dashboard.ledger.date">
+                      <button type="button" class="seg-btn" data-shift="1" data-i18n-aria-label="dashboard.trend.next">›</button>
+                    </div>
+                    <div class="seg" data-control="interval">
+                      <button type="button" class="seg-btn active" data-interval="5" aria-pressed="true" data-i18n="dashboard.trend.5">5 min</button>
+                      <button type="button" class="seg-btn" data-interval="15" aria-pressed="false" data-i18n="dashboard.trend.15">15 min</button>
+                      <button type="button" class="seg-btn" data-interval="60" aria-pressed="false" data-i18n="dashboard.trend.60">1 h</button>
+                      <button type="button" class="seg-btn hidden" id="dashCustomInterval" data-interval="" aria-pressed="false"></button>
+                    </div>
+                  </div>
+a300 1
+              <div id="dashIntradayPlot" class="dash-chart-wrap hidden"></div>
+d313 1
+d336 66

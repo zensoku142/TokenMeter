@@ -30,6 +30,16 @@
 }
 @keyframes meter-read { to { transform: rotate(1turn); } }
 #meterLocal { margin-inline-start: 5px; }
+/* Mac 使用系统窗口按钮，采集与同步由仪表盘直接管理。 */
+:root[data-mac-dashboard] :is(#minBtn, #closeBtn, #dashOpenAppSettings, #dashQuotaOrderOpen,
+  #dashWindowBehavior option[value=desktop], .settings-item:has(#dashBackdrop, #dashShowVelocity,
+  #dashFollowPeriods, #dashShowQuotas, #dashHighlightLowLimits)) { display: none; }
+#macSettings {
+  width: min(460px, 92vw); max-height: 90vh; border: 1px solid var(--line); border-radius: 18px;
+  padding: 20px; overflow: auto; color: var(--text); background: rgb(var(--panel-rgb));
+  box-shadow: 0 16px 60px rgba(0, 0, 0, .22);
+}
+#macSettings::backdrop { background: rgba(0, 0, 0, .28); }
 /* 英文等较长标签在最小窗宽也要能看到末尾的总计。 */
 @media (max-width: 820px) {
   html:not(:lang(zh)) .dash-period-seg .seg-btn { padding-inline: 4px; }

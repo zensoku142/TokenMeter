@@ -156,6 +156,18 @@ async function resize(event: Event, key: Size) {
       </span>
     </button>
   </Teleport>
+  <Teleport to=".settings-sync-group">
+    <button type="button" class="settings-section-toggle" data-manage="sync" @click="manage('sync')">
+      <span class="settings-section-heading">
+        <span class="settings-section-icon settings-section-icon-sync" aria-hidden="true"></span>
+        <span>{{ t(pageTitles.sync) }}</span>
+      </span>
+      <span class="settings-section-meta">
+        <span class="settings-section-summary">{{ t(quotaPanel.syncStatus) }}</span>
+        <span class="settings-section-disclosure" aria-hidden="true"></span>
+      </span>
+    </button>
+  </Teleport>
   <Management v-if="management" :target="management" />
   <Teleport v-if="!management && quotaPanel.visible && quotaPanel.target"
     :to="quotaPanel.target">

@@ -13,9 +13,8 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2.11", features = ["tray-icon", "image-ico"] }
+tauri = { version = "2.11", features = ["image-ico"] }
 tauri-plugin-dialog = "2"
-tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -27,18 +26,26 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
 zstd = { version = "0.13", default-features = false }
-toml_edit = "0.25"
 dirs = "6"
 rust_xlsxwriter = "0.100"
+tempfile = "3"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+security-framework = "3"
+
+[target.'cfg(windows)'.dependencies]
+tauri = { version = "2.11", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
+toml_edit = "0.25"
 winreg = "0.55"
+webview2-com = "0.39"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 windows = { version = "0.62", features = ["Graphics", "System", "UI_Composition_Desktop", "Win32_Graphics_Direct2D_Common", "Win32_System_WinRT_Composition", "Win32_System_WinRT_Graphics_Direct2D"] }
 windows-core = "0.62"
 windows-numerics = "0.3"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Security_Credentials", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_NetworkManagement_IpHelper", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Mailslots", "Win32_System_Pipes", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Controls"] }
-
-tempfile = "3"
 
 [profile.dev]
 debug = 0

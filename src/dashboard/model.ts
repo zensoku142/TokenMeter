@@ -32,7 +32,16 @@ interface Group {
   unpriced_tokens: number
 }
 export interface Snapshot {
+  sync?: {
+    name: string
+    last_sync: number | null
+    error: string
+    excluded?: [string, string][]
+    peers: { deviceId: string; hostname: string; platform: string; updatedAt: string; daily: RemoteDay[] }[]
+  }
   last_scan: number
+  snapshot_id?: number
+  detail_range?: Range
   revalidate?: boolean
   verify_after_ms?: number
   summary_only?: boolean
@@ -49,6 +58,14 @@ const amounts = () => ({
   tokens: 0, cost: 0, unpricedTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, unclassifiedTokens: 0,
 })
 type Amounts = ReturnType<typeof amounts>
+type RemoteDay = Partial<Amounts> & {
+  date: string
+  tokenComponentsAvailable: boolean
+  perClient: Record<string, Partial<Amounts>>
+  perModel: Record<string, Partial<Amounts>>
+  messages?: number | null
+  activeTimeMs?: number | null
+}
 const rollup = () => ({
   ...amounts(), perClient: Object.create(null) as Record<string, Amounts>, perModel: Object.create(null) as Record<string, Amounts>,
 })
@@ -60,6 +77,7 @@ interface Day extends Rollup {
   tokenComponentsAvailable: boolean
 }
 interface Session extends Live {
+  sourceDevice?: { deviceId: string }
   client: string
   sessionId: string
   title: string
@@ -130,6 +148,45 @@ function usageByDay(source: Snapshot, includeMonths: boolean) {
       const month = g.day.slice(0, 7)
       if (!months.has(month)) months.set(month, rollup())
       addUsage(months.get(month)!, g)
+    }
+  }
+  return { daily: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)), months }
+}
+
+function mergeUsage(target: Rollup, source: RemoteDay) {
+  const accumulate = (to: Amounts, from: Partial<Amounts>) => {
+    to.tokens += from.tokens ?? 0
+    to.cost += from.cost ?? 0
+    to.cacheReadTokens += from.cacheReadTokens ?? 0
+    to.cacheWriteTokens += from.cacheWriteTokens ?? 0
+    to.outputTokens += from.outputTokens ?? 0
+    to.unpricedTokens += from.unpricedTokens ?? 0
+    // 旧 Hub 可能只保留总量，不能把缺失的分量都算成普通输入。
+    to.unclassifiedTokens += from.unclassifiedTokens ?? (source.tokenComponentsAvailable ? 0 :
+      Math.max(0, (from.tokens ?? 0) - (from.cacheReadTokens ?? 0) - (from.cacheWriteTokens ?? 0) - (from.outputTokens ?? 0)))
+  }
+  accumulate(target, source)
+  for (const name of ['perClient', 'perModel'] as const) {
+    for (const [key, value] of Object.entries(source[name])) accumulate(target[name][key] ??= amounts(), value)
+  }
+}
+
+// Hub 日表已经按设备去重。每次从本机原始日表重建，不改写上一轮结果或本机历史。
+function mergeDays(sources: RemoteDay[][], today: string, includeMonths: boolean) {
+  const days = new Map<string, Day>()
+  const months = new Map<string, Rollup>()
+  for (const rows of sources) for (const row of rows) {
+    if (row.date > today) continue
+    const day = days.get(row.date) ?? { ...rollup(), date: row.date, messages: null, activeTimeMs: null, tokenComponentsAvailable: true }
+    day.tokenComponentsAvailable &&= row.tokenComponentsAvailable
+    if (row.messages != null) day.messages = (day.messages ?? 0) + row.messages
+    if (row.activeTimeMs != null) day.activeTimeMs = (day.activeTimeMs ?? 0) + row.activeTimeMs
+    mergeUsage(day, row)
+    days.set(row.date, day)
+    if (includeMonths) {
+      const month = row.date.slice(0, 7)
+      if (!months.has(month)) months.set(month, rollup())
+      mergeUsage(months.get(month)!, row)
     }
   }
   return { daily: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)), months }
@@ -292,17 +349,7 @@ export function accountLimits(p: DashboardState, includeHidden = false, month?: 
   return { providers }
 }
 
-// 两个窗口复用相同的日期边界、金额与 Token 聚合。只有仪表盘需要按月历史和明细。
-function snapshotUsage(source: Snapshot, p: DashboardState, revision: number, surface: 'widget' | 'dashboard') {
-  // 七个时间窗和滚动一年共用同一个时钟，避免跨过本地午夜后混入不同日期。
-  const now = Date.now()
-  const today = overviewDay(new Date(now))
-  // 只有规范的本地日历日可进入原版图表。特别是超出四位年份时，日期步进会返回空串。
-  const valid = new Set([...new Set(source.groups.map(g => g.day))].filter(day =>
-    day && day <= today && window.TokenMonitorFixedPeriodRanges.dayKeyAddDays(day, 0) === day))
-  source = { ...source, groups: source.groups.filter(g => valid.has(g.day)) }
-  const detailed = surface === 'dashboard'
-  const { daily, months } = usageByDay(source, detailed)
+function periodsFor(daily: Day[], today: string) {
   const periods: Record<string, Period> = {}
   const nativeRangeWindows: Record<string, Range> = {}
   for (const key of [...dashboardChoices, 'year'] as const) {
@@ -312,19 +359,67 @@ function snapshotUsage(source: Snapshot, p: DashboardState, revision: number, su
     nativeRangeWindows[name] = range
     periods[name] = window.TokenMonitorFixedPeriodRanges.derivePeriod(daily, range, { sparse: true })
   }
-  if (detailed) addPeriodDetails(periods, nativeRangeWindows, source, today, now)
-  const device = {
-    deviceId: 'local', displayName: p.device_name || 'Windows', deviceKind: p.device_kind, isLocal: true, platform: 'win32',
-    updatedAt: new Date(source.last_scan * 1000).toISOString(), periods, nativeRangeWindows,
-    clientStatus: Object.fromEntries(Object.keys(periods.allTime.clientModels ?? periods.allTime.clients).map(id => [id, 'active'])),
+  return { periods, nativeRangeWindows }
+}
+
+// 两个窗口复用相同的日期边界、金额与 Token 聚合。只有仪表盘需要按月历史和明细。
+function snapshotUsage(source: Snapshot, p: DashboardState, revision: number, surface: 'widget' | 'dashboard') {
+  const now = Date.now()
+  const today = overviewDay(new Date(now))
+  const valid = new Set([...new Set(source.groups.map(g => g.day))].filter(day =>
+    day && day <= today && window.TokenMonitorFixedPeriodRanges.dayKeyAddDays(day, 0) === day
+      && !source.sync?.excluded?.some(([start, end]) => start <= day && day <= end)))
+  source = { ...source, groups: source.groups.filter(g => valid.has(g.day)) }
+  const detailed = surface === 'dashboard'
+  const local = usageByDay(source, detailed)
+  const base = periodsFor(local.daily, today)
+  if (detailed) addPeriodDetails(base.periods, base.nativeRangeWindows, source, today, now)
+  const peers = source.sync?.peers ?? []
+  const mode = source.sync ? 'sync' : 'local'
+  const date = new Date(now)
+  // 设备今天没有上线也可以查看其本月历史。有效期跟随本次按日汇总的日历，而非最后联机时间。
+  const expires = (month: number, day: number) => new Date(date.getFullYear(), month, day).toISOString()
+  const periodWindows = {
+    today: { key: today, endsAt: expires(date.getMonth(), date.getDate() + 1) },
+    month: { key: today.slice(0, 7), endsAt: expires(date.getMonth() + 1, 1) },
+  }
+  const platform: string = p.platform || 'win32'
+  const devices = [{
+    deviceId: 'local', displayName: source.sync?.name || p.device_name || 'Windows', deviceKind: p.device_kind,
+    isLocal: true, platform, stale: false, periodWindows,
+    updatedAt: new Date(source.last_scan * 1000).toISOString(), ...base,
+    clientStatus: Object.fromEntries(Object.keys(base.periods.allTime.clients).map(id => [id, 'active'])),
+  }]
+  const deviceHistories: { deviceId: string; historyAvailable: boolean; history: ReturnType<typeof historyFor> }[] = []
+  let combined = local
+  let aggregate = base
+  if (peers.length) {
+    if (detailed) deviceHistories.push({ deviceId: 'local', historyAvailable: true, history: historyFor(local.daily, local.months, today) })
+    for (const peer of peers) {
+      const { daily, months } = mergeDays([peer.daily], today, detailed)
+      const data = periodsFor(daily, today)
+      devices.push({
+        deviceId: peer.deviceId, displayName: peer.hostname || peer.deviceId, deviceKind: 'computer',
+        platform: peer.platform, isLocal: false, updatedAt: peer.updatedAt, periodWindows, ...data,
+        stale: now - Date.parse(peer.updatedAt) > 600_000,
+        clientStatus: Object.fromEntries(Object.keys(data.periods.allTime.clients).map(id => [id, 'active'])),
+      })
+      if (detailed) deviceHistories.push({ deviceId: peer.deviceId, historyAvailable: true, history: historyFor(daily, months, today) })
+    }
+    combined = mergeDays([local.daily, ...peers.map(peer => peer.daily)], today, detailed)
+    aggregate = periodsFor(combined.daily, today)
+    // 远端没有会话或项目明细，不按排行推断归属。本机明细仍归属本机。
+    if (detailed) for (const [name, period] of Object.entries(base.periods)) {
+      for (const session of Object.values(period.sessions)) session.sourceDevice = { deviceId: 'local' }
+      Object.assign(aggregate.periods[name], { sessions: period.sessions, projects: period.projects })
+    }
   }
   return {
-    daily, months, today,
+    ...combined, today, deviceHistories,
     stats: {
-      // 上游以快照版本判断推送和手动刷新谁更新，两次扫描可能落在同一秒。
-      snapshot: { source: 'local', id: revision },
-      mode: 'local', localDeviceId: device.deviceId, devices: [device], periods, nativeRangeWindows,
-      limits: accountLimits(p, surface === 'widget', periods.month),
+      snapshot: { source: mode, id: revision },
+      mode, localDeviceId: 'local', devices, ...aggregate,
+      limits: accountLimits(p, surface === 'widget', base.periods.month),
     },
   }
 }
@@ -334,8 +429,8 @@ export function widgetStats(source: Snapshot, p: DashboardState, revision: numbe
 }
 
 export function monitorSnapshot(source: Snapshot, p: DashboardState, revision: number) {
-  const { daily, today, months, stats } = snapshotUsage(source, p, revision, 'dashboard')
-  const history = historyFor(daily, months, today)
+  const { daily, today, months, stats, deviceHistories } = snapshotUsage(source, p, revision, 'dashboard')
+  const history = { ...historyFor(daily, months, today), ...(deviceHistories.length ? { deviceHistories } : {}) }
   return {
     history,
     stats: {

@@ -485,16 +485,26 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
             if !needs_rate() || state.scanned_roots.get(*provider) != Some(root) {
                 continue;
             }
-            if let Some(source) = state.collected.sources.get(*provider) {
-                let Ok(groups) = source.rate_window(
-                    &mut verified,
-                    client,
-                    &state.collected.zone,
-                    &day,
-                    &needs_rate,
-                ) else {
+            if let Some(source) = state.collected.sources.get(*provider).cloned() {
+                let zone = state.collected.zone.clone();
+                drop(state);
+                // 子进程和数据库副本只占对应来源的缓存目录，不阻塞面板或会话查询。
+                let Ok(groups) =
+                    source.rate_window(&mut verified, client, &zone, &day, &needs_rate)
+                else {
                     continue;
                 };
+                if !needs_rate()
+                    || !scanner.lock().is_ok_and(|state| {
+                        state
+                            .collected
+                            .sources
+                            .get(*provider)
+                            .is_some_and(|latest| Arc::ptr_eq(latest, &source))
+                    })
+                {
+                    continue;
+                }
                 let next = counters(groups.iter());
                 let now = Utc::now().timestamp_millis();
                 updates.extend(

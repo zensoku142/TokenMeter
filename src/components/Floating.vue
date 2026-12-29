@@ -365,7 +365,6 @@ async function restore() {
   const savedEdge = localStorage.getItem(railKey + '.edge')
   if (
     rail.value &&
-    target &&
     savedEdge !== null &&
     ['', 'top', 'bottom', 'left', 'right'].includes(savedEdge)
   ) {
@@ -376,7 +375,7 @@ async function restore() {
       width.value,
       items.value.length + Number(tasksAvailable && savedEdge === 'top'),
       savedEdge as Edge,
-      { x: saved[0], y: saved[1] },
+      target ? { x: saved[0], y: saved[1] } : undefined,
     )
     edge.value = lastPosition.edge
     await win.setPosition(new PhysicalPosition(lastPosition.x, lastPosition.y))

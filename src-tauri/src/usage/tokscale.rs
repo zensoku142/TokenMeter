@@ -1,8 +1,9 @@
 //! Token Monitor v0.111.0 的独立 CLI。只信任固定资产和受控的本机目录。
 use super::*;
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::os::windows::{fs::OpenOptionsExt, process::CommandExt};
 use std::{
-    os::windows::process::CommandExt,
     process::{Command, Stdio},
     sync::OnceLock,
     time::{Duration, Instant},
@@ -35,6 +36,10 @@ pub(super) fn session_key(client: &str, session: &str) -> String {
     if session.is_empty() {
         return String::new();
     }
+    format!("{:x}", session_digest(client, session))
+}
+
+pub(super) fn session_digest(client: &str, session: &str) -> sha2::digest::Output<Sha256> {
     // Codex CLI 的键是 rollout 文件名，本机明细使用 session_meta.id。
     let id = if client == "codex" && session.starts_with("rollout-") {
         session
@@ -44,9 +49,34 @@ pub(super) fn session_key(client: &str, session: &str) -> String {
     } else {
         session
     };
-    format!("{:x}", Sha256::digest(format!("{client}\0{id}")))
+    Sha256::new()
+        .chain_update(client)
+        .chain_update([0])
+        .chain_update(id)
+        .finalize()
 }
 
+#[cfg(windows)]
+const SHA256: &str = include_str!("../../../third_party/tokscale/sha256");
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const SHA256: &str = include_str!("../../../third_party/tokscale/sha256-darwin-arm64");
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const SHA256: &str = include_str!("../../../third_party/tokscale/sha256-darwin-x64");
+
+#[cfg(target_os = "macos")]
+pub(super) fn binary() -> Result<PathBuf> {
+    if cfg!(any(debug_assertions, test)) {
+        return Ok(Path::new(env!("CARGO_MANIFEST_DIR")).join("../build/tokscale/tokscale"));
+    }
+    let exe = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
+    Ok(exe
+        .parent()
+        .and_then(Path::parent)
+        .ok_or(UNAVAILABLE)?
+        .join("Resources/tokscale"))
+}
+
+#[cfg(windows)]
 pub(super) fn binary() -> Result<PathBuf> {
     if !cfg!(target_arch = "x86_64") {
         return Err(UNAVAILABLE);
@@ -61,22 +91,22 @@ pub(super) fn binary() -> Result<PathBuf> {
 
 pub(super) struct Verified {
     path: PathBuf,
-    // 校验到子进程退出期间禁止替换或写入。
+    // Windows 在校验到子进程退出期间禁止替换或写入。Mac 复用前核对文件身份。
     _file: File,
 }
 
 impl Verified {
     fn open(path: PathBuf) -> Result<Self> {
-        let mut file = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(&path)
-            .map_err(|_| UNAVAILABLE)?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        options.share_mode(1);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+        let mut file = options.open(&path).map_err(|_| UNAVAILABLE)?;
         let mut hash = Sha256::new();
         std::io::copy(&mut file, &mut hash).map_err(|_| UNAVAILABLE)?;
-        if format!("{:x}", hash.finalize())
-            != include_str!("../../../third_party/tokscale/sha256").trim()
-        {
+        if format!("{:x}", hash.finalize()) != SHA256.trim() {
             return Err("采集工具校验失败");
         }
         Ok(Self { path, _file: file })
@@ -87,8 +117,9 @@ fn output(mut cmd: Command, current: &dyn Fn() -> bool, timeout: Duration) -> Re
     if !current() {
         return Err("采集已取消");
     }
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
     let mut child = cmd
-        .creation_flags(0x08000000)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -218,19 +249,28 @@ struct Performance {
     timed_reasoning_tokens: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Snapshot {
-    verified: OnceLock<Result<Verified>>,
+    verified: OnceLock<Result<Arc<Verified>>>,
     pub prices: pricing::Prices,
     pub finished: Option<Instant>,
+    // 只有整批来源都命中原清单、且回退状态相同时，才允许保留上次的查询结果。
+    pub unchanged: bool,
     pub zone: String,
-    pub sources: BTreeMap<String, SourceData>,
+    pub sources: BTreeMap<String, Arc<SourceData>>,
     pub fallback: BTreeMap<String, String>,
     pub labels: BTreeMap<String, String>,
     pub files: usize,
 }
+// 完整扫描和测速会写同一份 CLI 缓存。持有目录直到最后一个使用者结束，按目录串行。
+struct CliHome {
+    dir: TempDir,
+    busy: std::sync::Mutex<()>,
+}
+
+#[derive(Clone)]
 pub(super) struct SourceData {
-    home: TempDir,
+    home: Arc<CliHome>,
     roots: Vec<PathBuf>,
     pub(super) stamps: BTreeMap<PathBuf, (u64, SystemTime)>,
     claude_tails: HashMap<PathBuf, [u8; 32]>,
@@ -238,6 +278,7 @@ pub(super) struct SourceData {
     pub groups: Vec<Group>,
     pub activity: BTreeMap<String, (usize, Option<u64>)>,
 }
+#[derive(Clone)]
 pub(super) struct Group {
     pub cli_cost: Option<f64>,
     pub day: String,
@@ -375,6 +416,7 @@ impl Window {
 
 fn inventory(client: &str, dirs: &[PathBuf]) -> Result<BTreeMap<PathBuf, (u64, SystemTime)>> {
     let mut files = BTreeMap::new();
+    let mut logs = Vec::new();
     for (index, dir) in dirs.iter().enumerate() {
         if !dir.exists() {
             continue;
@@ -396,44 +438,88 @@ fn inventory(client: &str, dirs: &[PathBuf]) -> Result<BTreeMap<PathBuf, (u64, S
             if !matches!(ext, "jsonl" | "zst" | "zstd" | "json" | "db" | "db-wal") {
                 continue;
             }
-            let meta = if ext == "jsonl" {
-                // 长度和修改时间相同也可能是未写完的替换文件。用同一只读句柄确认长度和末尾换行。
-                let (mut file, meta) = open_log(path)?;
-                if meta.len() > 0 {
-                    let mut last = [0u8; 1];
-                    file.seek(SeekFrom::Start(meta.len() - 1))
-                        .and_then(|_| file.read_exact(&mut last))
-                        .map_err(|_| "尾行不可读")?;
-                    if last[0] != b'\n' {
-                        return Err("日志尾行尚未写完");
-                    }
-                }
-                meta
-            } else {
-                item.metadata().map_err(|_| "日志文件不可读")?
-            };
+            if ext == "jsonl" {
+                logs.push(item.into_path());
+                continue;
+            }
+            let meta = item.metadata().map_err(|_| "日志文件不可读")?;
             files.insert(
                 path.to_owned(),
                 (meta.len(), meta.modified().map_err(|_| "文件时间不可读")?),
             );
         }
     }
+    let stamps = jsonl_stamps(&logs)?;
+    files.extend(logs.into_iter().zip(stamps));
     Ok(files)
 }
 
-// 压缩重写可能只改了头部，旧末尾仍在原位。抽查两端，避免每次追加都扫描完整历史。
-pub(super) fn boundary(file: &mut File, size: u64) -> std::io::Result<[u8; 32]> {
-    let mut buf = [0; 2048];
-    let n = size.min(buf.len() as u64) as usize;
-    file.rewind()?;
-    if size > buf.len() as u64 {
-        file.read_exact(&mut buf[..1024])?;
-        file.seek(SeekFrom::Start(size - 1024))?;
-        file.read_exact(&mut buf[1024..])?;
-    } else {
-        file.read_exact(&mut buf[..n])?;
+fn jsonl_stamp(path: &Path) -> Result<(u64, SystemTime)> {
+    // 长度和修改时间相同也可能是未写完的替换文件。用同一只读句柄确认长度和末尾换行。
+    let (mut file, meta) = open_log(path)?;
+    if meta.len() > 0 {
+        let mut last = [0u8; 1];
+        file.seek(SeekFrom::Start(meta.len() - 1))
+            .and_then(|_| file.read_exact(&mut last))
+            .map_err(|_| "尾行不可读")?;
+        if last[0] != b'\n' {
+            return Err("日志尾行尚未写完");
+        }
     }
-    Ok(Sha256::digest(&buf[..n]).into())
+    Ok((meta.len(), meta.modified().map_err(|_| "文件时间不可读")?))
+}
+
+fn jsonl_stamps(logs: &[PathBuf]) -> Result<Vec<(u64, SystemTime)>> {
+    let check = |chunk: &[PathBuf]| {
+        chunk
+            .iter()
+            .map(|path| jsonl_stamp(path))
+            .collect::<Result<Vec<_>>>()
+    };
+    // Windows 大目录逐个打开文件成本高。每批至少约 256 个文件，保留一半并行度给同时采集的来源。
+    if !cfg!(windows) || logs.len() < 512 {
+        return check(logs);
+    }
+    let workers = (std::thread::available_parallelism().map_or(1, usize::from) / 2).clamp(1, 4);
+    if workers == 1 {
+        return check(logs);
+    }
+    let mut chunks = logs.chunks(logs.len().div_ceil(workers).max(256));
+    let first = chunks.next().unwrap();
+    std::thread::scope(|scope| {
+        let jobs = chunks
+            .map(|chunk| {
+                let job = std::thread::Builder::new().spawn_scoped(scope, move || check(chunk));
+                (chunk, job)
+            })
+            .collect::<Vec<_>>();
+        let mut stamps = check(first)?;
+        for (chunk, job) in jobs {
+            // 保持原始路径次序，线程创建失败时仍逐个核查，不跳过任何尾行。
+            let batch = match job {
+                Ok(handle) => handle.join().map_err(|_| "日志文件不可读")?,
+                Err(_) => check(chunk),
+            };
+            stamps.extend(batch?);
+        }
+        Ok(stamps)
+    })
+}
+
+// 一个读取缓冲区能容纳的旧内容完整核对，避免两端不变的中段改写被当成纯追加。
+// 大日志仍按只追加处理，抽查首尾，限制每次刷新为核对旧内容所做的 I/O。
+pub(super) fn boundary(file: &mut File, size: u64) -> std::io::Result<[u8; 32]> {
+    file.rewind()?;
+    if size <= 64 * 1024 {
+        let mut buf = vec![0; size as usize];
+        file.read_exact(&mut buf)?;
+        return Ok(Sha256::digest(buf).into());
+    }
+    let mut buf = [0; 2048];
+    file.read_exact(&mut buf[..1024])?;
+    file.seek(SeekFrom::Start(size - 1024))?;
+    file.read_exact(&mut buf[1024..])?;
+    Ok(Sha256::digest(buf).into())
 }
 
 fn fingerprint(path: &Path, size: u64) -> Result<[u8; 32]> {
@@ -446,7 +532,7 @@ impl SourceData {
         client: &str,
         roots: Vec<PathBuf>,
         stamps: BTreeMap<PathBuf, (u64, SystemTime)>,
-        previous: Option<Self>,
+        previous: Option<Arc<Self>>,
     ) -> Result<Self> {
         let mut claude_tails = HashMap::new();
         if client == "claude" {
@@ -465,7 +551,7 @@ impl SourceData {
             }
         }
         // 只保留本次应用运行中的缓存。删除、缩短或改写时不能带回 Claude 的已删除历史。
-        if let Some(mut old) = previous.filter(|s| {
+        let home = if let Some(old) = previous.filter(|s| {
             s.roots == roots
                 && s.stamps.iter().all(|(p, v)| {
                     stamps.get(p).is_some_and(|n| {
@@ -476,20 +562,21 @@ impl SourceData {
                     })
                 })
         }) {
-            old.stamps = stamps;
-            old.claude_tails = claude_tails;
-            old.groups.clear();
-            old.activity.clear();
-            return Ok(old);
-        }
-        let home = tempfile::tempdir().map_err(|_| "缓存目录不可用")?;
-        // 显式 --home 下的 Windows 配置只列用户所选根，不发现其他工具或默认账户。
-        if client != "workbuddy" && !sqlite_snapshot::database_dir(client, 0) {
-            write_settings(
-                home.path(),
-                serde_json::json!({"extraScanPaths":{(client):roots}}),
-            )?;
-        }
+            old.home.clone()
+        } else {
+            let dir = tempfile::tempdir().map_err(|_| "缓存目录不可用")?;
+            // 隔离的 --home 只列用户所选根，不发现其他工具或默认账户。
+            if client != "workbuddy" && !sqlite_snapshot::database_dir(client, 0) {
+                write_settings(
+                    dir.path(),
+                    serde_json::json!({"extraScanPaths":{(client):roots}}),
+                )?;
+            }
+            Arc::new(CliHome {
+                dir,
+                busy: Default::default(),
+            })
+        };
         Ok(Self {
             home,
             roots,
@@ -531,7 +618,7 @@ impl SourceData {
         ] {
             cmd.env(key, home);
         }
-        cmd.env("TOKSCALE_CONFIG_DIR", self.home.path().join("config"))
+        cmd.env("TOKSCALE_CONFIG_DIR", self.home.dir.path().join("config"))
             .env("TOKSCALE_CURSOR_SKIP_DESKTOP_IMPORT", "1")
             .env("TOKSCALE_PRICING_CACHE_ONLY", "1")
             .arg("--offline");
@@ -565,8 +652,12 @@ impl SourceData {
             Some(exe) => exe,
             None => verified.insert(Verified::open(binary()?)?),
         };
+        let _lease = self.home.busy.lock().map_err(|_| UNAVAILABLE)?;
+        if !current() {
+            return Err("采集已取消");
+        }
         let mirror = sqlite_snapshot::stage(client, &self.roots, None)?;
-        let home = mirror.as_ref().map_or(self.home.path(), TempDir::path);
+        let home = mirror.as_ref().map_or(self.home.dir.path(), TempDir::path);
         let mut cmd = self.command(exe, client, zone, false, home);
         cmd.arg("--window").arg(format!("rate:{today}:{today}"));
         let mut data: Windows =
@@ -656,7 +747,7 @@ impl SourceData {
         } else {
             sqlite_snapshot::stage(client, &self.roots, Some(&self.stamps))?
         };
-        let home = mirror.as_ref().map_or(self.home.path(), TempDir::path);
+        let home = mirror.as_ref().map_or(self.home.dir.path(), TempDir::path);
         let graph: Graph =
             serde_json::from_slice(&run(self.command(exe, client, zone, true, home))?)
                 .map_err(|_| INVALID)?;
@@ -747,7 +838,12 @@ impl SourceData {
 }
 
 fn write_settings(home: &Path, scanner: Value) -> Result<()> {
-    let dir = home.join("AppData/Roaming/tokscale");
+    // 与固定版 tui/settings.rs 的 explicit_home_config_path 一致。TOKSCALE_CONFIG_DIR 只隔离价表等缓存。
+    let dir = home.join(if cfg!(windows) {
+        "AppData/Roaming/tokscale"
+    } else {
+        ".config/tokscale"
+    });
     fs::create_dir_all(&dir).map_err(|_| "缓存目录不可用")?;
     let settings = serde_json::json!({"scanner":scanner});
     fs::write(dir.join("settings.json"), settings.to_string()).map_err(|_| "缓存目录不可写")
@@ -818,11 +914,15 @@ impl Snapshot {
         if self.zone != zone {
             previous.clear()
         }
-        self.fallback.clear();
+        let prior_count = previous.len();
+        let prior_fallback = std::mem::take(&mut self.fallback);
+        let mut reused = 0;
         self.files = 0;
         self.zone = zone;
         // 和实时速度读取器相同，只有仍持有已验签且禁止写入、替换的句柄才可复用。
-        // 换路径或先前校验失败时重试，不持久化校验结果。
+        // 换路径或先前校验失败时重试。Mac 没有 Windows 的共享写入限制，每轮重新校验。
+        #[cfg(unix)]
+        self.verified.take();
         if self
             .verified
             .get()
@@ -854,7 +954,7 @@ impl Snapshot {
                 jobs.push((provider, client, dirs, previous.remove(provider)));
             }
         }
-        let collect = |client: &str, dirs: Vec<PathBuf>, old: Option<SourceData>| {
+        let collect = |client: &str, dirs: Vec<PathBuf>, old: Option<Arc<SourceData>>| {
             if self.zone.is_empty() {
                 return Err("无法确定时区");
             }
@@ -864,27 +964,33 @@ impl Snapshot {
             let stamps = inventory(client, &dirs)?;
             let exe = self
                 .verified
-                .get_or_init(|| Verified::open(exe.clone()))
+                .get_or_init(|| Verified::open(exe.clone()).map(Arc::new))
                 .as_ref()
                 .map_err(|e| *e)?;
             let old = match old {
                 Some(cached) if cached.roots == dirs && cached.stamps == stamps => {
-                    return Ok(cached)
+                    return Ok((cached, true))
                 }
                 old => old,
             };
             let mut source = SourceData::prepare(client, dirs, stamps, old)?;
+            let home = source.home.clone();
+            let _lease = home.busy.lock().map_err(|_| UNAVAILABLE)?;
+            if !current() {
+                return Err("采集已取消");
+            }
             // 价格配置写入失败不改变采集来源；金额仍会按本地规则逐项核验。
-            let _ = pricing::configure(source.home.path());
+            let _ = pricing::configure(source.home.dir.path());
             source.collect(exe, client, &self.zone, current)?;
-            Ok::<_, &'static str>(source)
+            Ok::<_, &'static str>((Arc::new(source), false))
         };
-        let mut apply = |provider: &str, result: Result<SourceData>| {
+        let mut apply = |provider: &str, result: Result<(Arc<SourceData>, bool)>| {
             if !current() {
                 return Err("设置已变更，请刷新");
             }
             match result {
-                Ok(source) => {
+                Ok((source, hit)) => {
+                    reused += usize::from(hit);
                     legacy.remove(provider);
                     self.files += source.stamps.len();
                     self.sources.insert(provider.into(), source);
@@ -917,20 +1023,60 @@ impl Snapshot {
         if self.sources.is_empty() {
             self.verified.take();
         }
+        self.unchanged = reused == prior_count
+            && reused == self.sources.len()
+            && self.fallback == prior_fallback;
         Ok(legacy)
     }
 }
 
 #[cfg(test)]
-pub(super) fn test_source(groups: Vec<Group>) -> SourceData {
+pub(super) fn test_source(groups: Vec<Group>) -> Arc<SourceData> {
     let mut source = SourceData::prepare("codex", vec![], BTreeMap::new(), None).unwrap();
     source.groups = groups;
-    source
+    Arc::new(source)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_home_uses_the_platform_scanner_settings_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scanner = serde_json::json!({"extraScanPaths":{"codex":[tmp.path().join("selected")]}});
+        write_settings(tmp.path(), scanner.clone()).unwrap();
+        #[cfg(windows)]
+        let path = "AppData/Roaming/tokscale/settings.json";
+        #[cfg(target_os = "macos")]
+        let path = ".config/tokscale/settings.json";
+        let settings: Value =
+            serde_json::from_slice(&fs::read(tmp.path().join(path)).unwrap()).unwrap();
+        assert_eq!(settings["scanner"], scanner);
+    }
+
+    #[test]
+    fn batched_log_checks_keep_path_order_and_reject_unfinished_tails() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = (0..7)
+            .map(|i| {
+                let p = dir.path().join(format!("{i}.jsonl"));
+                fs::write(&p, format!("{}\n", " ".repeat(i))).unwrap();
+                p
+            })
+            .collect::<Vec<_>>();
+        let logs = paths.iter().cycle().take(1027).cloned().collect::<Vec<_>>();
+        let stamps = jsonl_stamps(&logs).unwrap();
+        assert_eq!(stamps.len(), logs.len());
+        for (i, stamp) in stamps.iter().enumerate() {
+            assert_eq!(stamp.0, 1 + i as u64 % 7);
+        }
+        let last = dir.path().join("pending.jsonl");
+        fs::write(&last, b"{").unwrap();
+        let mut incomplete = logs;
+        *incomplete.last_mut().unwrap() = last;
+        assert_eq!(jsonl_stamps(&incomplete).unwrap_err(), "日志尾行尚未写完");
+    }
 
     #[test]
     fn inventory_rejects_partial_lines_even_with_a_restored_timestamp() {
@@ -956,6 +1102,7 @@ mod tests {
         assert_eq!(inventory("codex", &roots), Err("日志尾行尚未写完"));
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore = "仅使用隔离的固定 CLI 副本和跨批次合成日志"]
     fn pinned_cli_covers_all_windows_and_revalidates_a_changed_executable() {
@@ -1128,7 +1275,7 @@ mod tests {
         let exe = Verified::open(binary().unwrap()).unwrap();
         let zone = iana_time_zone::get_timezone().unwrap();
         let run = |cmd| output(cmd, &|| true, Duration::from_secs(10)).unwrap();
-        let command = |graph| source.command(&exe, "codex", &zone, graph, source.home.path());
+        let command = |graph| source.command(&exe, "codex", &zone, graph, source.home.dir.path());
         let graph: Graph = serde_json::from_slice(&run(command(true))).unwrap();
         assert_eq!(graph.summary.total, 200);
         // 固定两次子进程之间的写入时机，不依赖进程调度或 sleep。

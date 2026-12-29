@@ -15,6 +15,7 @@ const props = defineProps<{
   range: { start: string; end: string }
   date: string
   lastScan: number
+  snapshotId?: number
 }>()
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement>()
@@ -61,7 +62,7 @@ const breakdown = computed(() => {
   ]
 })
 onMounted(() => dialog.value?.showModal())
-watch([current, page, grouped, byTokens, expanded, turnPage, () => props.lastScan, () => props.range, retry], async (_, __, onCleanup) => {
+watch([current, page, grouped, byTokens, expanded, turnPage, () => props.snapshotId ?? props.lastScan, () => props.range, retry], async (_, __, onCleanup) => {
   if (!current.value) return
   let active = true
   onCleanup(() => { active = false })
@@ -70,7 +71,7 @@ watch([current, page, grouped, byTokens, expanded, turnPage, () => props.lastSca
   const { provider, session_key, project_key, model } = current.value
   try {
     const result = await invoke<SessionPage>('dashboard_session', {
-      lastScan: props.lastScan,
+      lastScan: props.lastScan, snapshotId: props.snapshotId,
       filter: { ...props.range, provider, session_key, project_key, model, record_page: page.value },
       groups: grouped.value ? { by_tokens: byTokens.value, expanded: expanded.value, turn_page: turnPage.value } : null,
     })

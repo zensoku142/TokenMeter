@@ -1,9 +1,5 @@
 //! SQLite 即使只读打开也可能在原目录新建 WAL 旁文件。仅在一次 CLI 查询期间保留副本。
 use super::*;
-use std::os::windows::fs::MetadataExt;
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-};
 
 type Stamps = BTreeMap<PathBuf, (u64, SystemTime)>;
 const CHANGED: &str = "数据库正在更新";
@@ -35,7 +31,7 @@ pub(super) fn inventory(client: &str, dir: &Path, stamps: &mut Stamps) -> Result
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return Err(CHANGED),
             };
-            if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            if !meta.is_file() || crate::log_file::linked(&meta) {
                 return Err("数据库文件不可用");
             }
             stamps.insert(file, (meta.len(), meta.modified().map_err(|_| CHANGED)?));
@@ -81,17 +77,8 @@ pub(super) fn stage(
         };
         fs::create_dir_all(&folder).map_err(|_| "数据库临时目录不可用")?;
         let dest = folder.join(path.file_name().ok_or(INVALID)?);
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
-            .map_err(|_| CHANGED)?;
-        let meta = file.metadata().map_err(|_| CHANGED)?;
-        if !meta.is_file()
-            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            || meta.len() != size
-            || meta.modified().ok() != Some(modified)
-        {
+        let (file, meta) = crate::log_file::open(path).map_err(|_| CHANGED)?;
+        if meta.len() != size || meta.modified().ok() != Some(modified) {
             return Err(CHANGED);
         }
         let mut out = File::create(&dest).map_err(|_| "数据库副本不可写")?;

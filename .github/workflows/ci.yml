@@ -86,11 +86,57 @@ jobs:
       - name: Build pet host and bundled core
         run: dotnet build pet_host/TokenMeter.Pet.csproj --no-restore --configuration Release
 
+  macos:
+    # 浏览器注入 darwin 只能验证界面分支。两个目标分别构建 .app 并运行本机 CLI。
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    env:
+      TOKENMETER_E2E_DISABLE_CREDENTIALS: "1"
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/pet_host/whale/
+            !/pet_host/bailong/webm/
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Check native desktop and collector
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          npm ci --no-audit
+          npm run package:mac
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+          cargo test --locked --manifest-path src-tauri/Cargo.toml pinned_cli_panel_then_dashboard -- --ignored
+      - name: Check dashboard startup and device selection in WebKit
+        env:
+          TOKENMETER_TEST_WEBKIT: "1"
+        run: |
+          npx playwright install webkit
+          npm test -- dashboard-startup.spec.ts device-sync.spec.ts
+
   # 保留分支保护使用的检查名。任何分片失败、取消或跳过时都不能报告成功。
   quality:
-    needs: [desktop, browser]
+    needs: [desktop, browser, macos]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks
-        run: test "${{ needs.desktop.result }}" = success && test "${{ needs.browser.result }}" = success
+        run: test "${{ needs.desktop.result }}" = success && test "${{ needs.browser.result }}" = success && test "${{ needs.macos.result }}" = success

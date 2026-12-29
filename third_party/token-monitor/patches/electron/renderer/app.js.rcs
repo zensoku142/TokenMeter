@@ -1,0 +1,881 @@
+d36 2
+a37 1
+const { clientColors, modelColors, limitProviderBrandColor } = window.TokenMonitorUsageCharts;
+d47 1
+d49 1
+d52 4
+a55 1
+// Limits can also show marks that have no vendor colour of their own.
+d70 32
+a101 4
+function homeLimitIcon(key) {
+  if (state.settings?.showToolIcons !== true) return { kind: 'dot' };
+  return limitMarksWithIcon.has(key)
+    ? { kind: 'icon', iconClass: `row-icon-${key} limit-icon` }
+d152 9
+d176 1
+d178 1
+d180 2
+d185 1
+d192 7
+d200 1
+d202 9
+d213 1
+d215 2
+d277 13
+d291 10
+d312 32
+d348 2
+a349 1
+const SETTINGS_SECTION_IDS = ['general', 'main', 'window', 'appearance', 'tools', 'limits', 'sync', 'plugins'];
+d356 1
+d360 1
+a360 1
+  return allowed.has(raw) ? raw : fallback;
+d363 1
+a363 1
+const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: 'home', limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeLimitProvidersOpen: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, antigravityQuotaSourcePending: '', workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
+d370 1
+d393 3
+a395 2
+state.homeAccountKey = '';
+state.homeShowAll = false;
+d399 18
+d418 7
+d427 1
+a427 1
+const defaultAppearance = { glassOpacity: /\bLinux\b/.test(navigator.userAgent) ? 68 : 35, glassBlur: 0, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
+a432 1
+window.tokenMonitor.setColorPicker(appearanceColorPicker);
+d437 4
+d444 7
+a450 1
+  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
+d453 6
+d464 7
+d476 3
+d585 5
+d603 1
+d651 1
+d658 1
+d661 4
+d677 1
+d707 2
+d738 1
+a738 1
+window.addEventListener('pagehide', () => syncModeSelect?.destroy(), { once: true });
+d740 1
+a740 1
+window.addEventListener('pagehide', () => {
+d743 56
+d810 4
+d838 1
+a838 1
+    renderHomeIfVisible();
+a868 1
+let translatedLocale;
+d871 1
+a871 7
+  // 模板常驻，动态行创建时自行翻译。重复写入所有选项会触发下拉框重建。
+  const locale = currentLocale();
+  if (translatedLocale !== locale) {
+    i18n.applyTranslations(document, locale, state.appInfo?.platform);
+    translatedLocale = locale;
+  }
+  if (els.settingsPanel.dataset.page) updateSettingsPageTitle();
+d886 1
+d907 1
+a907 1
+  if (next) syncSettingsPage(id);
+d910 6
+d917 1
+a919 3
+let settingsMenuScroll = 0;
+const settingsPageBack = document.getElementById('settingsPageBack');
+const settingsPageTitle = document.getElementById('settingsPageTitle');
+d921 4
+a924 2
+function noteSettingsInteraction() {
+  settingsScrollInteractionRevision += 1;
+d927 3
+a929 2
+function noteSettingsKeydown(event) {
+  if (SETTINGS_SCROLL_KEYS.has(event.key)) noteSettingsInteraction();
+d932 2
+a933 3
+function updateSettingsPageTitle() {
+  const heading = els.settingsPanel.querySelector('.settings-collapsible-group.expanded .settings-section-heading');
+  settingsPageTitle.textContent = heading?.textContent.trim() || '';
+d936 10
+a945 2
+// 保留原表单节点和事件，只切换当前页。页面切换后旧的滚动恢复回调不能覆盖新位置。
+function showSettingsSection(section) {
+d947 15
+a961 24
+  const previous = panel.dataset.page;
+  if (previous === section) return;
+  const toggle = document.querySelector('[data-settings-section="' + (section || previous) + '"]');
+  if (!toggle) return;
+  settingsScrollInteractionRevision += 1;
+  if (section) {
+    if (!previous) settingsMenuScroll = panel.scrollTop;
+    // 老版 WebView2 不支持 :has()，标题栏和底栏跟随实际打开的设置子页。
+    els.shell.classList.add('settings-subpage');
+    panel.dataset.page = section;
+    panel.setAttribute('aria-labelledby', 'settingsPageTitle');
+    setSettingsSectionExpanded(section, true);
+    updateSettingsPageTitle();
+    panel.scrollTop = 0;
+    settingsPageBack.focus({ preventScroll: true });
+  } else {
+    setSettingsSectionExpanded(previous, false);
+    els.shell.classList.remove('settings-subpage');
+    delete panel.dataset.page;
+    panel.removeAttribute('aria-labelledby');
+    settingsPageTitle.textContent = '';
+    panel.scrollTop = settingsMenuScroll;
+    toggle.focus({ preventScroll: true });
+  }
+d967 7
+a973 3
+    toggle.removeAttribute('aria-expanded');
+    toggle.addEventListener('click', () => showSettingsSection(section));
+    setSettingsSectionExpanded(section, false);
+d975 3
+a977 12
+  settingsPageBack.addEventListener('click', () => showSettingsSection());
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || !isSettingsPanelOpen()) return;
+    // 管理子页、选择器和弹出菜单先处理返回，单次 Esc 只退出一层。
+    if (document.querySelector('.meter-heading, dialog[open], :popover-open')) return;
+    event.preventDefault();
+    if (els.settingsPanel.dataset.page) showSettingsSection();
+    else els.settingsButton.click();
+  });
+  els.settingsPanel?.addEventListener('pointerdown', noteSettingsInteraction, { passive: true });
+  els.settingsPanel?.addEventListener('wheel', noteSettingsInteraction, { passive: true });
+  els.settingsPanel?.addEventListener('keydown', noteSettingsKeydown);
+d992 9
+d1025 5
+a1029 1
+    return t('settings.tools.group.tracked', { count: enabledClientSet().size });
+d1037 18
+a1054 1
+  if (section === 'main') return '';
+d1115 83
+d1348 1
+a1348 1
+      ? !pointerInteraction && (matches(':focus-visible') || !!card.querySelector(':focus-visible'))
+d1443 3
+a1445 1
+  const obscured = !els.appUpdatePill?.classList.contains('hidden');
+d1453 51
+d1505 3
+d1512 1
+a1512 1
+  renderLiveTokenRate();
+d1517 1
+a1517 1
+  saveSettings({ tokenRateMode: next }).catch(() => renderLiveTokenRate());
+d1535 12
+d1620 8
+d2296 17
+d2319 1
+d2330 2
+d2345 5
+d2387 68
+d2460 34
+d2586 525
+d3119 321
+d3466 264
+d3732 43
+d3787 853
+d4736 41
+d4782 7
+d4848 13
+a4860 4
+  knownAccounts: () => accountIdentityApi.dedupeAccounts([
+    ...(localDeviceLimitsProviders() || []),
+    ...(state.stats?.limits?.providers || [])
+  ]),
+d4964 1
+d4970 3
+d4990 4
+d5068 1
+a5068 1
+    renderHomeIfVisible();
+d5117 1
+a5117 1
+  if (surface === 'main') renderHomeIfVisible();
+d5171 254
+d5429 674
+d6112 209
+d6337 1
+a6337 1
+  const home = state.breakdown === 'home';
+d6340 1
+a6340 1
+  void pluginBridge?.limitsDemand?.((home && surface === 'main' && !isSettingsPanelOpen()) || bubble)?.catch(error => console.warn('[plugins] Limits demand failed:', error));
+d6356 28
+d6395 1
+d6401 2
+d6408 13
+a6420 4
+  if (settingsDomSyncPending) syncSettingsForm();
+  else renderSettingsSummaries();
+  showSettingsSection(section === 'notch' ? 'window' : section);
+  if (section === 'notch') displaySettings?.open('notch');
+d6426 2
+a6427 1
+  if (viewId !== 'home') return;
+a6433 1
+  showSettingsSection();
+d6438 502
+a6939 1
+  render();
+d6990 15
+a7004 6
+// 主页已包含各账户读数。底栏按钮只负责打开独立仪表盘。
+document.getElementById('dashboardButton').addEventListener('click', () => window.tokenMonitor.openDashboard());
+
+function homeLimitDisplayMode() {
+  const mode = state.settings?.homeLimitDisplayMode;
+  return mode === 'text' || mode === 'bars' ? mode : 'rows';
+d7007 233
+a7239 2
+function homeLimitShell(meta, count = 0) {
+  const title = t('home.limits');
+d7241 1
+a7241 1
+  module.className = 'home-module home-module-limits';
+d7244 15
+d7275 5
+a7279 12
+  if (count > 0) {
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'home-limit-more';
+    toggle.textContent = state.homeShowAll ? t('settings.list.group.collapse') : t('settings.list.group.showAll') + ' (' + count + ')';
+    toggle.setAttribute('aria-expanded', String(state.homeShowAll));
+    toggle.addEventListener('click', () => {
+      state.homeShowAll = !state.homeShowAll;
+      if (!state.homeShowAll) state.homeAccountKey = '';
+      renderHome();
+    });
+    end.append(toggle);
+d7299 1
+a7299 1
+  const compact = homeLimitDisplayMode() !== 'rows';
+d7330 1
+a7330 1
+    limit: Infinity,
+a7415 27
+// 两种主页布局共用同一展开入口。账单内容交给 Vue，统计推送时按账户键保留其 DOM。
+function appendHomeAccount(body, item, row, account, windows) {
+  item.dataset.provider = row.providerId;
+  const open = state.homeAccountKey === row.key;
+  const toggle = document.createElement('button');
+  toggle.className = 'home-limit-toggle';
+  toggle.type = 'button';
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.addEventListener('click', () => {
+    state.homeAccountKey = state.homeAccountKey === row.key ? '' : row.key;
+    renderHome();
+  });
+  toggle.append(account);
+  item.append(toggle);
+  if (open) {
+    const detail = document.createElement('div');
+    detail.id = 'quotaContent';
+    detail.dataset.key = row.key;
+    detail.dataset.domIsland = 'quota';
+    toggle.setAttribute('aria-controls', detail.id);
+    item.append(detail);
+  } else {
+    toggle.append(windows);
+  }
+  body.append(item);
+}
+
+d7417 1
+a7417 7
+  const all = homeLimitRows();
+  const limit = state.settings?.homeLimitAccountCount ?? 3;
+  const selected = all.findIndex(row => row.key === state.homeAccountKey);
+  if (selected < 0) state.homeAccountKey = '';
+  if (selected >= limit) state.homeShowAll = true;
+  if (all.length <= limit) state.homeShowAll = false;
+  const rows = state.homeShowAll ? all : all.slice(0, limit);
+d7427 7
+a7433 8
+    const { module, body } = homeLimitShell(t(awaitingFirstData ? 'home.limitsInitializing' : 'home.noLimits'));
+    if (awaitingFirstData && state.mode !== 'sync') module.classList.add('is-pending');
+    const list = document.createElement('div');
+    list.className = 'ghost-list home-ghost-list home-ghost-list--limits';
+    list.setAttribute('aria-hidden', 'true');
+    list.append(homeGhostRow(), homeGhostRow());
+    body.append(list);
+    return module;
+d7436 2
+a7437 1
+  const { module, body } = homeLimitShell(t(showUsed ? 'settings.limits.barsUsed' : 'settings.limits.barsRemaining'), all.length > limit ? all.length : 0);
+d7452 1
+a7452 1
+  const displayMode = homeLimitDisplayMode();
+d7467 1
+a7467 1
+    else applyHomeListMark(mark, homeLimitIcon(row.iconId || row.providerId || row.key), 'rgba(var(--overlay-rgb), 0.5)');
+d7600 2
+a7601 1
+    appendHomeAccount(body, item, row, account, windows);
+d7641 1
+a7641 1
+    else applyHomeListMark(mark, homeLimitIcon(row.iconId || row.providerId || row.key), 'rgba(var(--overlay-rgb), 0.5)');
+d7701 2
+a7702 1
+    appendHomeAccount(body, item, row, account, windows);
+d7728 7
+d7739 1
+d7752 1
+a7752 1
+function homeGhostRow() {
+d7756 32
+a7787 13
+  row.className = 'home-limit-account is-ghost';
+  const head = document.createElement('div');
+  head.className = 'home-limit-account-head';
+  head.append(mark, ghostCell('home-list-name', ghostBar('name')));
+  const windows = document.createElement('div');
+  windows.className = 'home-limit-windows';
+  const limitWindow = document.createElement('div');
+  limitWindow.className = 'home-limit-window';
+  const track = document.createElement('div');
+  track.className = 'home-limit-track';
+  limitWindow.append(ghostCell('home-limit-window-label', ghostBar('label')), ghostCell('home-limit-reset'), track, value);
+  windows.append(limitWindow);
+  row.append(head, windows);
+d7791 411
+d8203 225
+d8430 6
+a8435 7
+  // 只替换账户列表，保留同一滚动区内 Vue 管理的签到和定时设置。
+  const limits = document.getElementById('homeLimits');
+  if (!limitViewAvailable()) {
+    state.homeAccountKey = '';
+    window.tokenMonitor.setQuotaTarget(null);
+    const locale = currentLocale();
+    if (els.homePanel.querySelector('.home-empty')?.lang === locale) return;
+a8437 1
+    empty.lang = locale;
+d8440 4
+a8443 1
+    title.textContent = t('home.noLimits');
+d8447 7
+a8453 5
+    action.dataset.manage = 'connections';
+    action.textContent = window.tokenMonitor.accountsLabel();
+    action.addEventListener('click', () => window.tokenMonitor.openAccounts());
+    empty.append(title, action);
+    limits.replaceChildren(empty);
+d8456 1
+d8458 44
+a8501 4
+  const current = els.homePanel.querySelector('.home-module-limits');
+  const node = rendererDom.reconcile(current, renderHomeLimitModule());
+  if (node !== current) limits.replaceChildren(node);
+  window.tokenMonitor.setQuotaTarget(node.querySelector('#quotaContent'), state.settings?.limitProviderHiddenItems);
+d8503 39
+d8545 1
+d8549 3
+d8553 1
+d8557 8
+a8564 1
+    setPeriod(defaultPeriod);
+d8569 1
+d8574 8
+d8584 14
+a8597 2
+function render() {
+  renderAppContent();
+d8622 2
+a8623 1
+  const native = els.homePanel;
+d8626 1
+a8626 1
+    navigate: openViewFromTray
+d8630 28
+a8657 1
+function renderAppContent() {
+d8663 9
+d8675 1
+d8677 5
+a8681 3
+    els.homePanel.classList.add('hidden');
+    els.shell.classList.remove('home-mode');
+    renderNavigationPluginContent(); signalContentReady();
+d8684 9
+d8694 16
+a8709 7
+  renderNavigationPluginContent();
+  const period = state.stats?.periods?.[state.period];
+  if (!period) {
+    cancelNumberAnimation();
+    els.totalTokens.textContent = '—';
+    updateTotalCompact(0);
+    setTotalCost(0, 0, false);
+d8711 70
+a8780 24
+    const nextTotal = Number(period.totalTokens || 0);
+    const totalChanged = nextTotal !== state.currentTotal;
+    if (state.suppressInitialNumberAnimation) {
+      cancelNumberAnimation();
+      numberAnimValue = nextTotal;
+      els.totalTokens.textContent = formatNumber(nextTotal);
+      updateTotalCompact(nextTotal);
+      state.suppressInitialNumberAnimation = false;
+    } else if (totalChanged) {
+      const animationFrom = numberAnimHandle ? numberAnimValue : state.currentTotal;
+      // Count-up keeps a stable font throughout its intermediate values. Digit
+      // roll measures the old layout before fitting its destination, so geometry
+      // and font scaling finish together without a second jump on cleanup.
+      if (tokenNumberAnimationApi.normalize(state.settings?.tokenNumberAnimation) !== 'roll') {
+        const widest = formatNumber(nextTotal).length >= formatNumber(animationFrom).length ? nextTotal : animationFrom;
+        els.totalTokens.textContent = formatNumber(widest);
+        updateTotalCompact(nextTotal);
+      }
+      animateTotalNumber(els.totalTokens, animationFrom, nextTotal, state.periodMotionActive ? 800 : 1000,
+        { synchronized: state.periodMotionActive });
+    } else if (!headlineNumberIsAnimatingTo(nextTotal)) {
+      cancelNumberAnimation();
+      numberAnimValue = nextTotal;
+      els.totalTokens.textContent = formatNumber(nextTotal);
+d8783 10
+d8796 1
+a8796 1
+  renderLiveTokenRate();
+d8798 111
+a8908 3
+  els.shell.classList.add('home-mode');
+  els.homePanel.classList.remove('hidden');
+  renderHome();
+d8910 2
+d8951 34
+d9040 2
+a9041 1
+    state.stats = nextStats;
+d9044 18
+d9063 9
+a9071 1
+    statsRenderScheduler.request();
+d9075 3
+d9088 16
+d9111 3
+d9118 4
+d9123 35
+d9188 1
+a9188 1
+  window.addEventListener('pagehide', () => anchorObserver.disconnect(), { once: true });
+a9231 2
+  const frosted = settings && 'frosted' in settings ? settings.frosted : state.settings?.frosted;
+  glassRenderingApi.applyFrostedSurface(frosted);
+d9236 1
+a9236 1
+  const depth = frosted ? 0 : (glassRenderingApi.usesNativeMaterial(nativeMaterialState) ? 32 : clamp(settings?.glassBlur ?? 0, 0, 100)) / 100;
+d9248 1
+a9248 1
+  document.documentElement.style.setProperty('--glass-alpha', frosted ? 'var(--surface-alpha)' : opacity.toFixed(2));
+d9257 1
+a9257 5
+  // 原生模糊不可用时直接调基础背景，保留用户的玻璃强度和深度。
+  const useSurfaceLevel = !!frosted || document.documentElement.dataset.backdrop === 'basic';
+  els.glassOpacityRow?.classList.toggle('hidden', nativeTint || useSurfaceLevel);
+  els.blurInput.closest('.settings-slider-item').classList.toggle('hidden', useSurfaceLevel);
+  document.getElementById('frostedControls').classList.toggle('hidden', !useSurfaceLevel);
+d9304 1
+a9304 1
+    applyThemeColors(themePresetsApi.themePalette(settings, key), frosted);
+d9307 1
+a9307 1
+      if (state.settingsSections?.appearance) buildAppearanceColorControls(true);
+d9311 1
+d9452 1
+a9452 1
+function applyThemeColors(overrides, frosted = state.settings?.frosted) {
+d9455 1
+a9455 1
+  for (const { name, value } of themePresetsApi.themeCssVarEntries(appliedThemeOverrides, frosted)) {
+d9474 2
+a9475 3
+  // 品牌色可能有几十行，折叠时不创建色块，也不随每次外观调整重绘。
+  if (!els.themeAdvancedDetails.classList.contains('hidden')) renderThemeColorGrid();
+  if (!els.themeVendorDetails.classList.contains('hidden')) renderVendorColorList();
+d9887 14
+d9912 1
+d10020 1
+a10020 1
+window.addEventListener('pagehide', stopFloatingBubbleDeviceScaleWatcher, { once: true });
+d10171 1
+d10175 1
+d10440 1
+a10440 1
+window.addEventListener('pagehide', () => syncPanelSignalObserver?.disconnect(), { once: true });
+d11055 1
+a11055 1
+  if (!order.includes(state.period)) setPeriod(order[0]);
+d11095 62
+d11527 1
+d11537 1
+d11544 2
+a11545 46
+  renderSettingsSummaries();
+  if (els.settingsPanel.dataset.page) syncSettingsPage(els.settingsPanel.dataset.page);
+}
+
+// 菜单只需要各项摘要。进入子页再同步控件，避免每次打开都重建隐藏的列表和调色板。
+function syncSettingsPage(section) {
+  if (section === 'general') {
+    renderAutomaticAppUpdateControl();
+    renderSettingsAppUpdateRow();
+    syncNetworkProxyControls();
+    renderTokscaleStatus();
+    els.discordRpcInput.checked = Boolean(state.settings.discordRpcEnabled);
+    if (els.startAtLoginInput) {
+      els.startAtLoginInput.disabled = !state.appInfo?.loginItemSupported;
+      els.startAtLoginInput.checked = Boolean(state.settings.startAtLogin && state.appInfo?.loginItemSupported);
+    }
+    if (els.startupNote) {
+      els.startupNote.textContent = t(state.appInfo?.loginItemSupported
+        ? 'settings.startup.launchAtSignIn'
+        : 'settings.startup.available');
+    }
+  } else if (section === 'main') {
+    syncMainSettings();
+  } else if (section === 'appearance') {
+    syncAppearanceSettings();
+  } else if (section === 'tools') {
+    syncToolSettings();
+  } else if (section === 'window') {
+    // TokenMeter 的细环、悬浮球和托盘使用自己的控件。
+    if (window.tokenMonitor.setTrayIcons) syncTraySettings();
+    displaySettings?.sync();
+  } else if (section === 'sync') {
+    syncHubModeUi();
+    syncHubDraftFields();
+    if (els.syncUploadIntervalInput) {
+      const value = Number(state.settings.syncUploadIntervalMs);
+      const allowed = Array.from(els.syncUploadIntervalInput.options, (option) => Number(option.value));
+      els.syncUploadIntervalInput.value = String(allowed.includes(value) ? value : 0);
+    }
+  } else if (section === 'limits') {
+    syncLimitSettings();
+  }
+  syncSettingResets();
+}
+
+function syncMainSettings() {
+d11553 8
+a11560 1
+  // 已用/剩余额度选项随主画面设置一起显示。
+d11563 5
+a11567 4
+  renderViewPreferences();
+}
+
+function syncToolSettings() {
+d11577 11
+d11589 3
+a11606 5
+  renderToolPreferences();
+  renderCursorStatus();
+}
+
+function syncAppearanceSettings() {
+d11612 1
+d11619 3
+d11638 1
+a11638 12
+  els.glassInput.value = String(state.settings.glassOpacity ?? 35);
+  for (const [key, mode] of nativeGlassTintSettings) {
+    if (els[`${key}Input`]) els[`${key}Input`].value = String(macBackdropApi.normalizeLiquidGlassTint(state.settings[key], mode));
+  }
+  els.blurInput.value = String(state.settings.glassBlur ?? 0);
+  if (els.backgroundImageOpacityInput) els.backgroundImageOpacityInput.value = String(state.settings.backgroundImageOpacity ?? defaultAppearance.backgroundImageOpacity);
+  els.zoomInput.value = String(Math.round((Number(state.settings.zoomFactor) || 1) * 100));
+  syncSliderRows();
+  buildAppearanceColorControls();
+}
+
+function syncTraySettings() {
+d11658 17
+a11674 8
+}
+
+function syncLimitSettings() {
+  els.limitsRefreshInput.value = state.settings.limitsRefreshMode === 'adaptive'
+    ? 'adaptive'
+    : String(LIMIT_REFRESH_OPTIONS.includes(Number(state.settings.limitsRefreshMs)) ? state.settings.limitsRefreshMs : 300000);
+  els.showLimitSourceInput.checked = Boolean(state.settings.showLimitSource);
+  els.maskLimitAccountEmailsInput.checked = Boolean(state.settings.maskLimitAccountEmails);
+d11678 2
+d11686 7
+d11694 6
+d11701 2
+d11716 23
+d11748 8
+d11757 4
+d11766 4
+d11776 11
+a11786 3
+  const selector = kind === 'homeLimitProvider'
+    ? '.home-limit-provider-row[data-home-limit-provider]'
+    : ':scope > .limit-provider-row[data-provider]';
+d11796 3
+a11798 1
+  const tail = list.querySelector(':scope > .settings-list-group-toggle, :scope > .settings-list-group');
+d11803 3
+d11814 8
+a11821 1
+  handle.setAttribute('aria-label', t('settings.home.reorderProvider', { name: label }));
+d11831 45
+d11879 1
+a11879 1
+const MAIN_PREFERENCE_DRAG_EXCLUDED = 'button:not(.preference-order-handle), input, select, textarea, a, label';
+d11881 1
+a11881 1
+function createMainPreferenceRowDrag({ kind, rowSelector, idKey, settingKey }) {
+d11890 2
+d11895 15
+a11909 1
+      const value = order.join(',');
+d11918 16
+d11940 12
+d11985 23
+a12007 16
+// 账户在小窗的「额度账户」统一管理。主画面只保留额度条的展示方式和分项选择。
+const limitBarRow = document.getElementById('showLimitUsedLabel')?.closest('.settings-item');
+const quotaItems = document.createElement('details');
+quotaItems.className = 'quota-items';
+function appendQuotaDisplaySettings(wrap) {
+  if (limitBarRow) wrap.append(limitBarRow);
+  const summary = document.createElement('summary');
+  summary.className = 'main-view-link';
+  summary.textContent = t('settings.limits.usageItems');
+  quotaItems.replaceChildren(summary);
+  for (const { id, label, settingsLabel } of homeLimitProviders()) {
+    const items = limitProviderUsageItemRows(id);
+    if (!items.length) continue;
+    const section = limitProviderUsageItemsList(id, items);
+    section.querySelector('.limit-provider-usage-items-title').textContent = settingsLabel || label;
+    quotaItems.append(section);
+d12009 36
+a12044 1
+  if (quotaItems.childElementCount > 1) wrap.append(quotaItems);
+d12048 35
+d12084 1
+a12084 1
+  if (!inspector || homeLimitProviderRowDrag.deferRender()) return;
+d12088 3
+a12090 2
+  inspector.classList.toggle('is-subpage', Boolean(state.homeLimitProvidersOpen));
+  if (state.homeLimitProvidersOpen) {
+d12094 44
+a12137 1
+  inspector.replaceChildren(renderHomeSettingsList());
+d12183 1
+a12183 1
+  const storedDisplayMode = homeLimitDisplayMode();
+d12346 43
+a12388 4
+function renderHomeSettingsList() {
+  const wrap = renderHomeLimitSettings();
+  wrap.id = 'homeSettingsList';
+  appendQuotaDisplaySettings(wrap);
+d12390 117
+d12525 284
+a12949 1
+  if (!window.tokenMonitor?.clientSources) return false;
+d12995 1
+a12995 2
+    collectionState: !enabledClientSet().has(clientId) ? 'notTracked'
+      : localClientStatus()[clientId] === 'active' ? 'direct' : 'waiting'
+d13166 18
+d13258 3
+a13260 2
+    body.append(summary);
+    if (clientId === 'codex' && !state.settings?.nativeClients) {
+d13622 32
+d13658 1
+d13677 3
+a13679 1
+  const clients = KNOWN_CLIENTS.filter(({ id }) => !state.settings?.nativeClients || state.settings.nativeClients.includes(id));
+d13871 4
+d13948 2
+d13953 3
+d13976 4
+d14033 11
+d14045 18
+d14065 1
+d14110 4
+d14152 1
+a14152 2
+  const providers = limitProviderOrderApi.orderedLimitProviders(desktopLimitProviders(), state.settings?.limitProviderOrder)
+    .filter(({ id }) => !state.settings?.nativeLimitProviders || state.settings.nativeLimitProviders.includes(id));
+d14164 1
+a14164 1
+  if (!els.limitProviderCheckboxes || window.tokenMonitor.openAccounts) return;
+d14307 1
+a14307 2
+    // TokenMeter owns credential entry. The renderer still controls ordering, visibility and usage items.
+    const accountGroup = state.settings?.nativeLimitProviders ? null : limitProviderAccountGroup(id);
+d14359 1
+a14359 1
+    const accountStatus = state.settings?.nativeLimitProviders ? null : limitProviderAccountStatus(id);
+d14393 1
+a14393 1
+    const settings = state.settings?.nativeLimitProviders ? null : LIMIT_PROVIDER_SETTINGS[id];
+d14505 1
+d15118 3
+a15120 1
+    KNOWN_CLIENTS.map(({ id }) => id)
+d15138 39
+d15191 3
+d15253 84
+d15364 4
+d15369 4
+a15372 1
+  if (kind === 'homeLimitProvider') await onHomeLimitProviderReorder(id, targetIndex);
+d15378 19
+d15399 4
+a15402 1
+    if (kind === 'homeLimitProvider') void onHomeLimitProviderMove(id, moves[event.key]);
+d15411 8
+d15449 14
+d15464 1
+d15474 1
+d15527 1
+d15529 1
+a15529 1
+  const collapse = measure.scrollWidth + 4 > container.clientWidth;
+d15538 17
+d15588 2
+d15652 1
+a15652 1
+    renderNavigationPluginContent();
+d15661 1
+d15902 1
+a15902 4
+  if (!state.stats) {
+    state.stats = window.tokenMonitor.initialStats?.() ?? null;
+    renderAppContent();
+  }
+d15953 1
+d15960 32
+d16003 1
+d16006 2
+d16011 1
+d16019 1
+d16024 2
+d16029 1
+d16058 1
+a16058 1
+  if (fixedPeriodRangesApi.slotForSelection(state.period) === 'month') setPeriod(selection);
+d16074 1
+d16079 41
+a16130 6
+  // 慢启动时沿用托盘的待打开请求，避免在配置和翻译就绪前显示模板。
+  if (!initialSettingsApplied || !state.settings) {
+    handleTrayOpenRequest('settings');
+    return;
+  }
+  showSettingsSection();
+d16134 2
+d16137 1
+a16137 2
+    if (settingsDomSyncPending) syncSettingsForm();
+    else renderSettingsSummaries();
+d16161 2
+d16284 19
+d16389 1
+a16389 1
+  renderHomeIfVisible();
+d16393 94
+d16514 9
+d16543 18
+d16591 1
+d16621 1
+d16697 5
+a16701 4
+setupSettingsAccordion(els.themeAdvancedGroup, els.themeAdvancedToggle, els.themeAdvancedDetails,
+  expanded => expanded ? renderThemeColorGrid() : appearanceColorPicker.close());
+setupSettingsAccordion(els.themeVendorGroup, els.themeVendorToggle, els.themeVendorDetails,
+  expanded => expanded ? renderVendorColorList() : appearanceColorPicker.close());
+d16723 11
+d16743 3
+d17089 1
+d17168 8
+a17175 1
+  refreshStats({ force: true, feedback: true });
+d17185 9
+d17201 4
+d17349 1
+a17349 1
+window.tokenMonitor.codex?.onActiveAccount?.((account) => {
+d17352 1
+a17352 1
+  renderHomeIfVisible();
+d17371 5
+d17396 1
+a17396 4
+window.tokenMonitor.onOpenView?.((viewId, key) => {
+  state.homeAccountKey = key || '';
+  handleTrayOpenRequest('view', viewId);
+});
+d17422 1
+d17442 1
+a17442 1
+    if (state.settingsSections.tools) renderToolPreferences();
+d17457 23
+d17486 2
+a17487 1
+  if (!isRendererWindowHidden()) applyFloatingBubbleState(state.floatingBubble, { renderContent: false });
+d17501 1
+d17504 1
+d17508 1
+d17521 6
+d17539 1
+a17539 1
+      incomingStats = window.TokenMonitorStatsDelta?.applyStatsDelta(state.stats, payload.data.statsDelta) || null;
+d17564 2
+a17565 1
+    state.stats = incomingStats;
+d17569 4
+d17583 14
+a17596 1
+    statsRenderScheduler.request();
+a18767 2
+  // TokenMeter 的托盘和悬浮窗由原生设置接管，不创建上游隐藏的图标编辑器。
+  if (!window.tokenMonitor.setTrayIcons) return;
+d18955 8
+d18964 7
+d18977 1
+d18979 1
+d19043 6
+d19051 1
+d19053 1
+d19152 6
+d19206 4
+d19360 1
+d19364 13
+d19390 317
+d19759 1
+a19759 1
+  cancelScroll: noteSettingsInteraction,
+d19785 1
+a19785 1
+ owners.workbuddy = window.TokenMonitorWorkbuddyAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'workbuddy').label, initial: {workbuddyAccountsRevision: state.workbuddyAccountsRevision, workbuddyMutationBusy: state.workbuddyMutationBusy, workbuddySignInBusy: state.workbuddySignInBusy, workbuddyCancelBusy: state.workbuddyCancelBusy, workbuddyAccountError: state.workbuddyAccountError, workbuddyLoginAttempt: state.workbuddyLoginAttempt, workbuddyPendingLoginResult: state.workbuddyPendingLoginResult, workbuddyLoginStatusKey: state.workbuddyLoginStatusKey, workbuddyAccountExpanded: state.workbuddyAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('workbuddy'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), t: (...args) => t(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), refreshStats: (...args) => refreshStats(...args), accountShellApi, accountIdentityApi, translatedLimitProviderTag: (...args) => translatedLimitProviderTag(...args), limitProviderPresentationApi, setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args) });
+d19806 3
+a19808 1
+// 账户状态从 Tauri 只读快照同步，不启动原版登录窗口或读取其他客户端凭据。
+d19822 1
+a19822 1
+window.addEventListener('pagehide', () => appSelects.destroy(), { once: true });

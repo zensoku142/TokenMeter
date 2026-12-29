@@ -321,6 +321,7 @@ pub fn start(app: AppHandle) {
     thread::spawn(move || {
         let store = app.state::<Shared>();
         let shared = app.state::<Mutex<Notices>>();
+        let (_, changes) = app.state::<crate::settings::WorkerSignals>().subscribe();
         let mut next = Instant::now();
         let path = store.dir.join("reset-notices-v2.json");
         let mut previous: Option<(Option<i64>, Option<i64>)> = std::fs::read(&path)
@@ -380,6 +381,22 @@ pub fn start(app: AppHandle) {
             state.expire(Utc::now().timestamp());
             let pricing = &config.prefs.pricing;
             state.peak = pricing.enabled.then(|| pricing.peak(Utc::now()));
+            // 峰谷时段精确到分钟。公告还要按各自的过期时刻更新，关闭两项后无需轮询。
+            let now = Utc::now().timestamp();
+            let mut wait = enabled.then(|| next.saturating_duration_since(Instant::now()));
+            let minute = pricing.enabled.then(|| now + 60 - now.rem_euclid(60));
+            for at in [
+                state.expires,
+                state.reference,
+                state.estimate.map(|(_, end)| end),
+                minute,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let delay = Duration::from_secs(at.saturating_sub(now).max(1) as u64);
+                wait = Some(wait.map_or(delay, |other| other.min(delay)));
+            }
             let mut old = shared.lock().unwrap();
             if *old != state {
                 *old = state.clone();
@@ -388,7 +405,12 @@ pub fn start(app: AppHandle) {
                 }
             }
             drop(old);
-            thread::sleep(Duration::from_secs(2));
+            drop(config);
+            if let Some(timeout) = wait {
+                let _ = changes.recv_timeout(timeout.min(Duration::from_secs(60)));
+            } else if changes.recv().is_err() {
+                break;
+            }
         }
     });
 }

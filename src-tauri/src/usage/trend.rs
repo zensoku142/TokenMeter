@@ -1,4 +1,5 @@
 //! 仪表盘只使用当前本机快照。日明细和导出使用同一个筛选，选中日期仅影响明细。
+use super::export::{excel_target, export_to_path};
 use super::*;
 
 #[derive(Deserialize)]
@@ -108,8 +109,14 @@ pub(super) fn check_snapshot(
     state: &Scanner,
     store: &crate::settings::Store,
     last_scan: i64,
+    snapshot_id: Option<u64>,
 ) -> Result<(), String> {
-    if last_scan == 0 || state.last_scan != last_scan || !roots_current(state, store) {
+    // 新窗口传内容版本，旧窗口沿用时间戳校验。两者都必须仍有权读取当前目录。
+    let valid = match snapshot_id {
+        Some(id) => id != 0 && id == state.snapshot_id,
+        None => last_scan != 0 && last_scan == state.last_scan,
+    };
+    if !valid || !roots_current(state, store) {
         return Err("请在仪表盘刷新本机记录".into());
     }
     Ok(())
@@ -121,16 +128,17 @@ pub async fn dashboard_trend(
     store: State<'_, crate::settings::Shared>,
     filter: Selection,
     last_scan: i64,
+    snapshot_id: Option<u64>,
     page: Option<usize>,
 ) -> Result<Trend, String> {
     let scanner = scanner.inner().clone();
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let filter = filter.filter(page)?;
-        let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
-        check_snapshot(&state, &store, last_scan)?;
+        let mut state = scanner.for_details()?;
+        check_snapshot(&state, &store, last_scan, snapshot_id)?;
         let result = query(&mut state, &filter);
-        check_snapshot(&state, &store, last_scan)?;
+        check_snapshot(&state, &store, last_scan, snapshot_id)?;
         Ok(result)
     })
     .await
@@ -144,6 +152,7 @@ pub async fn dashboard_export_trend(
     store: State<'_, crate::settings::Shared>,
     filter: Selection,
     last_scan: i64,
+    snapshot_id: Option<u64>,
 ) -> Result<Option<bool>, String> {
     let scanner = scanner.inner().clone();
     let store = store.inner().clone();
@@ -152,17 +161,14 @@ pub async fn dashboard_export_trend(
         let Some(target) = excel_target(&app)? else {
             return Ok(None);
         };
-        // 另存为期间可能发生重扫，不能将新数据写入旧图表的导出。
-        let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
-        check_snapshot(&state, &store, last_scan)?;
-        let report = aggregate(&state, &filter, None);
-        let detail = state.detail_scanner(&filter.provider);
-        if !roots_current(detail, &store) {
-            return Err("设置已变更，请刷新".into());
-        }
-        write_workbook(detail, &filter, &target, Some(&report))
-            .map(Some)
-            .map_err(|_| "导出失败，请检查文件是否被占用".into())
+        export_to_path(
+            &scanner,
+            &store,
+            &filter,
+            &target,
+            Some((last_scan, snapshot_id)),
+        )
+        .map(Some)
     })
     .await
     .map_err(|_| "导出失败")?

@@ -1,6 +1,7 @@
 //! 单次查询中的本地时间转换。Windows 上 chrono 按 UTC 年查询系统时区规则。
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate};
 use std::rc::Rc;
+#[cfg(windows)]
 use windows_sys::Win32::System::Time::{GetTimeZoneInformationForYear, TIME_ZONE_INFORMATION};
 
 #[derive(Default)]
@@ -11,6 +12,7 @@ pub(super) struct Calendar {
     day: Rc<str>,
 }
 
+#[cfg(windows)]
 fn no_transitions(year: i32) -> bool {
     if !(1601..=30827).contains(&year) {
         return false;
@@ -22,6 +24,12 @@ fn no_transitions(year: i32) -> bool {
         && [rules.StandardDate, rules.DaylightDate]
             .iter()
             .all(|t| t.wMonth == 0 && t.wYear == 0)
+}
+
+#[cfg(unix)]
+fn no_transitions(_: i32) -> bool {
+    // Mac 直接按事件时间使用 chrono 的本地规则。
+    false
 }
 
 impl Calendar {

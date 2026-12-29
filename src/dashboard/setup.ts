@@ -1,5 +1,5 @@
 import './renderer'
-import markup from '../../third_party/token-monitor/src/electron/renderer/dashboard/dashboard.html?raw'
+import markup from '@monitor/electron/renderer/dashboard/dashboard.html?raw'
 import * as beams from '../../third_party/token-monitor/topologyBeams'
 import { createBridge } from './bridge'
 import './window.css'

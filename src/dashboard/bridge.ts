@@ -32,8 +32,9 @@ function monitorSettings(p: DashboardState) {
   const language = p.language === 'system' ? navigator.language : p.language
   return {
     ...Object.fromEntries(Object.entries(optionKeys).map(([key, field]) => [key, options[field]])),
+    ...(p.platform === 'darwin' ? { dashboardShowQuotas: false, dashboardShowVelocity: false, dashboardFollowPeriodTabs: false } : {}),
     ...appearanceSettings(p), locale: language, calendarLocale: 'zh-CN',
-    fontContext: { platform: 'win32', locale: window.TokenMonitorI18n.resolveLocale(language, navigator.languages) },
+    fontContext: { platform: p.platform || 'win32', locale: window.TokenMonitorI18n.resolveLocale(language, navigator.languages) },
     hubMode: 'local', deviceId: 'local', compactTokenUnits: display.compactTokenUnits ?? 'localized',
     currency: display.currency ?? 'USD', currencyRatesEffective: display.currencyRates ?? {},
     tokenNumberAnimation: display.tokenNumberAnimation === 'count' ? 'count' : 'roll',
@@ -72,7 +73,12 @@ export function createBridge() {
   const rate = rates()
   let current: DashboardState
   let latest: MonitorData | undefined
+  let macTimer: number | undefined
   let scan = 0
+  let snapshotId: number | undefined
+  let selectedPeriod = 'today'
+  let loadedRange: Snapshot['detail_range']
+  let loading = false
   let reading: Promise<MonitorData> | undefined
   let stateVersion = 0
   let revision = 0
@@ -127,14 +133,16 @@ export function createBridge() {
   function pushLimits() {
     if (!current.visible || stopped) return
     if (latest) {
-      latest.stats = { ...latest.stats, limits: accountLimits(current, false, latest.stats.periods.month) }
+      latest.stats = { ...latest.stats, limits: accountLimits(current, false, latest.stats.devices[0].periods.month) }
       notifyStats?.({ data: { stats: latest.stats, reason: 'local' } })
     }
     schedule()
   }
   async function paint() {
     locale.value = current.language || 'system'
-    local.textContent = t('本机明细与导出')
+    const mac = current.platform === 'darwin'
+    local.textContent = t(mac ? '采集与同步' : '本机明细与导出')
+    document.documentElement.toggleAttribute('data-mac-dashboard', mac)
     document.title = 'TokenMeter · ' + t('仪表盘')
     document.getElementById('minBtn')!.setAttribute('aria-label', t('最小化'))
     document.getElementById('closeBtn')!.setAttribute('aria-label', t('关闭'))
@@ -187,6 +195,7 @@ export function createBridge() {
   async function syncState(push = true) {
     const ticket = ++stateVersion
     const p = await invoke<DashboardState>('dashboard_state')
+    if (p.platform === 'darwin') p.visible = !document.hidden
     if (stopped || ticket !== stateVersion) return
     const opening = !current?.visible && p.visible
     const restored = opening && shown
@@ -243,8 +252,29 @@ export function createBridge() {
     return save
   }
 
+  const periodRange = (date: string) => dashboardRange(localPeriod(selectedPeriod), date)
+  function covers(loaded: Snapshot['detail_range'], date: string) {
+    if (!loaded) return true
+    const wanted = periodRange(date)
+    return loaded.start <= wanted.start && wanted.end <= loaded.end
+  }
+  function selectPeriod(key: string) {
+    if (selectedPeriod === key) return
+    selectedPeriod = key
+    if (!loadedRange || stopped) return
+    // 数字和趋势覆盖全部日期，只有超出当前范围的项目与会话需要补取。
+    const missing = !covers(loadedRange, overviewDay(new Date()))
+    document.documentElement.toggleAttribute('data-summary-only', missing)
+    status(missing ? t('正在读取工作区和会话…') : cachedStamp, missing)
+    if (missing && !loading) {
+      dirty = true
+      refresh?.()
+    }
+  }
+
   async function read(force: boolean): Promise<MonitorData> {
     const ticket = ++revision
+    loading = true
     const today = overviewDay(new Date())
     dirty = false
     const rescan = force || logsChanged || day !== today
@@ -253,13 +283,24 @@ export function createBridge() {
     if (!latest) status(t('正在读取本机用量…'))
     try {
       if (!current || force) await syncState(false)
-      const result = await invoke<Snapshot>('dashboard_snapshot', { force: rescan, preferCached: !latest && !rescan })
+      const request = (force: boolean, preferCached: boolean) =>
+        invoke<Snapshot>('dashboard_snapshot', { force, preferCached, detailRange: periodRange(today) })
+      let requested = selectedPeriod
+      let result = await request(rescan, !rescan && (!latest || !covers(loadedRange, today)))
+      // 切换周期时合并连续点击。旧范围的结果不能覆盖当前视图或吞掉细环交接。
+      while (!stopped && ticket === revision && !result.recent && !covers(result.detail_range, today)) {
+        if (requested === selectedPeriod) throw new Error('Dashboard range mismatch')
+        requested = selectedPeriod
+        result = await request(false, true)
+      }
       if (stopped) throw new Error('Dashboard closed')
       // 细环交接只出现在第一份结果中，即使同时刷新也不能丢掉这次点击。
       if (result.recent) localAnalysis(result.recent)
       if (ticket !== revision) return reading!
       day = today
       scan = result.summary_only ? 0 : result.last_scan
+      snapshotId = result.summary_only ? undefined : result.snapshot_id
+      loadedRange = result.detail_range
       document.documentElement.toggleAttribute('data-summary-only', !!result.summary_only)
       latest = monitorSnapshot(result, current, ticket)
       cachedStamp = ''
@@ -281,7 +322,19 @@ export function createBridge() {
       }
       document.querySelector<HTMLElement>('.dash-hero-activity')!.title = result.partial_activity
         ? t('消息数和活跃时间仅统计有对应记录的来源') : ''
-      showError(result.issues ? result.issues + ' ' + t('项读取异常') : '')
+      const last = result.sync?.last_sync
+      const lastSync = last ? ' · ' + t('上次同步') + ' ' + new Date(last * 1000).toLocaleString() : ''
+      showError([result.issues ? result.issues + ' ' + t('项读取异常') : '',
+        result.sync?.error ? t('同步失败') + ' · ' + t(result.sync.error) + lastSync : ''].filter(Boolean).join(' / '))
+      // Mac 没有 Windows 的目录变更通知。窗口在前台时才轮询，共用 Rust 的增量扫描。
+      if (current.platform === 'darwin' && !document.hidden) {
+        clearTimeout(macTimer)
+        macTimer = window.setTimeout(() => {
+          if (stopped) return
+          dirty = true
+          if (!document.hidden) refresh?.()
+        }, 30_000)
+      }
       schedule()
       return latest
     } catch (e) {
@@ -291,6 +344,8 @@ export function createBridge() {
         showError(t('刷新失败，请重试'))
       }
       throw e
+    } finally {
+      if (ticket === revision) loading = false
     }
   }
 
@@ -299,7 +354,7 @@ export function createBridge() {
     const [, start, end] = period.split(':')
     const range = start && end ? { start, end } : dashboardRange(localPeriod(period === 'total' ? 'allTime' : period), day)
     const page = await invoke<SessionPage>('dashboard_session', {
-      lastScan: scan, filter: { ...range, provider: client, session_key: sessionId, record_page: 0 }, groups: null,
+      lastScan: scan, snapshotId, filter: { ...range, provider: client, session_key: sessionId, record_page: 0 }, groups: null,
     })
     // 抽屉用完整会话的分量，不能只合计明细第一页的 50 条记录。
     const { total, output } = page.totals
@@ -314,6 +369,10 @@ export function createBridge() {
   }
   subscribe('dashboard-state', onChange)
   subscribe('background-changed', () => void refreshImage())
+  subscribe('sync-usage', () => {
+    dirty = true
+    if (current?.visible && !document.hidden) refresh?.()
+  })
   subscribe('dashboard-usage', () => {
     dirty = true
     if (!current?.visible) return
@@ -340,12 +399,26 @@ export function createBridge() {
   window.addEventListener('storage', event => {
     if (event.key === widgetKey && ready && !stopped) notifySettings?.(monitorSettings(current))
   })
+  function macVisibility() {
+    if (current?.platform !== 'darwin' || stopped) return
+    current.visible = !document.hidden
+    if (!current.visible) {
+      clearTimeout(macTimer)
+      clearTimeout(nextChange)
+      clearTimeout(verifyTimer)
+    }
+    // 上游渲染器在重新可见时调用 getStats，恢复已停止的校验和定时检查。
+    dirty = true
+  }
+  document.addEventListener('visibilitychange', macVisibility)
   const initial = syncState().catch(() => showError(t('刷新失败，请重试')))
   window.addEventListener('pagehide', () => {
     stopped = true
     clearTimeout(nextChange)
     clearTimeout(scanTimer)
     clearTimeout(verifyTimer)
+    clearTimeout(macTimer)
+    document.removeEventListener('visibilitychange', macVisibility)
     rate.clear()
     dispose.forEach(off => off())
     systemTheme.removeEventListener('change', onChange)
@@ -357,7 +430,11 @@ export function createBridge() {
       document.getElementById('dashSettingsError')!.classList.remove('hidden')
     })
   })
-  local.addEventListener('click', () => localAnalysis())
+  function macSettings() {
+    document.getElementById('dashSettings')?.hidePopover?.()
+    void import('./macSettings').then(({ openSettings }) => openSettings()).catch(() => showError(t('刷新失败，请重试')))
+  }
+  local.addEventListener('click', () => current.platform === 'darwin' ? macSettings() : localAnalysis())
   document.querySelector<HTMLElement>('.dash-header')!.addEventListener('mousedown', event => {
     if (event.button !== 0 || current?.options.window === 'desktop' || (event.target as Element).closest('button,select,input,[role=group]')) return
     if (event.detail === 2) void native.toggleMaximize()
@@ -365,14 +442,15 @@ export function createBridge() {
   })
   return {
     dashboard: {
+      selectPeriod,
       initialStats: () => current ? { limits: accountLimits(current) } : null,
       minimize: () => native.minimize(), close: () => native.close(),
-      openAppSettings: () => invoke('dashboard_open_settings'),
+      openAppSettings: () => current.platform === 'darwin' ? macSettings() : invoke('dashboard_open_settings'),
       ready() {
         ready = true
         if (!latest) status(t('正在读取本机用量…'))
         document.documentElement.classList.add('meter-ready')
-        void invoke('dashboard_ready').catch(() => showError(t('刷新失败，请重试')))
+        if (current?.platform !== 'darwin') void invoke('dashboard_ready').catch(() => showError(t('刷新失败，请重试')))
       },
     },
     async getNativeMaterialState() {
@@ -381,7 +459,7 @@ export function createBridge() {
     },
     async getAppInfo() {
       await initial
-      return { platform: 'win32', osRelease: '10.0.' + current?.windows_build }
+      return current?.platform === 'darwin' ? { platform: 'darwin' } : { platform: 'win32', osRelease: '10.0.' + current?.windows_build }
     },
     async getSettings() {
       await initial
@@ -397,8 +475,9 @@ export function createBridge() {
       return (await reading)?.history
     },
     getDashboardIntraday(start: string, end: string) {
-      return invoke<ActivityDays>('dashboard_intraday', { start, end, lastScan: scan })
+      return invoke<ActivityDays>('dashboard_intraday', { start, end, lastScan: scan, snapshotId })
     },
+    localActivityHint: () => t('分时和速度仅保留在本机，请切换到本机查看。'),
     projectActivity, showActivity, timeLabel, intervalLabel,
     getSessionDetail: detail,
     onSettingsPush(fn: typeof notifySettings) { notifySettings = fn },

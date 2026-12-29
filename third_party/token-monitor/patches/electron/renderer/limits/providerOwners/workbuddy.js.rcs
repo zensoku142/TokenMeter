@@ -1,0 +1,4 @@
+d15 1
+a15 1
+ const { document, window, t, renderSettingsSummaries, refreshStats, accountShellApi, setAccountGroupExpanded } = host;
+d39 1

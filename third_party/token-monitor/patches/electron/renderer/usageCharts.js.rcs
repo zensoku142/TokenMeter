@@ -1,0 +1,30 @@
+d189 1
+a189 1
+      .map((d) => ({ date: String(d.date).slice(0, 10), value: n(d[o.metric]), hasRecord: d.hasRecord !== false, samples: d.samples }))
+d191 1
+a191 1
+    const bucketDays = o.metric === 'speed' ? 1 : Math.max(1, Math.round(o.bucketDays));
+d207 1
+a207 3
+        // Speed has one candle per date. Its measurements are the same
+        // chronological, nonempty intervals displayed in the intraday view.
+        const recorded = o.metric === 'speed' ? ds[0].samples || [] : ds.filter((d) => d.hasRecord);
+a210 2
+        const high = Math.max(...values);
+        const low = Math.min(...values);
+a214 1
+          recordedDays: recorded.length,
+d218 2
+a219 9
+          high,
+          low,
+          // The tooltip names recorded days, not calendar gaps. For tied values show the first occurrence.
+          dates: {
+            open: recorded[0]?.date,
+            close: recorded[recorded.length - 1]?.date,
+            high: recorded[values.indexOf(high)]?.date,
+            low: recorded[values.indexOf(low)]?.date
+          },
+d240 1
+a240 1
+        hasRecord: c.hasRecord, recordedDays: c.recordedDays, dates: c.dates,

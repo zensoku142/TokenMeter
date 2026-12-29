@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     settings::Shared,
-    usage::report::{panel_usage, ActivityRow, SharedScanner},
+    usage::report::{ActivityRow, SharedScanner},
 };
 use chrono::{Datelike, FixedOffset, Local, Months, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use rusqlite::{params, Connection, OpenFlags};
@@ -734,6 +734,10 @@ fn daily_by_login<'a>(
         .unwrap_or(false);
     let mut issues = 0;
     let mut sources = LoginDays::new();
+    // 时间戳只有秒精度。相同登录、相同秒的冲突固定由较小的连接 ID 胜出，
+    // 后续按时间稳定排序时它在最后。同一连接仍由实时读数覆盖缓存。
+    let mut accounts: Vec<_> = accounts.collect();
+    accounts.sort_unstable_by_key(|a| std::cmp::Reverse(&a.id));
     for account in accounts {
         let today = reading(account);
         if today.is_none() && !has_table {
@@ -909,13 +913,20 @@ fn clear_range(db: &mut Connection, start: &str, end: &str) -> Result<()> {
 }
 
 #[tauri::command]
-pub async fn clear_history(store: State<'_, Shared>, start: String, end: String) -> Result<()> {
+pub async fn clear_history(
+    store: State<'_, Shared>,
+    service: State<'_, crate::device_sync::Service>,
+    start: String,
+    end: String,
+) -> Result<()> {
     let dir = store.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
         clear_range(&mut open_billing(&dir)?, &start, &end)
     })
     .await
-    .map_err(|_| CACHE_ERROR)?
+    .map_err(|_| CACHE_ERROR)??;
+    service.history_changed();
+    Ok(())
 }
 
 fn legacy(dir: &std::path::Path, provider: &str, slot: usize) -> Result<History> {
@@ -1090,13 +1101,9 @@ pub async fn billing_history(
                 at: Utc::now().timestamp(),
                 ..Default::default()
             };
-            let days = {
-                let mut state = scanner.lock().map_err(|_| CACHE_ERROR)?;
-                if !current_root() {
-                    return Err(MISSING);
-                }
-                panel_usage(&mut state, config.prefs.usage_roots(), provider, force)
-            };
+            let days = scanner
+                .panel_days(config.prefs.usage_roots(), provider, force, &current_root)
+                .map_err(|_| CACHE_ERROR)?;
             if !current_root() {
                 return Err(MISSING);
             }
@@ -1224,13 +1231,19 @@ mod tests {
 
     #[test]
     fn costs_and_tokens_agree_across_account_order_visibility_and_replay() {
+        for other_time in [1, 3] {
+            check_account_permutations(other_time);
+        }
+    }
+
+    fn check_account_permutations(other_time: i64) {
         let dir = tempfile::tempdir().unwrap();
         let db = open_billing(dir.path()).unwrap();
         let mut config = crate::settings::Config::default();
         let day = "2024-02-29";
         for (id, login, at, tokens) in [
             ("a", "shared", 3, 5),
-            ("b", "shared", 1, 40),
+            ("b", "shared", other_time, 40),
             ("c", "separate", 2, 7),
         ] {
             let account = Account {

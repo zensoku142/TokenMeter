@@ -3,6 +3,15 @@ use serde_json::json;
 use std::io::Write;
 use std::time::Instant;
 
+// 分组键只接受本机绝对路径，不能让 Mac 上的合成项目都退化为空键。
+pub(super) fn fixture_path(path: &str) -> String {
+    if cfg!(windows) {
+        format!("C:/{path}")
+    } else {
+        format!("/{path}")
+    }
+}
+
 pub(super) fn sample(home: &Path, n: u32, count: u32) -> PathBuf {
     let dir = home.join("sessions");
     fs::create_dir_all(&dir).unwrap();
@@ -16,7 +25,7 @@ pub(super) fn sample(home: &Path, n: u32, count: u32) -> PathBuf {
     emit(
         "session_meta",
         0,
-        json!({"id":id,"cwd":format!("C:/private/p{n}/app"),"source":"cli","model_provider":"openai"}),
+        json!({"id":id,"cwd":fixture_path(&format!("private/p{n}/app")),"source":"cli","model_provider":"openai"}),
     );
     for i in 1..=count {
         let model = if i % 2 == 0 { "gpt-5.4" } else { "gpt-5.2" };
@@ -242,10 +251,11 @@ fn pinned_cli_summary_identity_and_detail() {
     let root = temp.path();
     let first = sample(root, 1, 52);
     sample(root, 2, 1);
-    let dir = root.join("projects").join("C--private-p1-app");
+    let cwd = fixture_path("private/p1/app");
+    let dir = root.join("projects").join(cwd.replace([':', '/'], "-"));
     fs::create_dir_all(&dir).unwrap();
     let claude = "30000000-0000-0000-0000-000000000001";
-    let event = json!({"type":"assistant","sessionId":claude,"cwd":"C:/private/p1/app","timestamp":"2026-12-10T04:01:01Z",
+    let event = json!({"type":"assistant","sessionId":claude,"cwd":cwd,"timestamp":"2026-12-10T04:01:01Z",
         "requestId":"req","message":{"id":"msg","role":"assistant","type":"message","model":"claude-sonnet-4-5",
         "usage":{"input_tokens":100,"cache_read_input_tokens":300,"cache_creation_input_tokens":50,"output_tokens":50}}});
     fs::write(
@@ -592,6 +602,7 @@ fn pinned_cli_summary_identity_and_detail() {
     assert_eq!(next.query(&Filter::default()).totals.total, 100);
 }
 
+#[cfg(windows)]
 #[test]
 #[ignore = "需要已校验的本机定制版 CLI"]
 fn pinned_cli_harness_uses_only_one_daily_reading() {
@@ -737,7 +748,7 @@ pub(super) fn grouped_scanner(days: usize, per_day: usize) -> Scanner {
         for i in 0..per_day {
             let model = format!("model-{}", i % 4);
             let project = format!("project-{}", i % 17);
-            let project_key = tokscale::project_key(&format!("C:/fixtures/{project}"));
+            let project_key = tokscale::project_key(&fixture_path(&format!("fixtures/{project}")));
             let session = tokscale::session_key("codex", &format!("{d}-{i}"));
             let at = noon.timestamp_millis() + i as i64 * 1000;
             for n in 0..4 {
@@ -745,8 +756,8 @@ pub(super) fn grouped_scanner(days: usize, per_day: usize) -> Scanner {
                     at: at + n,
                     provider: "codex".into(),
                     project: project.clone(),
-                    project_key: project_key.clone(),
-                    session_key: session.clone(),
+                    project_key: project_key.as_str().into(),
+                    session_key: session.as_str().into(),
                     model: model.clone(),
                     input: 80,
                     output: 20,
@@ -916,6 +927,215 @@ fn grouped_filters_pages_and_costs_agree_with_individual_requests() {
             }
         }
     }
+}
+
+#[test]
+fn idle_details_release_keeps_primary_rows_and_in_flight_sessions() {
+    let shared = SharedScanner::default();
+    *shared.lock().unwrap() = grouped_scanner(3, 15);
+    let filter = Filter {
+        provider: "codex".into(),
+        session_key: shared.lock().unwrap().collected.sources["codex"].groups[0]
+            .session
+            .clone(),
+        start: "2026-01-01".into(),
+        end: "2026-01-03".into(),
+        record_page: Some(0),
+        ..Default::default()
+    };
+    let (session, _) = session::prepare(&mut shared.for_details().unwrap(), &filter, 1).unwrap();
+    let mut state = shared.lock().unwrap();
+    let row = Arc::downgrade(&state.details.as_ref().unwrap().rows[0]);
+    let deadline = state.detail_deadline.unwrap();
+    state.detail_deadline = Some(deadline + std::time::Duration::from_secs(5));
+    drop(state);
+    assert_eq!(shared.release_idle(deadline).unwrap().as_secs(), 5);
+    let later = deadline + std::time::Duration::from_secs(60);
+    assert!(shared.release_idle(later).is_some());
+    assert!(row.upgrade().is_some());
+    drop(session);
+    assert!(shared.release_idle(later).is_none());
+    assert!(row.upgrade().is_none());
+    let state = shared.lock().unwrap();
+    assert!(state.details.is_none() && state.session.is_none() && state.pages.is_none());
+    assert!(state.session_indices.is_empty());
+    assert_eq!(state.collected.sources["codex"].groups.len(), 45);
+    assert_eq!(
+        aggregate(&state, &Filter::default(), None).totals.total,
+        18_000
+    );
+}
+
+#[test]
+fn slow_refresh_allows_reads_and_single_provider_refresh_preserves_scope() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let temp = tempfile::tempdir().unwrap();
+    sample(temp.path(), 1, 2);
+    let roots = BTreeMap::from([
+        ("codex".to_string(), temp.path().to_owned()),
+        ("claude".to_string(), temp.path().join("other")),
+    ]);
+    let mut config = crate::settings::Config::default();
+    config.prefs.roots = roots.clone();
+    config.prefs.codex_archive = false;
+    let store = crate::settings::Store {
+        dir: temp.path().to_owned(),
+        config: Mutex::new(config),
+    };
+    let shared = SharedScanner::default();
+    let first = shared
+        .refresh(&store, true, roots.clone(), true, Instant::now(), &|| true)
+        .unwrap()
+        .snapshot_id;
+    let calls = AtomicUsize::new(0);
+    let check = || {
+        // 第二次校验发生在 CLI 采集开始时，必须能在另一个读者中取到上次完成的汇总。
+        if calls.fetch_add(1, Ordering::Relaxed) == 1 {
+            let state = shared.try_lock().expect("采集期间仍持有读锁");
+            assert_eq!(state.snapshot_id, first);
+            assert_eq!(
+                aggregate(&state, &Filter::default(), None).totals.total,
+                200
+            );
+        }
+        true
+    };
+    drop(
+        shared
+            .refresh(&store, true, roots.clone(), true, Instant::now(), &check)
+            .unwrap(),
+    );
+    assert!(calls.load(Ordering::Relaxed) >= 2);
+    sample(temp.path(), 2, 1);
+    let local = shared
+        .panel_days(roots.clone(), "codex", true, &|| true)
+        .unwrap();
+    assert_eq!(local.values().map(|(tokens, _)| tokens).sum::<u64>(), 300);
+    let state = shared.lock().unwrap();
+    assert!(state.full_scan);
+    assert_eq!(state.snapshot_id, first);
+    assert_eq!(state.scanned_roots, roots);
+    assert_eq!(
+        aggregate(&state, &Filter::default(), None).totals.total,
+        200
+    );
+    drop(state);
+    let updated = shared
+        .refresh(&store, true, roots.clone(), true, Instant::now(), &|| true)
+        .unwrap();
+    assert_ne!(updated.snapshot_id, first);
+    assert_eq!(
+        aggregate(&updated, &Filter::default(), None).totals.total,
+        300
+    );
+}
+
+#[test]
+fn background_export_keeps_rows_alive_and_rejects_stale_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::settings::Store {
+        dir: dir.path().to_owned(),
+        config: Mutex::default(),
+    };
+    let shared = SharedScanner::default();
+    let filter = Filter::default();
+    let target = dir.path().join("output.xlsx");
+    let version = {
+        let mut state = shared.lock().unwrap();
+        *state = grouped_scanner(4, 60);
+        state.invalidate_queries();
+        let source = state.detail_scanner("");
+        let isolated = export_rows(source, &filter);
+        assert!(Arc::ptr_eq(&source.rows[0], &isolated.rows[0]));
+        assert!(isolated.files.is_empty() && isolated.rows.len() == 960);
+        state.snapshot_id
+    };
+    fs::write(&target, "existing").unwrap();
+    assert!(export_to_path(
+        &shared,
+        &store,
+        &filter,
+        &target,
+        Some((1, Some(version + 1)))
+    )
+    .is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"existing");
+    assert!(!export_to_path(&shared, &store, &filter, &target, Some((1, Some(version)))).unwrap());
+    let mut zip = zip::ZipArchive::new(File::open(&target).unwrap()).unwrap();
+    let mut xml = String::new();
+    zip.by_name("xl/worksheets/sheet2.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains("A961"));
+}
+
+#[test]
+fn unchanged_checks_preserve_active_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = BTreeMap::from([("codex".into(), dir.path().to_owned())]);
+    let mut scan = Scanner::default();
+    sample(dir.path(), 1, 151);
+    let refresh = |scan: &mut Scanner| {
+        scan_roots(scan, roots.clone(), true, Instant::now(), &|| true).unwrap()
+    };
+    refresh(&mut scan);
+    let filter = Filter {
+        provider: "codex".into(),
+        session_key: tokscale::session_key("codex", "20000000-0000-0000-0000-000000000001"),
+        start: "2026-12-09".into(),
+        end: "2026-12-12".into(),
+        record_page: Some(1),
+        ..Default::default()
+    };
+    let last = scan.last_scan;
+    let (active, totals) = session::prepare(&mut scan, &filter, last).unwrap();
+    assert_eq!(totals.calls, 151);
+    let page = serde_json::to_value(active.page(&filter, totals, None).unwrap()).unwrap();
+    assert_eq!(page["records"].as_array().unwrap().len(), 50);
+    let before = scan.collected.finished;
+    let version = scan.snapshot_id;
+    let mut config = crate::settings::Config::default();
+    config.prefs.roots = roots.clone();
+    let store = crate::settings::Store {
+        dir: dir.path().to_owned(),
+        config: Mutex::new(config),
+    };
+    for _ in 0..2 {
+        refresh(&mut scan);
+        assert!(scan.pages.is_some());
+        assert!(scan
+            .session
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(s, &active)));
+    }
+    assert!(scan.collected.finished > before);
+    // 新窗口跨秒仍可读同一内容。旧窗口没有版本标识时保持时间校验。
+    assert!(trend::check_snapshot(&scan, &store, last - 1, Some(version)).is_ok());
+    assert!(trend::check_snapshot(&scan, &store, last - 1, None).is_err());
+    let next = Filter {
+        record_page: Some(2),
+        ..filter.clone()
+    };
+    let checked = scan.last_scan;
+    let (continuation, totals) = session::prepare(&mut scan, &next, checked).unwrap();
+    assert!(Arc::ptr_eq(&active, &continuation));
+    let page = serde_json::to_value(continuation.page(&next, totals, None).unwrap()).unwrap();
+    assert_eq!(page["records"].as_array().unwrap().len(), 50);
+    // 读取器真正取得新内容后，不允许用旧会话缓存回答下一页。
+    sample(dir.path(), 2, 2);
+    refresh(&mut scan);
+    assert!(scan.pages.is_none() && scan.session.is_none());
+    assert!(trend::check_snapshot(&scan, &store, scan.last_scan, Some(version)).is_err());
+    let version = scan.snapshot_id;
+    store
+        .config
+        .lock()
+        .unwrap()
+        .prefs
+        .disabled_clients
+        .push("codex".into());
+    assert!(trend::check_snapshot(&scan, &store, scan.last_scan, Some(version)).is_err());
 }
 
 #[test]

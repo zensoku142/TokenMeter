@@ -13,6 +13,7 @@ import TaskSessions from '../components/TaskSessions.vue'
 import './management.css'
 
 const Settings = defineAsyncComponent(() => import('../components/Settings.vue'))
+const DeviceSync = defineAsyncComponent(() => import('../components/DeviceSync.vue'))
 const TaskMonitor = defineAsyncComponent(() => import('../components/TaskMonitor.vue'))
 const props = defineProps<{ target: ManagementPage }>()
 const page = computed(() => props.target.page)
@@ -99,6 +100,7 @@ onBeforeUnmount(() => {
     <section class="meter-page display-settings-page" :data-page="ordering ? 'ring-order' : page"
       :data-theme="dark ? 'dark' : 'light'" aria-labelledby="meter-title">
       <RingOrder v-if="page === 'ring-order'" @close="back" />
+      <DeviceSync v-else-if="page === 'sync'" />
       <Connections v-else-if="page === 'connections' || page === 'platforms' || page === 'add'" ref="connections"
         :choosing="page === 'add'"
         :key="[page, target.id, target.provider].join(':')" :editor="page === 'connections' ? target : undefined"

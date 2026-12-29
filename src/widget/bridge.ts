@@ -39,6 +39,7 @@ export let colorPicker: {
 export const quotaPanel = shallowReactive({
   visible: false, refresh: 0,
   usageStatus: '正在读取本机用量…',
+  syncStatus: '仅本机',
   target: null as HTMLElement | null,
   accountId: '',
   hiddenItems: undefined as unknown,
@@ -213,7 +214,7 @@ export function createWidgetBridge() {
     if (ticket === stateVersion && !disposed) state = value
   }
   function push(stats: Data) {
-    onStats?.({ event: 'stats', data: { stats, mode: 'local', reason: 'local' } })
+    onStats?.({ event: 'stats', data: { stats, mode: stats.mode, reason: 'local' } })
   }
   function updateLimits() {
     if (!state || !last) return
@@ -234,7 +235,10 @@ export function createWidgetBridge() {
         last = data
         usageDay = overviewDay(new Date())
         nextFallback = result.revalidate ? 0 : Date.now() + 300000
+        quotaPanel.syncStatus = !result.sync ? '仅本机' : result.sync.error ? '同步失败' : '已连接'
         quotaPanel.usageStatus = result.revalidate ? '缓存数据 · 刷新中'
+          : result.sync?.error ? '同步失败'
+          : result.sync?.peers.length ? '全部设备'
           : !result.groups.length ? (result.issues ? '刷新失败，请重试' : '未找到记录，请检查本机日志目录') : ''
         // 启动时的磁盘摘要仅用于首屏。后台校验与已有预读共用扫描器，避免连续重扫。
         if (result.revalidate) window.setTimeout(() => {
@@ -372,6 +376,11 @@ export function createWidgetBridge() {
   }
   subscribe<string>('navigate', navigate)
   subscribe('prices-changed', () => void reload())
+  subscribe('sync-usage', () => {
+    nextFallback = 0
+    if (pending) logsWaiting = true
+    else void reload()
+  })
   subscribe('dashboard-usage', () => {
     usageInvalidated = true
     rate.clear()

@@ -1,5 +1,5 @@
 <h1 align="center">TokenMeter</h1>
-<p align="center"><strong>适用于 Windows 的 AI 用量监控工具</strong></p>
+<p align="center"><strong>Token 用量监控与跨设备统计</strong></p>
 
 <p align="center">
   <a href="https://github.com/zensoku142/TokenMeter/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/zensoku142/TokenMeter?style=flat-square"></a>
@@ -15,6 +15,8 @@
   <a href="https://github.com/zensoku142/TokenMeter/releases/download/v2.2.0/SHA256SUMS.txt">SHA256 校验</a> ·
   <a href="https://github.com/zensoku142/TokenMeter/discussions">反馈与讨论</a>
 </p>
+
+> 源码版新增 [Windows 与 macOS 多设备同步](#多设备同步) 和 [Mac 仪表盘](#mac-源码版)。上方已发布的 Windows v2.2.0 安装包尚未包含这些改动。
 
 ## TokenMeter v2.2.0 正式版
 
@@ -83,6 +85,20 @@
 
 点小窗左下角的「仪表盘」可直接打开大窗，查看趋势、热力图、会话和用量明细。也可以从托盘打开。需要导出时选择「本机明细与导出」。本机日志可能包含多个账户的请求，实际费用以平台账单为准。
 
+### 多设备同步
+
+默认只看本机。两台电脑都运行源码版 TokenMeter 时，可以连接同一个带密钥的 [Token Monitor Hub](https://github.com/Javis603/token-monitor/blob/v0.115.0/docs/API.md)。已有 Hub 可以直接用，无需重复部署或在同一台机器上再跑采集代理。
+
+1. 没有 Hub 时，在一台常开的电脑或 NAS 上按[启动说明](sync-hub/README.md)设置地址和密钥，再运行 `npm run sync:hub`。也可用 Docker Compose 启动。
+2. Windows 打开「设置 → 多设备同步」。Mac 打开仪表盘右上角的设置，点「采集与同步」。分别取名，在两台机器上填写同一个地址和密钥，点「连接并同步」。
+3. 等待下次自动同步，或在先连上的机器上点「立即同步」。在仪表盘左上角选择「全部设备」或单台设备，总览、趋势和热力图一起切换。Windows 小窗显示合计，明细和导出仍是本机数据。
+
+**同步范围**　每台设备按自己的本地日历汇总已启用的采集目录，发送随机设备 ID、显示名称、系统类型、版本、时间、各工具的 Token 分量和估算费用，以及可用的每日消息数、活跃时间。模型名和用量需要单独勾选。项目、会话、分时记录、原始日志、账户凭据、额度和账单不上传。同一账户的账单不会在设备之间相加。不要让两台设备采集同一份复制的日志。
+
+**掉线和清除**　客户端每分钟检查一次，在用量变化时按设备替换快照。离线时显示上次成功结果，重连后按仍在本机的日志补传。最近 370 天保留按日明细，更早的日期保留日合计。Hub 单次上传上限为 2 MiB，过大时先省略按日模型明细。Windows 已清除的历史日期不会重新上传。断开同步会移除本机保存的连接和远端缓存，可另行勾选删除 Hub 上本机的统计。要迁移到新 Hub 并清除旧数据，请先在旧连接上执行删除。
+
+同步密钥保存在 Windows 凭据管理器或 macOS 钥匙串，其他设备的统计缓存保存在本机 `monitor-v2.db`。密钥持有者可以读写该 Hub 的数据，只应在自己的受信设备之间共享。
+
 <!-- 任务监控暂停，恢复时与 tasks::AVAILABLE 一并开放。
 ### 多平台任务监控
 
@@ -142,12 +158,28 @@ Harness 读取 `DSH_HOME` 或默认的 `%USERPROFILE%\.dsh` 下的 `sessions`，
 
 主程序使用 Rust、Tauri 2、Vue 3 和 TypeScript，图表与悬浮窗使用本地 WebView2 渲染。可选桌宠使用独立的 C# 宿主。
 
+Windows 和 Mac 首次启动 Vite 时都需要系统自带的 `tar`。[准备脚本](scripts/monitor-renderer.ts)会下载 [Token Monitor v0.111.0 固定提交](https://github.com/Javis603/token-monitor/tree/b260a6546c6abc75343c4a231e85f17b01216620)的源码归档，校验后只提取清单内的界面文件，应用[本地补丁](third_party/token-monitor/README.md)。后续构建复用 `build/token-monitor`，已打包的应用不下载界面源码。离线构建可提前复制该缓存，或设置 `TOKENMETER_MONITOR_TGZ` 指向对应的原始归档。
+
 从源码运行还需要 Visual Studio C++ Build Tools、Windows SDK、Rust stable MSVC 和 Node.js 24。
 
 ```powershell
 npm ci
 npm run tauri -- dev
 ```
+
+### Mac 源码版
+
+Mac 版直接打开仪表盘，支持 Apple Silicon 和 Intel，范围为本机用量采集、同步、仪表盘和本机会话查看。Windows 的悬浮窗、账户服务、桌宠、明细导出和自动更新仍由 Windows 版提供。
+
+在 Mac 上安装 Xcode 命令行工具、Rust stable 和 Node.js 24，在仓库根目录执行以下命令。首次构建会下载并校验当前架构的 [tokscale 固定版本](https://github.com/Javis603/token-monitor/blob/v0.111.0/scripts/vendor/tokscale.json)。
+
+```sh
+npm ci
+npm run package:mac
+open src-tauri/target/release/bundle/macos/TokenMeter.app
+```
+
+开发时可运行 `npm run tauri -- dev`。默认读取 `~/.codex`、`~/.claude` 等本机工具目录。在「采集与同步 → 本机日志目录」可关闭工具或更换目录，选择目录时可用 `⌘⇧.` 显示隐藏文件夹。设置和缓存位于 `~/Library/Application Support/TokenMeter/`。
 
 ### 测试和构建
 

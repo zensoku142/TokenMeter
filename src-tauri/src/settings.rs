@@ -7,10 +7,34 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 type Values = BTreeMap<String, String>;
 pub type Shared = Arc<Store>;
+
+// 每个常驻服务只注册一次。连续保存设置时只需唤醒一次，消费者直接读最新配置。
+#[derive(Default)]
+pub(crate) struct WorkerSignals(Mutex<Vec<std::sync::mpsc::SyncSender<()>>>);
+
+impl WorkerSignals {
+    pub(crate) fn subscribe(
+        &self,
+    ) -> (
+        std::sync::mpsc::SyncSender<()>,
+        std::sync::mpsc::Receiver<()>,
+    ) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.0.lock().unwrap().push(tx.clone());
+        (tx, rx)
+    }
+
+    pub(crate) fn notify(&self) {
+        for sender in self.0.lock().unwrap().iter() {
+            let _ = sender.try_send(());
+        }
+    }
+}
+
 pub const PROVIDERS: [&str; 11] = [
     "codex",
     "claude",
@@ -35,12 +59,7 @@ const USAGE_CLIENTS: [&str; 8] = [
     "workbuddy",
 ];
 
-pub(crate) fn valid_windows_backdrop(style: &str) -> bool {
-    matches!(
-        style,
-        "acrylic" | "accent" | "mica" | "mica-alt" | "frosted"
-    )
-}
+pub(crate) use crate::dashboard::valid_windows_backdrop;
 
 fn secret_fields(provider: &str) -> &'static [&'static str] {
     match provider {
@@ -208,17 +227,6 @@ pub struct Prefs {
 }
 impl Default for Prefs {
     fn default() -> Self {
-        let home = dirs::home_dir().unwrap_or_default();
-        let root = |var: &str, default: &str| {
-            std::env::var_os(var)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(default))
-        };
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| home.join(".local/share"));
         Self {
             active: String::new(),
             widget_view: "limits".into(),
@@ -290,56 +298,14 @@ impl Default for Prefs {
             pet_show_ball: false,
             pets: Vec::new(),
             disabled_clients: vec![],
-            roots: BTreeMap::from([
-                ("codex".into(), root("CODEX_HOME", ".codex")),
-                ("claude".into(), root("CLAUDE_CONFIG_DIR", ".claude")),
-                ("zcode".into(), home.join(".zcode")),
-                ("antigravity".into(), home.join(".gemini")),
-                ("opencode".into(), data.join("opencode")),
-                ("workbuddy".into(), workbuddy_root(&home)),
-                (
-                    "dsh".into(),
-                    crate::tasks::sources::dsh_home().unwrap_or_else(|| home.join(".dsh")),
-                ),
-            ]),
+            roots: crate::usage::sources::default_roots(),
         }
-    }
-}
-
-fn workbuddy_root(home: &std::path::Path) -> PathBuf {
-    let ai = home.join(".workbuddy-ai");
-    if ai.join("projects").is_dir() {
-        ai
-    } else {
-        home.join(".workbuddy")
     }
 }
 
 impl Prefs {
     fn valid_widget_view(&self) -> bool {
         matches!(self.widget_view.as_str(), "limits" | "home")
-    }
-
-    pub(crate) fn collects(&self, client: &str) -> bool {
-        !self.disabled_clients.iter().any(|name| name == client)
-    }
-
-    pub(crate) fn usage_roots(&self) -> BTreeMap<String, PathBuf> {
-        self.usage_subset(self.roots.clone())
-    }
-
-    pub(crate) fn usage_subset(
-        &self,
-        mut roots: BTreeMap<String, PathBuf>,
-    ) -> BTreeMap<String, PathBuf> {
-        // 共用目录要先展开再过滤。显式选择的子集和单独配置的 Gemini 目录不能串用。
-        if !self.roots.contains_key("gemini") {
-            if let Some(root) = roots.get("antigravity").cloned() {
-                roots.insert("gemini".into(), root);
-            }
-        }
-        roots.retain(|name, path| path.is_absolute() && self.collects(name));
-        roots
     }
 }
 
@@ -923,6 +889,9 @@ impl Store {
         if sources_changed {
             crate::tasks::sources::configure(app, &state.prefs.task_monitor, sources_inbox);
         }
+        if let Some(workers) = app.try_state::<WorkerSignals>() {
+            workers.notify();
+        }
         let view = state.window_snapshot();
         for label in ["main", "floating", "ring-details", "task-dock"] {
             let _ = app.emit_to(label, "configuration", &view);
@@ -958,8 +927,15 @@ pub fn configuration(store: State<Shared>) -> Config {
     store.config.lock().unwrap().window_snapshot()
 }
 
-#[tauri::command]
+// WebView2 的窗口创建不能从同步 IPC 回调等待 UI 线程。失败时不写入无法显示的样式。
+#[tauri::command(async)]
 pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> Result<(), String> {
+    if matches!(
+        patch.get("floating").and_then(Value::as_str),
+        Some("ball" | "light_ring")
+    ) {
+        crate::ensure_floating(&app)?;
+    }
     store.update(&app, |config| {
         let mut v = serde_json::to_value(&config.prefs).map_err(|_| "设置异常")?;
         for (key, value) in patch.as_object().ok_or("设置格式无效")? {
@@ -1186,6 +1162,23 @@ pub fn remove_connection(app: AppHandle, store: State<Shared>, id: String) -> Re
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn background_workers_coalesce_changes_without_losing_a_wakeup() {
+        let signals = WorkerSignals::default();
+        let (manual, first) = signals.subscribe();
+        let (_, second) = signals.subscribe();
+        signals.notify();
+        signals.notify();
+        assert!(first.try_recv().is_ok() && first.try_recv().is_err());
+        assert!(second.try_recv().is_ok() && second.try_recv().is_err());
+        manual.try_send(()).unwrap();
+        assert!(first.try_recv().is_ok());
+        assert!(second.try_recv().is_err());
+        drop(second);
+        signals.notify();
+        assert!(first.try_recv().is_ok());
+    }
 
     #[test]
     fn removed_widget_views_are_invalid_for_writes_and_restore_only_the_landing_page() {

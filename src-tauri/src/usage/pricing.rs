@@ -55,27 +55,34 @@ fn validate(model: &str, rate: &Rate) -> bool {
 }
 
 #[tauri::command]
-pub fn save_model_price(
+pub async fn save_model_price(
     app: tauri::AppHandle,
     scanner: tauri::State<'_, report::SharedScanner>,
     store: tauri::State<'_, crate::settings::Shared>,
     model: String,
     rate: Option<Rate>,
 ) -> Result<(), String> {
-    let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
-    let mut prices = store.snapshot().model_prices;
-    if let Some(mut rate) = rate {
-        if !validate(&model, &rate) {
-            return Err("单价无效".into());
+    let scanner = scanner.inner().clone();
+    let store = store.inner().clone();
+    // 改价需要等待正在使用明细的查询和配置写盘，不能占用原生窗口线程。
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
+        let mut prices = store.snapshot().model_prices;
+        if let Some(mut rate) = rate {
+            if !validate(&model, &rate) {
+                return Err("单价无效".into());
+            }
+            rate.alias = rate.alias.trim().into();
+            prices.insert(model, rate);
+        } else {
+            prices.remove(&model);
         }
-        rate.alias = rate.alias.trim().into();
-        prices.insert(model, rate);
-    } else {
-        prices.remove(&model);
-    }
-    store.save_prices(prices.clone())?;
-    state.set_prices(&prices);
-    drop(state);
+        store.save_prices(prices.clone())?;
+        state.set_prices(&prices);
+        Ok(())
+    })
+    .await
+    .map_err(|_| "无法保存设置")??;
     // 小窗可能仍在展示同一份日志。改价只需按新价表重新汇总。
     let _ = tauri::Emitter::emit_to(&app, "main", "prices-changed", ());
     Ok(())

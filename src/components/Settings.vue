@@ -320,6 +320,7 @@ const inactiveProfiles = computed(() => config.value?.accounts.filter(a => a.pro
             <small v-if="clearEnd && clearStart > clearEnd">{{ t('开始日期不能晚于结束日期。') }}</small>
             <template v-if="confirming">
               <small>{{ t('将永久清除以上记录（含首尾两天），这些日期不会重新写入历史。') }}</small>
+              <small>{{ t('下次同步时，Hub 也将移除这些日期的本机统计。') }}</small>
               <div class="row end">
                 <button class="tm-ui-button" :disabled="clearing" @click="confirming = false">{{ t('取消') }}</button>
                 <button class="primary danger" :disabled="clearing" @click="clearHistory">{{ t('确认清除') }}</button>

@@ -1,0 +1,14 @@
+d7 1
+a7 1
+  const PERIOD_TAB_OPTIONS = Object.freeze(['today', 'yesterday', 'week', 'last7', 'month', 'last30', 'allTime', 'year']);
+d93 1
+a93 1
+    return value === 'yesterday' || value === 'week' || value === 'last7' || value === 'last30' || value === 'year';
+a125 1
+    if (selection === 'year') return { start: dayKeyAddDays(todayKey, -364), end: todayKey };
+d644 1
+a644 4
+    // 本机快照按日去重且已包含今日，直接合计有数据的日期，避免为跨年空档分配记录。
+    const rows = options.sparse
+      ? daily.filter(row => row.date >= range.start && row.date <= range.end)
+      : dailyForRange(daily, range, options);

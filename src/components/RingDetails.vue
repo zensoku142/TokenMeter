@@ -71,7 +71,7 @@ const preview = computed(() => {
       minutes >= 60
         ? t('预计 {hours} 小时内').replace('{hours}', String(Math.ceil(minutes / 60)))
         : t('预计 {minutes} 分钟内').replace('{minutes}', String(minutes))
-    return { countdown, time: t('{time} 前').replace('{time}', clock(reference)) }
+    return { reference, countdown, time: t('{time} 前').replace('{time}', clock(reference)) }
   }
   if (validNews.value && estimate && estimate[1] * 1000 > now.value)
     return { countdown: '', time: clock(estimate[0]) + ' – ' + clock(estimate[1]) }
@@ -103,16 +103,21 @@ const issue = computed(() => snapshot.value?.error || data.value?.warning)
 function pace(q: Quota) {
   // 额度条表示剩余量，刻度同样从左侧量取剩余时间。未知周期或跨周期缓存不能推算进度。
   if (!q.minutes || !q.reset || !data.value?.at || issue.value || snapshot.value?.loading) return
-  const period = q.minutes * 60
-  const left = q.reset - now.value / 1000
-  if (left <= 0 || left > period || data.value.at < q.reset - period) return
-  const time = (left * 100) / period
+  const current = now.value / 1000
+  const start = q.reset - q.minutes * 60
+  if (current < start || current >= q.reset || data.value.at < start) return
+  // 公开预告只缩短周额度的预估周期，起点和个人重置时间仍以平台数据为准。
+  const reference = q.minutes === 10080 && showNews.value ? preview.value?.reference : undefined
+  const end = reference && reference < q.reset ? reference : q.reset
+  const time = ((end - current) * 100) / (end - start)
   const delta = Number((q.remaining - time).toFixed(1))
+  const note = end < q.reset ? t('（按预告）') : ''
   return {
     time,
     delta,
+    note,
     label: t(delta < 0 ? '消耗偏快' : delta > 0 ? '消耗偏慢' : '消耗均衡'),
-    remaining: t('剩余时间 {remaining}%').replace('{remaining}', quotaPercent(time).slice(0, -1)),
+    expected: t('匀速使用应剩 {remaining}').replace('{remaining}', quotaPercent(time)) + note,
     difference: t('相差 {points} 个百分点').replace('{points}', String(Math.abs(delta))),
   }
 }
@@ -429,7 +434,7 @@ onUnmounted(() => {
               :aria-label="q.name"
               :aria-valuenow="q.remaining"
               :aria-valuetext="q.label"
-              :title="q.pace?.remaining"
+              :title="q.pace?.expected"
             >
               <span v-for="(fill, i) in q.fill" :key="i" class="segment">
                 <i :style="{ width: fill + '%' }" />
@@ -444,9 +449,9 @@ onUnmounted(() => {
               v-if="q.pace"
               class="pace"
               :class="{ fast: q.pace.delta < 0, slow: q.pace.delta > 0 }"
-              :title="q.pace.remaining + ' · ' + q.pace.difference"
+              :title="q.pace.expected + ' · ' + q.pace.difference"
             >
-              {{ q.pace.label }}<span v-if="!paired"> · {{ q.pace.remaining }}</span>
+              {{ q.pace.label }}{{ paired ? q.pace.note : ' · ' + q.pace.expected }}
             </small>
           </div>
         </div>

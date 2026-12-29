@@ -213,6 +213,48 @@ fn reading_in_chunks_matches_a_fresh_scan_after_every_append() {
     assert_eq!(scanner.rows.iter().map(|r| r.total).sum::<u64>(), 13);
 }
 #[test]
+fn repeated_rows_share_identifiers_but_switches_never_relabel_old_events() {
+    let mut source = Source::default();
+    let mut expected = Vec::new();
+    for n in 0..96 {
+        let session = format!("thread-{}", n / 5 % 3);
+        let root = if cfg!(windows) { "C:/work" } else { "/work" };
+        let dir = format!("{root}/{}", n / 7 % 4);
+        source
+            .record(
+                "claude",
+                &json!({"type":"assistant","sessionId":session,
+            "cwd":dir,"timestamp":"2026-12-10T04:00:00Z","message":{"id":n.to_string(),
+            "model":"model","usage":{"input_tokens":2,"output_tokens":3}}}),
+            )
+            .unwrap();
+        let row = source.events[&format!("{session}:{n}")].clone();
+        expected.push((
+            row,
+            tokscale::session_key("claude", &session),
+            tokscale::project_key(&dir),
+        ));
+    }
+    for (i, (r, key, project)) in expected.iter().enumerate() {
+        assert_eq!(r.session_key.as_ref(), key);
+        assert_eq!(r.project_key.as_ref(), project);
+        if i != 0 {
+            let previous = &expected[i - 1].0;
+            assert_eq!(
+                Arc::ptr_eq(&previous.session_key, &r.session_key),
+                i % 5 != 0
+            );
+            assert_eq!(
+                Arc::ptr_eq(&previous.project_key, &r.project_key),
+                i % 7 != 0
+            );
+        }
+        let payload = serde_json::to_string(r).unwrap();
+        assert!(!payload.contains(key) && !payload.contains(project));
+    }
+}
+
+#[test]
 fn claude_cache_and_replay() {
     for a in [1, 10, 50] {
         for b in [1, 20, 60] {
@@ -269,12 +311,26 @@ fn longer_jsonl_rewrites_do_not_keep_the_old_prefix_or_duplicate_appends() {
                 .to_string(),
             }
         };
-        for padding in [0, 1024, 4096] {
-            let body = |n| format!("{}\n{}\n", event(1, n), " ".repeat(padding));
+        for (head, tail) in [
+            (0, 0),
+            (0, 1024),
+            (0, 4096),
+            (1024, 1024),
+            (4096, 4096),
+            (32000, 32000),
+        ] {
+            let body = |n| {
+                format!(
+                    "{}{}\n{}\n",
+                    " ".repeat(head),
+                    event(1, n),
+                    " ".repeat(tail)
+                )
+            };
             fs::write(&path, body(90)).unwrap();
             let mut scan = Scanner::default();
             scan.scan(&roots);
-            // 重写文件头、原边界前的空行完全相同，随后又写入新的有效记录。
+            // 只改写第一笔，保留它前后的空白再追加。两端各 1 KiB 可能完全相同。
             fs::write(&path, body(10) + &event(2, 20) + "\n").unwrap();
             for more in [String::new(), event(3, 30) + "\n"] {
                 let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
@@ -288,7 +344,7 @@ fn longer_jsonl_rewrites_do_not_keep_the_old_prefix_or_duplicate_appends() {
                 assert_eq!(
                     values(&scan),
                     values(&fresh),
-                    "{provider} padding={padding}"
+                    "{provider} head={head} tail={tail}"
                 );
                 assert_eq!(scan.errors, 0);
             }
@@ -530,4 +586,56 @@ fn incremental_codex_index_matches_rescan_across_order_replay_and_deletion() {
         fresh.scan(&roots);
         assert_eq!(snapshot(&scan), snapshot(&fresh));
     }
+}
+
+// 长会话只追加一笔时，计时包含目录遍历、打开文件、尾行校验、解析、去重和维护时间顺序。
+#[test]
+#[ignore = "单文件 131,072 条历史和 41 次独立追加"]
+fn long_session_append_benchmark() {
+    use std::time::Instant;
+    const N: u64 = 131_072;
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = BTreeMap::from([("codex".into(), tmp.path().to_path_buf())]);
+    let dir = tmp.path().join("sessions");
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("long.jsonl");
+    let mut out = std::io::BufWriter::new(File::create(&file).unwrap());
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"session_meta","payload":{"id":"long"}})
+    )
+    .unwrap();
+    let row = |i: u64| {
+        let stamp = DateTime::from_timestamp(1_798_000_000 + i as i64, 0)
+            .unwrap()
+            .to_rfc3339();
+        format!(
+            r#"{{"timestamp":"{stamp}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"total_tokens":{i}}},"last_token_usage":{{"input_tokens":1,"output_tokens":0,"cached_input_tokens":0,"total_tokens":1}}}}}}}}"#
+        )
+    };
+    for i in 1..=N {
+        writeln!(out, "{}", row(i)).unwrap();
+    }
+    drop(out);
+    let mut scanner = Scanner::default();
+    scanner.scan(&roots);
+    let mut ns = vec![];
+    for i in N + 1..=N + 41 {
+        let mut out = fs::OpenOptions::new().append(true).open(&file).unwrap();
+        writeln!(out, "{}", row(i)).unwrap();
+        drop(out);
+        let t = Instant::now();
+        scanner.scan(&roots);
+        ns.push(t.elapsed().as_nanos());
+        assert_eq!((scanner.rows.len(), scanner.errors), (i as usize, 0));
+    }
+    let first = ns.remove(0);
+    let total = first + ns.iter().sum::<u128>();
+    ns.sort_unstable();
+    println!(
+        "append scan first={first} p50={} p95={} sum={total} ns",
+        ns[19], ns[37]
+    );
+    assert_eq!(scanner.rows.iter().map(|r| r.total).sum::<u64>(), N + 41);
 }

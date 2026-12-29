@@ -321,6 +321,36 @@ test('widget daily summaries and the full dashboard agree for every period', asy
   await expectNoDetailCalls(page)
 })
 
+test('多设备首页只把远端日汇总相加一次，账户额度和断开后的读数保留本机口径', async ({page}) => {
+  const errors = await start(page)
+  await showHome(page)
+  await expect(page.locator('#totalTokens')).toHaveText('108,649,564')
+  const connect = () => page.evaluate(() => {
+    const w = window as any
+    const row = { date: w.snapshot.groups[0].day, tokens: 1000, cost: 2,
+      tokenComponentsAvailable: true, perClient: { codex: { tokens: 1000, cost: 2 } }, perModel: {} }
+    w.snapshot.sync = { name: 'Win', error: '', peers: [{ deviceId: 'mac', hostname: 'MacBook',
+      platform: 'darwin', updatedAt: new Date().toISOString(), daily: [row] }] }
+    w.send('sync-usage')
+  })
+  await connect()
+  await expect(page.locator('#meterUsageStatus')).toHaveText('全部设备')
+  await expect(page.locator('#totalTokens')).toHaveText('108,650,564')
+  await expect(page.locator('#cost')).toContainText('$57.97')
+  await connect()
+  await expandAccount(page)
+  await expect(page.locator('#quotaContent .main-card > .hero strong')).toHaveText('95%')
+  await showHome(page)
+  await expect(page.locator('#totalTokens')).toHaveText('108,650,564')
+  await page.evaluate(() => {
+    const w = window as any
+    delete w.snapshot.sync
+    w.send('sync-usage')
+  })
+  await expect(page.locator('#totalTokens')).toHaveText('108,649,564')
+  expect(errors).toEqual([])
+})
+
 test('widget displays the same local usage as the dashboard and upstream glass settings', async ({page},info)=>{
   const errors=await start(page)
   await page.waitForTimeout(1300)

@@ -1,14 +1,14 @@
 //! 只读当前任务的本机元数据。消息、推理、工具参数和结果不进入任务快照。
 use chrono::{DateTime, NaiveDateTime};
 use serde::{de::IgnoredAny, Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{Read, Seek, SeekFrom},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
 };
 
 const TAIL: u64 = 256 * 1024;
@@ -39,13 +39,12 @@ pub(crate) fn rollout(filename: &str) -> Option<(NaiveDateTime, &str)> {
 }
 
 pub(crate) fn plain_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !crate::log_file::linked(&m))
 }
 
 #[derive(Clone, Default)]
 struct Cursor {
-    signature: Option<(u64, u64, u64)>,
+    signature: Option<(u64, std::time::SystemTime, u64)>,
     offset: u64,
 }
 
@@ -59,10 +58,14 @@ impl Cursor {
             path.push(part);
         }
         let meta = fs::symlink_metadata(&path).ok()?;
-        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if !meta.is_file() || crate::log_file::linked(&meta) {
             return None;
         }
-        let sig = (meta.creation_time(), meta.last_write_time(), meta.len());
+        #[cfg(windows)]
+        let identity = meta.creation_time();
+        #[cfg(unix)]
+        let identity = meta.ino();
+        let sig = (identity, meta.modified().ok()?, meta.len());
         if self.signature == Some(sig) {
             return None;
         }
@@ -71,14 +74,7 @@ impl Cursor {
             .is_none_or(|old| sig.0 != old.0 || sig.2 <= old.2);
         let offset = if reset { 0 } else { self.offset };
         let start = offset.max(meta.len().saturating_sub(TAIL + 1));
-        let mut file = OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
-            .ok()?;
-        if file.metadata().ok()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return None;
-        }
+        let (mut file, _) = crate::log_file::open(&path).ok()?;
         file.seek(SeekFrom::Start(start)).ok()?;
         let mut bytes = Vec::new();
         file.take(meta.len() - start).read_to_end(&mut bytes).ok()?;
@@ -641,9 +637,13 @@ mod tests {
         assert!(read_tail(&home, &outside).is_none());
         assert!(read_tail(&home, Path::new("../other/log.jsonl")).is_none());
 
+        #[cfg(unix)]
+        use std::os::unix::fs::{symlink as symlink_dir, symlink as symlink_file};
+        #[cfg(windows)]
+        use std::os::windows::fs::{symlink_dir, symlink_file};
         // Windows 未启用开发人员模式时普通用户无法创建符号链接。
         let link = home.join("sessions");
-        if let Err(error) = std::os::windows::fs::symlink_dir(&other, &link) {
+        if let Err(error) = symlink_dir(&other, &link) {
             if error.raw_os_error() == Some(1314)
                 || error.kind() == std::io::ErrorKind::PermissionDenied
             {
@@ -654,7 +654,7 @@ mod tests {
         }
         assert!(!plain_dir(&link));
         assert!(read_tail(&home, Path::new("sessions/log.jsonl")).is_none());
-        std::os::windows::fs::symlink_file(&outside, home.join("session_index.jsonl")).unwrap();
+        symlink_file(&outside, home.join("session_index.jsonl")).unwrap();
         assert!(read_tail(&home, Path::new("session_index.jsonl")).is_none());
     }
 

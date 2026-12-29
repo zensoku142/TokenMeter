@@ -31,6 +31,7 @@ interface Usage {
   recent?: DirectSession
   prices?: Record<string, ModelRate>
   last_scan: number
+  snapshot_id?: number
   issues: number
   collectors: Record<string, string>
   first_day: string | null
@@ -419,7 +420,7 @@ onUnmounted(release)
     </div>
     <SessionAnalysis v-if="analysis && report" :key="analysis.session_key" :selection="analysis" :range="recentRange ?? range"
       :date="recentRange ? recentRange.start + ' – ' + recentRange.end : date"
-      :last-scan="report.last_scan" :relations="report.relations" @close="analysis = undefined" />
+      :last-scan="report.last_scan" :snapshot-id="report.snapshot_id" :relations="report.relations" @close="analysis = undefined" />
   </div>
 </template>
 

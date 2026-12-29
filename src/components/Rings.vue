@@ -1,7 +1,7 @@
 <script lang="ts">
 // 与主面板和仪表盘保持同一加载顺序，平台标签依赖 clientCatalog。
-import '../../third_party/token-monitor/src/shared/clientCatalog.js'
-import '../../third_party/token-monitor/src/shared/vendorPresentation.js'
+import '@monitor/shared/clientCatalog.js'
+import '@monitor/shared/vendorPresentation.js'
 
 declare global {
   interface Window {

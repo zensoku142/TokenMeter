@@ -3,6 +3,87 @@ use serde_json::json;
 use std::io::Write;
 
 #[test]
+fn session_index_matches_full_manifest_and_ordered_group_scan() {
+    for client in ["codex", "claude"] {
+        let mut scanner = collector_tests::grouped_scanner(7, 17);
+        let mut data = scanner.collected.sources.remove("codex").unwrap();
+        let source = Arc::make_mut(&mut data);
+        let mut keys = vec![];
+        for i in 0..11 {
+            let id = format!("00000000-0000-4000-8000-{i:012}");
+            keys.push(tokscale::session_key(client, &id));
+            for dir in ["b", "a"] {
+                for suffix in ["jsonl", "jsonl.zst", "json", "jsonl.disabled"] {
+                    let path = PathBuf::from(format!("{dir}/{id}.{suffix}"));
+                    source.stamps.insert(path, (i, SystemTime::UNIX_EPOCH));
+                }
+            }
+            let path = PathBuf::from(format!("c/rollout-2026-01-01T00-00-00-{id}.jsonl"));
+            source.stamps.insert(path, (i, SystemTime::UNIX_EPOCH));
+        }
+        for (i, group) in source.groups.iter_mut().enumerate() {
+            group.session = keys[(i * 7) % keys.len()].clone();
+        }
+        scanner.collected.sources.insert(client.into(), data);
+        let source = &scanner.collected.sources[client];
+        let index = Index::build(client, source);
+        keys.extend([keys[0].to_uppercase(), "f".repeat(64)]);
+        for key in &keys {
+            let expected: Vec<_> = source
+                .stamps
+                .iter()
+                .filter(|(path, _)| {
+                    path.extension().unwrap() == "jsonl"
+                        && tokscale::session_key(
+                            client,
+                            path.file_stem().unwrap().to_str().unwrap(),
+                        ) == *key
+                })
+                .map(|(path, &(len, modified))| (path.clone(), len, modified))
+                .collect();
+            assert_eq!(index.files(source, key), expected);
+        }
+        scanner.session_indices.insert(client.into(), index);
+        for key in keys {
+            for start in ["", "2026-01-02", "2026-01-07", "2026-01-08"] {
+                for end in ["", "2026-01-01", "2026-01-04", "2026-01-07"] {
+                    for model in ["", "model-1", "missing"] {
+                        let filter = Filter {
+                            start: start.into(),
+                            end: end.into(),
+                            session_key: key.clone(),
+                            provider: client.into(),
+                            model: model.into(),
+                            ..Default::default()
+                        };
+                        let expected: Vec<_> = source
+                            .groups
+                            .iter()
+                            .filter(|g| {
+                                g.session == key
+                                    && g.day.as_str() >= start
+                                    && (end.is_empty() || g.day.as_str() <= end)
+                                    && (model.is_empty() || g.model == model)
+                            })
+                            .map(|g| g.last_active_ms)
+                            .collect();
+                        assert_eq!(
+                            filter
+                                .groups(&scanner)
+                                .map(|(_, g)| g.last_active_ms)
+                                .collect::<Vec<_>>(),
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+        scanner.invalidate_queries();
+        assert!(scanner.session_indices.is_empty());
+    }
+}
+
+#[test]
 fn claude_blocks_merge_tools_without_splitting_on_tool_results_or_instructions() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("projects");
@@ -501,4 +582,91 @@ fn request_prices_distinguish_zero_unknown_and_partially_priced_components() {
     assert_eq!(changed["records"][1]["free_tokens"], 100);
     assert_eq!(changed["records"][1]["unpriced_tokens"], 0);
     assert!(!changed.to_string().contains("private"));
+}
+
+// 不复用同一会话的缓存。清单和汇总全部生成，实际打开的每份文件都走真实解析和响应序列化。
+#[test]
+#[ignore = "365 天、36,500 个不同会话，含第一笔建索引和后续 100 次切换"]
+fn distinct_session_switch_benchmark() {
+    use std::time::Instant;
+    let temp = tempfile::tempdir().unwrap();
+    let days = std::env::var("TOKENMETER_BENCH_DAYS")
+        .ok()
+        .map_or(365, |s| s.parse().unwrap());
+    assert!((2..=1000).contains(&days));
+    let mut scanner = collector_tests::grouped_scanner(days, 100);
+    scanner.details = None;
+    let source = Arc::make_mut(scanner.collected.sources.get_mut("codex").unwrap());
+    let mut queries = vec![];
+    for (i, group) in source.groups.iter().enumerate() {
+        let id = format!("{}-{}", i / 100, i % 100);
+        let file = temp.path().join(format!("{id}.jsonl"));
+        // 等距选取 101 个不同会话，同时覆盖近、远期，避免只在相邻文件上命中缓存。
+        let stamp = if i % (days * 100 / 101) == 0 && queries.len() < 101 {
+            let mut out = File::create(&file).unwrap();
+            writeln!(out, "{}", json!({"type":"session_meta","payload":{"id":id,"cwd":collector_tests::fixture_path(&format!("fixtures/{}",group.project))}})).unwrap();
+            writeln!(
+                out,
+                "{}",
+                json!({"type":"turn_context","payload":{"model":group.model}})
+            )
+            .unwrap();
+            for offset in 1..=4 {
+                let mut row = entry(offset);
+                row["timestamp"] = json!(DateTime::from_timestamp_millis(
+                    group.last_active_ms + offset - 4
+                )
+                .unwrap()
+                .to_rfc3339());
+                row["payload"]["info"]["last_token_usage"]["cached_input_tokens"] = json!(25);
+                writeln!(out, "{row}").unwrap();
+            }
+            drop(out);
+            let meta = fs::metadata(&file).unwrap();
+            queries.push(Filter {
+                provider: "codex".into(),
+                session_key: group.session.clone(),
+                project_key: group.project_key.clone(),
+                model: group.model.clone(),
+                start: "2026-01-01".into(),
+                end: source.groups.last().unwrap().day.clone(),
+                minutes: Some(false),
+                record_page: Some(0),
+                ..Default::default()
+            });
+            (meta.len(), meta.modified().unwrap())
+        } else {
+            (1, SystemTime::UNIX_EPOCH)
+        };
+        source.stamps.insert(file, stamp);
+    }
+    assert_eq!(queries.len(), 101);
+    let mut prepare_ns = vec![];
+    let mut full_ns = vec![];
+    for query in &queries {
+        let start = Instant::now();
+        let (s, totals) = prepare(&mut scanner, query, 1).unwrap();
+        prepare_ns.push(start.elapsed().as_nanos());
+        let page = s.page(query, totals, None).unwrap();
+        std::hint::black_box(serde_json::to_vec(&page).unwrap());
+        full_ns.push(start.elapsed().as_nanos());
+        assert_eq!(
+            (
+                s.files.len(),
+                page.records.len(),
+                page.totals.total,
+                page.partial
+            ),
+            (1, 4, 400, false)
+        );
+    }
+    for (name, mut ns) in [("lookup", prepare_ns), ("open", full_ns)] {
+        let first = ns.remove(0);
+        let total = first + ns.iter().sum::<u128>();
+        ns.sort_unstable();
+        println!(
+            "switch {name} first={first} p50={} p95={} sum={total} ns",
+            ns[49], ns[94]
+        );
+    }
 }

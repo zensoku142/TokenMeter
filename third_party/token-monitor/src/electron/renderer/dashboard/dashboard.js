@@ -788,6 +788,7 @@ function populatePeriodSelect() {
   if (selectionChanged) state.periodKey = periods.includes(state.settings.defaultUsageRange)
     ? state.settings.defaultUsageRange
     : periods[0];
+  window.tokenMonitor.dashboard.selectPeriod?.(state.periodKey);
   const signature = JSON.stringify([state.locale, periods]);
   if (periodTabsSignature === signature) return false;
   periodTabsSignature = signature;
@@ -800,6 +801,7 @@ function populatePeriodSelect() {
       hideTooltip();
       closeDrawer();
       state.periodKey = nextPeriod;
+      window.tokenMonitor.dashboard.selectPeriod?.(nextPeriod);
       state.motion = 'update';
       activateSegButton(buttons, btn);
       if (nextPeriod === 'allTime') allTimeSessions?.ensure?.();
@@ -1110,6 +1112,10 @@ function trendMessage(message) {
 // 单日含未计时用量和价格，跨日只有速度样本。各留最近一份，切回 K 线时不用再取整段明细。
 let activityRequests = {};
 function trendActivity(start, end) {
+  // TokenMeter 只同步日汇总，不能拿本机逐笔记录绘制远端或全部设备的分时图。
+  if (state.stats?.devices?.length > 1 && state.selectedDeviceId !== state.stats.localDeviceId) {
+    return trendMessage(window.tokenMonitor.localActivityHint());
+  }
   const revision = state.stats?.historyRevision;
   if (!state.history || document.documentElement.hasAttribute('data-summary-only')) {
     return trendMessage(t('periodRange.loading'));

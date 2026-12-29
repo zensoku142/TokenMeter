@@ -337,6 +337,25 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
               return
             case 'widget_sources':
               return { sources: [] }
+            case 'sync_status':
+              return (window as any).syncProfile ?? { enabled: false, name: 'Windows', address: '', allow_http: false,
+                models: false, devices: [], last_sync: null, error: '', busy: false }
+            case 'sync_configure': {
+              const { secret, ...input } = args.input
+              if (secret === 'wrong') throw '同步密钥无效'
+              ;(window as any).syncProfile = { ...input, enabled: true, last_sync: Date.now() / 1000, busy: false, error: '',
+                devices: [{ id: 'test', platform: 'darwin', name: 'MacBook', updated_at: new Date().toISOString() }] }
+              emit('sync-usage', null)
+              return
+            }
+            case 'sync_now':
+              ;(window as any).manualSync = true
+              return
+            case 'sync_disconnect':
+              ;(window as any).removedRemote = args.removeRemote
+              ;(window as any).syncProfile = undefined
+              emit('sync-usage', null)
+              return
             case 'dashboard_state': {
               const rank = (id: string) => {
                 const index = prefs.provider_order.indexOf(id)
@@ -476,8 +495,9 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
               return monitor
             case 'plugin:window|outer_position':
               if ((window as any).delayPosition) {
-                ;(window as any).delayPosition = false
-                await new Promise(resolve => setTimeout(resolve, 100))
+                const delay = (window as any).delayPosition
+                ;(window as any).delayPosition = 0
+                await new Promise(resolve => setTimeout(resolve, delay))
               }
               return { ...bounds }
             case 'plugin:window|outer_size':
@@ -641,14 +661,14 @@ test('主面板内管理保留原窗口，旧配置和旧地址不能重新打�
   expect(issues).toEqual([])
 })
 
-test('六个设置入口都在原窗口整页切换，返回菜单后恢复原视图', async ({ page }, info) => {
+test('七个设置入口都在原窗口整页切换，返回菜单后恢复原视图', async ({ page }, info) => {
   const issues = await launch(page)
   await waitPanelLayout(page)
   const shell = await page.locator('.shell').elementHandle()
   const root = page.locator('#settingsPanel')
   const entries = root.locator('.settings-section-toggle:visible')
   const beneath = page.locator(':is(#homePanel, #totalPanel, #serviceStatusPanel, #pluginMainPanel):visible')
-  const names = ['常规', '主画面', '窗口', '外观', '本机用量', '额度账户']
+  const names = ['常规', '主画面', '窗口', '外观', '本机用量', '额度账户', '多设备同步']
   for (const view of ['summary','overview']) {
     await navigate(page, view)
     const source = page.locator('#homePanel')
@@ -670,7 +690,7 @@ test('六个设置入口都在原窗口整页切换，返回菜单后恢复原�
       if (i % 2 === 0) await page.keyboard.press('Escape')
       else await page.getByRole('button', { name: '返回', exact: true }).click()
       await expect(entry).toBeFocused()
-      await expect(entries).toHaveCount(6)
+      await expect(entries).toHaveCount(names.length)
       await expect(beneath).toHaveCount(0)
     }
     await page.keyboard.press('Escape')
@@ -679,6 +699,46 @@ test('六个设置入口都在原窗口整页切换，返回菜单后恢复原�
   expect(await shell!.evaluate(el => el === document.querySelector('.shell'))).toBe(true)
   expect(page.context().pages()).toHaveLength(1)
   expect(issues).toEqual([])
+})
+
+test('多设备同步校验地址与密钥，编辑不回显密钥，移除远端记录须另行选择', async ({ page }, info) => {
+  const errors = await launch(page)
+  await waitPanelLayout(page)
+  await page.keyboard.press('Control+,')
+  await page.locator('[data-manage=sync]').click()
+  const form = page.locator('.device-sync')
+  const connect = form.getByRole('button', { name: '连接并同步' })
+  await expect(connect).toBeDisabled()
+  await form.getByLabel('设备名称').fill('公司 Windows')
+  await form.getByLabel('Hub 地址').fill('http://192.168.1.10:17321')
+  const secret = form.getByLabel('同步密钥')
+  await secret.fill('wrong')
+  await expect(connect).toBeDisabled()
+  await form.getByLabel(/可信局域网/).check()
+  await connect.click()
+  await expect(form.getByRole('alert')).toHaveText('同步密钥无效')
+  await expect(secret).toHaveValue('')
+  await secret.fill('test-only')
+  await page.screenshot({ path: info.outputPath('windows-setup.png') })
+  await connect.click()
+  await expect(form).toContainText('MacBook')
+  await form.getByText('立即同步').click()
+  await expect.poll(() => page.evaluate(() => (window as any).manualSync)).toBe(true)
+  await page.screenshot({ path: info.outputPath('windows-connected.png') })
+  await form.getByText('编辑').click()
+  await expect(secret).toHaveValue('')
+  await expect(connect).toBeEnabled()
+  await form.getByLabel('Hub 地址').fill('https://example.org')
+  await expect(connect).toBeDisabled()
+  await form.getByText('取消').click()
+  await form.getByText('断开同步').click()
+  const remove = form.getByLabel(/同时删除/)
+  await expect(remove).not.toBeChecked()
+  await remove.check()
+  await form.getByText('确认断开').click()
+  await expect(connect).toBeVisible()
+  expect(await page.evaluate(() => (window as any).removedRemote)).toBe(true)
+  expect(errors).toEqual([])
 })
 
 test('设置子页从顶部开始，Esc 优先清空搜索，再回到原菜单位置', async ({ page }) => {
@@ -716,9 +776,9 @@ test('窗口设置整行可点，菜单更新后桌宠、开关和快捷键仍�
   const group = page.locator('#settingsPanel .settings-window-section-group')
   const toggle = group.locator('[data-settings-section=window]')
   await expect(toggle).toBeInViewport()
-  // 从入口底部进入，避免网格拉伸后留下只看得见、点不到的区域。
-  const bounds = (await group.boundingBox())!
-  await page.mouse.click(bounds.x + 50, bounds.y + bounds.height - 5)
+  // 快捷键打开时入口还在平移。让 Playwright 等待稳定并按容器底部点击，仍检查整行热区。
+  const height = await group.evaluate(el => el.clientHeight)
+  await group.click({ position: { x: 50, y: height - 5 } })
   await expect(page.locator('#settingsPanel')).toHaveAttribute('data-page', 'window')
   const collapse = group.getByRole('checkbox', { name: '主面板失去焦点时收起' })
   const saved = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('saved-prefs')!))
@@ -1227,8 +1287,11 @@ test('标题栏空白处允许拖动，平台和子页操作不会误拖窗口',
   await page.getByPlaceholder('搜索平台或账户').fill('Cursor')
   await page.locator('.meter-heading button').first().click()
   expect(await position()).toEqual(initial)
-  await page.locator('.titlebar').click({ position: { x: 100, y: 9 } })
-  await expect.poll(position).toMatchObject({x:1844, y:230})
+  for (const x of [78, 100, 128]) {
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-move', { detail: { x: 400, y: 360 } })))
+    await page.locator('.titlebar').click({ position: { x, y: 9 } })
+    await expect.poll(position).toMatchObject({x:1844, y:230})
+  }
   await expect(homeRow(page,'claude').locator('.home-limit-toggle')).toHaveAttribute('aria-expanded','true')
   expect(issues).toEqual([])
 })
@@ -1566,6 +1629,64 @@ test('细环详情按模型保留独立额度，限高时可滚动，悬停隐�
   await card.locator('.history').scrollIntoViewIfNeeded()
   await expect(card.locator('.history')).toBeInViewport({ ratio: 1 })
   expect(await page.locator('.details-scroll').evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  expect(issues).toEqual([])
+})
+
+test('细环仅按更早的 Codex 公开重置预告缩短周额度的消耗预估周期', async ({ page }, info) => {
+  const at = new Date('2026-12-29T10:42:00')
+  await page.clock.install({ time: at.getTime() - 60000 })
+  await page.clock.pauseAt(at)
+  const issues = await launch(page, true)
+  await page.setViewportSize({ width: detailsWidth, height: 500 })
+  await page.goto('/?fixture=details#ring-details')
+  await page.waitForFunction(() => !!(window as any).ringReady)
+  const now = at.getTime() / 1000
+  const reset = new Date('2027-01-05T08:32:00').getTime() / 1000
+  const reference = new Date('2026-12-30T16:00:00').getTime() / 1000
+  const emit = (name: string, detail: unknown) => page.evaluate(
+    ({ name, detail }) => window.dispatchEvent(new CustomEvent(name, { detail })), { name, detail },
+  )
+  const weekly = { title: '7d', remaining: 90, minutes: 10080, reset }
+  const data = { at: now, plan: 'prolite', metrics: {}, windows: [weekly] }
+  await emit('fixture-prefs', { reset_news: true })
+  await emit('fixture-reading', ['codex', { revision: 'codex', data }])
+  await emit('fixture-hover', { id: 'codex', top: 22 })
+  const card = page.locator('.hover-card')
+  const pace = card.locator('.pace').last()
+  await expect(pace).toHaveText('消耗偏快 · 匀速使用应剩 98.7%')
+  await emit('fixture-notices', { reference, expires: now - 60 })
+  await expect(pace).toHaveText('消耗偏快 · 匀速使用应剩 93.1%（按预告）')
+  await expect(card.locator('.gauge')).toHaveAttribute('title', '匀速使用应剩 93.1%（按预告）')
+  await expect(pace).toHaveAttribute('title', '匀速使用应剩 93.1%（按预告） · 相差 3.1 个百分点')
+  await expect(card.locator('.reset time')).toHaveText('01/05 08:32')
+  await expect(card.locator('.metric b')).toHaveText('剩余 90%')
+  await card.screenshot({ path: info.outputPath('weekly-reset-pace.png') })
+
+  // 本周已过 130 分钟，若再过 130 分钟就重置，均匀使用的刻度应落在一半。
+  const short = { title: '5h', remaining: 70, minutes: 300, reset: now + 4 * 3600 }
+  const paired = { ...data, windows: [short, weekly] }
+  await emit('fixture-reading', ['codex', { revision: 'codex', data: paired }])
+  await emit('fixture-notices', { reference: now + 130 * 60 })
+  await expect(card.locator('.pace')).toHaveText(['消耗偏快', '消耗偏慢（按预告）'])
+  expect(await card.locator('.marker').evaluateAll(nodes => nodes.map(el => el.style.left))).toEqual(['80%', '50%'])
+  await emit('fixture-prefs', { reset_news: false })
+  await expect(pace).toHaveAttribute('title', /匀速使用应剩 98.7%/)
+  await emit('fixture-prefs', { reset_news: true })
+  await emit('fixture-reading', ['claude', { revision: 'claude', data }])
+  await emit('fixture-hover', { id: 'claude', top: 22 })
+  await expect(pace).toHaveText('消耗偏快 · 匀速使用应剩 98.7%')
+  await emit('fixture-hover', { id: 'codex', top: 22 })
+  await expect(pace).toHaveText('消耗偏慢（按预告）')
+  for (const notice of [{}, { reference: reset + 60 }, { estimate: [now, reference], expires: now + 60 }]) {
+    await emit('fixture-notices', notice)
+    await expect(pace).toHaveText('消耗偏快')
+    await expect(pace).toHaveAttribute('title', /匀速使用应剩 98.7%/)
+  }
+  await emit('fixture-notices', { reference: now + 130 * 60 })
+  await expect(pace).toHaveText('消耗偏慢（按预告）')
+  await page.clock.fastForward(130 * 60000)
+  await expect(pace).toHaveText('消耗偏快')
+  await expect(pace).toHaveAttribute('title', /匀速使用应剩 97.4%/)
   expect(issues).toEqual([])
 })
 
@@ -2187,6 +2308,7 @@ test('usage history requires a valid inclusive range and explicit confirmation',
   await expect(clear).toBeDisabled()
   await end.fill('2024-02-29')
   await clear.click()
+  await expect(page.getByText('下次同步时，Hub 也将移除这些日期的本机统计。')).toBeVisible()
   await expect(start).toBeDisabled()
   await page.getByRole('button', { name: '取消', exact: true }).click()
   expect(await page.evaluate(() => sessionStorage.getItem('cleared'))).toBeNull()
@@ -3045,15 +3167,19 @@ test('floating views', async ({ page }, info) => {
   const now = Date.now()
   await page.clock.install({ time: now })
   await page.clock.pauseAt(now + 1000)
-  // 首次读取坐标慢于松手后的 32ms 吸附定时器，最终位置也应保存为拖动落点。
-  await page.evaluate(() => { (window as any).delayPosition = true })
-  await page.mouse.move(28, 60)
-  await page.mouse.down()
-  await page.mouse.move(28, 124)
-  await page.mouse.up()
-  await page.clock.runFor(200)
-  await expect.poll(box).toMatchObject({ x: 1862, y: 294 })
-  expect(await page.evaluate(() => localStorage.getItem('tokenmeter.window.rail'))).toBe('[1862,294]')
+  // 首次读坐标在吸附定时器之前、同时或之后返回，松手后的落点都必须持久化。
+  for (const delay of [1, 31, 32, 33, 100]) {
+    const y = (await box()).y
+    const dy = y === 230 ? 64 : -64
+    await page.evaluate(ms => { (window as any).delayPosition = ms }, delay)
+    await page.mouse.move(28, 140)
+    await page.mouse.down()
+    await page.mouse.move(28, 140 + dy)
+    await page.mouse.up()
+    await page.clock.runFor(200)
+    await expect.poll(box).toMatchObject({ x: 1862, y: y + dy })
+    expect(await page.evaluate(() => localStorage.getItem('tokenmeter.window.rail'))).toBe(JSON.stringify([1862, y + dy]))
+  }
   await page.clock.resume()
   await page.locator('.rail').dispatchEvent('pointerleave')
   await page.clock.fastForward(1000)
@@ -3071,6 +3197,35 @@ test('floating views', async ({ page }, info) => {
   await expect.poll(box).toMatchObject({ x: 21, height: 148 })
   expect(issues).toEqual([])
 })
+test('细环的 WorkBuddy 和 TRAE CN 图案随主题切换，始终保留透明轮廓', async ({ page }) => {
+  const issues = await launch(page, true)
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-all')))
+  for (const theme of ['light', 'dark', 'light']) {
+    for (const ring_width of [42, 58, 64]) {
+      await page.setViewportSize({ width: ring_width, height: 900 })
+      await page.evaluate(detail => window.dispatchEvent(new CustomEvent('fixture-prefs', { detail })),
+        { floating: 'light_ring', theme, ring_width, reduce_motion: 'on' })
+      for (const id of ['workbuddy', 'trae']) {
+        const mark = page.locator('.rail .logo.' + id)
+        await expect(mark).toBeVisible()
+        await expect(mark).toHaveCSS('filter', theme === 'dark' ? /invert\(0\.92\)/ : /invert\(0\.12\)/)
+        await expect(mark).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+        const coverage = await mark.evaluate(async (el: HTMLImageElement) => {
+          await el.decode()
+          const canvas = document.createElement('canvas')
+          canvas.width = canvas.height = 64
+          const ctx = canvas.getContext('2d')!
+          ctx.drawImage(el, 0, 0, 64, 64)
+          return ctx.getImageData(0, 0, 64, 64).data.filter((alpha, i) => i % 4 === 3 && alpha > 128).length / 4096
+        })
+        expect(coverage).toBeGreaterThan(0.05)
+        expect(coverage).toBeLessThan(0.75)
+      }
+    }
+  }
+  expect(issues).toEqual([])
+})
+
 test('贴边细环与 Edge Dock 的间距一致，窄栏保留金额和账户配色', async ({ page }, info) => {
   await page.setViewportSize({ width: 64, height: 206 })
   const issues = await launch(page, true)

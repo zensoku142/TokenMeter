@@ -113,7 +113,7 @@
 
 /* 主窗不显示上游图标和文字标题。 */
 .app-title-mark, .app-title-text,
-.settings-sync-group, .settings-plugins-group,
+#syncSettingsDetails, .settings-plugins-group,
 #generalSettingsDetails .settings-subgroup:not(.settings-general-preferences, .app-update-settings, .meter-management),
 #automaticAppUpdatesRow,
 #windowSettingsDetails :is(.settings-presence-group, .settings-shortcut-item, #keepAboveTaskbarRow),
@@ -134,9 +134,9 @@
 }
 /* 折叠时按标题的实际高度排布，避免每组下方多出点不到的空白。 */
 .settings-panel { align-content: start; }
-.settings-panel > .settings-limits-group { border-radius: 0 0 12px 12px; }
+.settings-panel > .settings-sync-group { border-radius: 0 0 12px 12px; }
 
-.settings-limits-group > .meter-accounts { margin-top: 0; }
+.settings-limits-group > .meter-accounts, .settings-sync-group > [data-manage] { margin-top: 0; }
 #toolsSettingsDetails .settings-tools-subgroup { border-radius: 12px; }
 #mainViewInspector .quota-items summary,
 #toolsSettingsDetails .roots summary { justify-content: space-between; list-style: none; cursor: pointer; }

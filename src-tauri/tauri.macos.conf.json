@@ -1,0 +1,30 @@
+{
+  "build": {
+    "beforeBuildCommand": "node scripts/tokscale.mjs && npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "dashboard",
+        "title": "TokenMeter",
+        "url": "index.html#dashboard",
+        "width": 1160,
+        "height": 780,
+        "minWidth": 800,
+        "minHeight": 580,
+        "center": true,
+        "decorations": true
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "icon": ["../site/assets/app-icon.png"],
+    "resources": {
+      "../build/tokscale/tokscale": "tokscale",
+      "../third_party/tokscale/LICENSE": "tokscale-LICENSE.txt",
+      "../third_party/token-monitor/LICENSE": "token-monitor-LICENSE.txt"
+    }
+  }
+}
