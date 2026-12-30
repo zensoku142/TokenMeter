@@ -19,7 +19,7 @@ export type Device = Stats['devices'][number]
 export type Account = Stats['limits']['providers'][number]
 export type Tab = 'activity' | 'trends'
 export type Detail = { kind:'machine'|'workspace'|'session'|'model'|'tool'|'day'; id:string; axis?:Axis; day?:DayRow }
-const periods = ['today','yesterday','week','last7','last30','month','allTime','year']
+export const manualPeriods = ['today','yesterday','week','last7','last30','month','allTime']
 // 仅保留界面正在使用的译文。来源为 Token Monitor v0.111.0，MIT，见 third_party/token-monitor/LICENSE。
 const languages = ['zh-CN','en','zh-TW','ja','ko','es','pt-BR']
 
@@ -80,18 +80,19 @@ function useDashboard() {
   const reduced = computed(() => !shown.value || shouldReduceMotion(prefs.value?.reduceMotion,prefersReduced.value))
   const keys = computed<string[]>(() => {
     const cfg = prefs.value
-    if (!cfg) return periods.slice(0,7)
+    if (!cfg) return manualPeriods
+    // 手动时段始终按界面顺序显示。只有跟随主窗才读用户排序和近一年。
     const initial = cfg.periodTabOrder
-    const source = !cfg.dashboardFollowPeriodTabs ? cfg.dashboardVisiblePeriods
+    const source = !cfg.dashboardFollowPeriodTabs ? manualPeriods.filter(k=>cfg.dashboardVisiblePeriods.includes(k))
       : Array.isArray(initial) && initial.length >= 3 ? initial : ['today',cfg.periodMonthMode,'allTime']
-    const result = Array.from(new Set(source)).filter((k): k is string => typeof k==='string' && periods.includes(k))
+    const result = Array.from(new Set(source)).filter((k): k is string => typeof k==='string' && (manualPeriods.includes(k)||k==='year'))
     return result.length ? result : ['today','month','allTime']
   })
   const quotaProviders = computed(() => {
     const configured=(prefs.value?.dashboardQuotaProviderOrder||'').split(',')
     const connected=new Set(accounts.value.map(a=>a.provider))
     // 未指定顺序以及多个平台额度相同时，沿用额度列表的默认顺序。
-    const defaults=['claude','codex','openai','nayuto','opencode','cursor','antigravity','mimo','workbuddy','qoder','deepseek','gemini','trae']
+    const defaults=['claude','codex','openai','nayuto','opencode','cursor','antigravity','kimi','copilot','mimo','zai','workbuddy','qoder','deepseek','minimax','gemini','openrouter','trae']
     return [...new Set([...configured,...defaults,...connected])].filter(id=>connected.has(id))
   })
   const devices = computed(() => {

@@ -115,6 +115,7 @@ export function useTopology(){
     const detailed=!!(sessions.value.length||projects.value.length)
     const stations:Station[]=[],ends:Station[]=[]
     const hubs=new Map<string,Station>()
+    const linkedWorkspaces=new Set<string>()
     const hosts=device.value?[device.value]:devices.value
     const local=hosts.find(h=>h.isLocal)
     const time=clock.value
@@ -164,6 +165,7 @@ export function useTopology(){
         for(const row of s.rows){
           const key=workspace(row.projectLabel)
           if(!key)continue
+          linkedWorkspaces.add(key)
           let h=hubs.get(key)
           if(!h){
             // 跨日续聊可能只有活动标记，不能把昨天的账目转到今天。
@@ -204,7 +206,6 @@ export function useTopology(){
           entry.active ||= running(row,time)
           if(entry.active)entry.speed=1
           totals.set(id,entry)
-          if(local)addSource(local.deviceId,h,h.value)
         }
         if(!standalone&&!totals.size)continue
         second.push(...totals.values())
@@ -212,7 +213,11 @@ export function useTopology(){
           session:s,active:Number(s.active),note:s.owner.latestModel,meta:[local?.displayName,s.review?'':s.owner.projectLabel].filter(Boolean).join(' · '),
           detail:{kind:'session',id:s.key}})
       }
-      if(local)for(const h of middle)addSource(local.deviceId,h,h.value)
+      // 项目汇总可能没有会话归属。首段按所有会话关联，不受末列 40 条的展示上限影响。
+      if(local)for(const key of linkedWorkspaces){
+        const hub=visible.get(key)
+        if(hub)addSource(local.deviceId,hub,hub.value)
+      }
     }else if(p){
       for(const d of scope)for(const h of middle){
         const n=d.periods[period.value].clients[h.detail.id]

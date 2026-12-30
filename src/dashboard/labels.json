@@ -97,6 +97,7 @@
   "settings.flowModeSync": ["同步","Synchronized","同步","同期","동기화","Sincronizada","Sincronizada"],
   "settings.flowModeStagger": ["错开","Staggered","錯開","時間差","교차","Escalonada","Alternada"],
   "settings.flowTooltips": ["实时流向悬停详情","Live Flow hover details","即時流向懸停詳情","ライブフローのホバー詳細","실시간 흐름 마우스 오버 정보","Detalles al pasar el cursor sobre el flujo en vivo","Detalhes ao passar o cursor no fluxo ao vivo"],
+  "settings.reorderProvider": ["拖曳排序 {name}。也可用上下键移动。","Drag to reorder {name}. Use Up/Down keys to move.","拖曳排序 {name}。也可用上下鍵移動。","{name}をドラッグして並び替え。上下キーでも移動できます。","{name} 순서 변경을 위해 드래그하세요. 위/아래 방향키로도 이동할 수 있습니다.","Arrastra para reordenar {name}. Usa Arriba/Abajo para moverla.","Arraste para reordenar {name}. Use as teclas Para cima/Para baixo para mover."],
   "settings.quotaOrderHint": ["默认按剩余额度最少优先。拖拽提供者即可自定义顺序。","Least remaining first by default. Drag a provider to set a custom order.","預設按剩餘額度最少優先。拖曳提供者即可自訂次序。","既定では残量の少ない順です。ドラッグして順序を変更できます。","기본값은 남은 한도가 적은 순입니다. 제공자를 드래그해 순서를 바꾸세요.","Por defecto, se muestra primero la menor cuota restante. Arrastra los proveedores para cambiar el orden.","Por padrão, o menor saldo aparece primeiro. Arraste os provedores para personalizar a ordem."],
   "settings.backdrop": ["背景","Background","背景","背景","배경","Fondo","Fundo"],
   "settings.backdropSolid": ["纯色","Solid color","純色","単色","단색","Color sólido","Cor sólida"],

@@ -774,6 +774,117 @@ test('设备图标沿用已存覆盖，工具、模型和速率各按实际身�
   await expect(models.filter({hasText:'unknown-1234'}).locator('.dash-bd-swatch')).toBeVisible()
 })
 
+test('仪表盘跟随主窗时同步显示选中项，取消跟随后按原有排列回显并追加手动时段',async({page})=>{
+  await open(page)
+  await page.evaluate(()=>{
+    const options=(window as any).sample.options
+    sessionStorage.setItem('monitor-options',JSON.stringify({...options,periods:['last7','yesterday']}))
+  })
+  await page.reload()
+  const tabs=page.locator('#periodSelect button')
+  const selected=page.locator('#dashPeriodChoices button[aria-pressed=true]')
+  await expect(tabs).toHaveText(['昨日','7天'])
+  await page.locator('#dashSettingsTrigger').click()
+  const follow=page.locator('#dashFollowPeriods')
+  await follow.check()
+  await expect(tabs).toHaveText(['今日','本月','总计'])
+  await expect(selected).toHaveText(['今日','本月','总计'])
+  await expect(page.locator('#dashPeriodChoices button:enabled')).toHaveCount(0)
+  await follow.uncheck()
+  await expect(selected).toHaveText(['昨日','7天'])
+  await page.locator('#dashPeriodChoices button').filter({hasText:'本周'}).click()
+  await expect(tabs).toHaveText(['昨日','本周','7天'])
+  const writes=await page.evaluate(()=>(window as any).calls.filter((x:any)=>x.command==='save_dashboard_settings')
+    .map((x:any)=>[x.args.options.follow_periods,x.args.options.periods]))
+  expect(writes).toEqual([[true,['last7','yesterday']],[false,['last7','yesterday']],[false,['yesterday','last7','week']]])
+})
+
+test('纯历史项目保留总量，设备连线只跟随实际会话，不受末列显示上限影响',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await open(page)
+  await page.evaluate(()=>{
+    const h=window as any
+    const base=h.snapshot.groups[0]
+    h.snapshot.groups=Array.from({length:42},(_,i)=>({
+      ...base,project:i<40?'Visible':i===40?'Beyond':'History',
+      session:i===41?'':String(i+1).padStart(64,'0'),input:100-i,read:0,output:0,priced_usd:1,
+    }))
+    h.snapshot.live={}
+    h.snapshot.titles={}
+    h.send('dashboard-usage')
+  })
+  const first=page.locator('#dashTopology [data-edge-id^="d2h:"]')
+  await expect(page.locator('#dashHeroTokens')).toHaveText('3,339')
+  await expect(page.locator('[data-topo-kind=hub]')).toHaveCount(3)
+  await expect(page.locator('[data-topo-kind=endpoint]')).toHaveCount(40)
+  await expect(first).toHaveCount(2)
+  await expect(first.last()).toHaveAttribute('data-edge-id','d2h:local->ws:beyond')
+  await page.evaluate(()=>{
+    const h=window as any
+    h.snapshot.groups=h.snapshot.groups.slice(-1)
+    h.send('dashboard-usage')
+  })
+  await expect(page.locator('#dashHeroTokens')).toHaveText('59')
+  await expect(page.locator('[data-topo-kind=hub]')).toContainText('History')
+  await expect(first).toHaveCount(0)
+})
+
+test('大窗额度排序保留键盘焦点，拖动越过相邻行中心才保存，取消不会退出设置',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await open(page)
+  const trigger=page.locator('#dashSettingsTrigger')
+  const order=page.locator('#dashQuotaOrderOpen')
+  const back=page.locator('#dashQuotaOrderBack')
+  const handles=page.locator('#dashQuotaOrderList .preference-order-handle')
+  const names=page.locator('#dashQuotaOrderList .tool-preference-name')
+  const saves=()=>page.evaluate(()=>(window as any).calls.filter((c:any)=>c.command==='save_dashboard_settings')
+    .map((c:any)=>c.args.options.quota_order))
+  await trigger.click()
+  await expect(page.locator('#dashFollowPeriods')).toBeFocused()
+  await order.click()
+  await expect(back).toBeFocused()
+  await expect(page.locator('#dashSettings')).toHaveAttribute('aria-labelledby','dashQuotaOrderTitle')
+  await expect(back).toHaveCSS('border-radius','6px')
+  await page.keyboard.press('Tab')
+  await expect(handles.first()).toBeFocused()
+  await expect(handles.first()).toHaveAttribute('aria-keyshortcuts','ArrowUp ArrowDown Home End')
+  await expect(handles.first()).toHaveAccessibleName(/Codex.*上下键/)
+  await expect(handles.first()).toHaveCSS('outline-offset','1px')
+  await page.keyboard.press('End')
+  await expect(names).toHaveText(['Antigravity','Codex'])
+  await expect(handles.last()).toBeFocused()
+  await page.keyboard.press('Home')
+  await expect(names).toHaveText(['Codex','Antigravity'])
+  await expect(handles.first()).toBeFocused()
+  const writes=['antigravity,codex','codex,antigravity']
+  expect(await saves()).toEqual(writes)
+
+  const from=(await handles.first().boundingBox())!
+  const next=(await handles.last().boundingBox())!
+  async function drag(extra:number) {
+    const x=from.x+from.width/2
+    await page.mouse.move(x,from.y+from.height/2)
+    await page.mouse.down()
+    await page.mouse.move(x,next.y+next.height/2+extra,{steps:6})
+  }
+  await drag(-1)
+  await page.mouse.up()
+  await drag(5)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(handles.first()).toBeFocused()
+  await expect(names).toHaveText(['Codex','Antigravity'])
+  expect(await saves()).toEqual(writes)
+  await drag(5)
+  await page.mouse.up()
+  await expect(names).toHaveText(['Antigravity','Codex'])
+  expect(await saves()).toEqual([...writes,'antigravity,codex'])
+  await back.click()
+  await expect(order).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+})
+
 test('大窗同时保留最紧张的 24 个账户，手动排序后沿用各平台的连接顺序',async({page})=>{
   await page.emulateMedia({reducedMotion:'reduce'})
   await open(page)

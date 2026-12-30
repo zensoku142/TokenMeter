@@ -67,11 +67,12 @@ onBeforeUnmount(()=>window.removeEventListener('keydown',shortcut))
           :aria-busy="refreshing" :disabled="refreshing" @click="refresh(true)"><span class="refresh-button-icon"></span></button>
         <button id="dashSettingsTrigger" class="icon-button settings-icon-button dash-settings-trigger" :aria-label="word('settings.title')"
           aria-controls="dashSettings" aria-haspopup="dialog" :aria-expanded="!!menu?.visible" @click="menu?.toggle()" />
+        <!-- 弹层紧随触发按钮，Tab 从最后一项自然回到窗口控制区。 -->
+        <Preferences ref="menu" />
         <button id="minBtn" class="icon-button" :aria-label="t('最小化')" @click="api().dashboard.minimize()">−</button>
         <button id="closeBtn" class="icon-button" :aria-label="t('关闭')" @click="api().dashboard.close()">×</button>
       </div>
     </header>
-    <Preferences ref="menu" />
     <div id="meterError" role="alert" :hidden="!feedback.error">{{ feedback.error }}</div>
     <div id="dashShortcutSaveError" role="status" v-if="shortcutError">{{ word('settings.saveFailed') }}</div>
     <div id="dashWorkspace" class="dash-workspace" :aria-busy="feedback.busy">

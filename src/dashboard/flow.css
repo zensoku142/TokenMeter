@@ -7,7 +7,7 @@
 .dash-topo-col-scroll.has-top-fade { --top-fade:transparent; }
 .dash-topo-col-scroll.has-bottom-fade { --bottom-fade:transparent; }
 .dash-topo-col-scroll:is(.has-top-fade,.has-bottom-fade) {
-  mask-image:linear-gradient(var(--top-fade,black),black 14px calc(100% - 14px),var(--bottom-fade,black));
+  mask-image:linear-gradient(var(--top-fade,black),black 18px calc(100% - 18px),var(--bottom-fade,black));
 }
 .topo-node { transition:opacity .18s,background-color .17s,border-color .17s,box-shadow .17s; }
 .topo-node:hover,.topo-node[data-related] { border-color:rgba(var(--line-rgb),.22); background:rgba(var(--overlay-rgb),.042); }
@@ -26,7 +26,7 @@
 .topo-node-bar { border-radius:99px; background:rgba(var(--overlay-rgb),.06); }
 .topo-node-bar i { border-radius:inherit; transform-origin:left center; transition:transform .42s cubic-bezier(.22,1,.36,1); }
 .topo-node--device:is(.is-active,:has(.topo-live-rate)) .topo-node-bar i { background:rgba(var(--overlay-rgb),.56); }
-.topo-tools { height:14px; display:inline-flex; align-items:center; gap:5px; }
+.topo-tools { height:14px; display:inline-flex; align-items:center; gap:4.5px; }
 .topo-tools .row-icon { width:10.5px; height:10.5px; color:var(--text); margin-top:3px; }
 .topo-live-rate { display:inline-flex; align-items:center; gap:5px; color:var(--text); opacity:.9; font-weight:550; font-variant-numeric:tabular-nums; }
 .topo-live-rate::before { content:''; width:10px; height:10px; background:currentColor; mask:url('../../third_party/token-monitor/src/electron/renderer/icons/actions/zap.svg') center/contain no-repeat; }

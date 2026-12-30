@@ -61,7 +61,7 @@ const plot=computed(()=>{
         <button id="dashVelocityFigure" class="dash-velocity-figure" @click="save({tokenRateMode:speed?'burn':'speed'},true)">
           <strong id="dashVelocityValue">{{ sample?value(sample):'—' }}</strong>
           <span id="dashVelocityUnit" class="dash-velocity-unit">{{ speed?'tok/s':'TPM' }}</span>
-          <span class="dash-velocity-swap">⇄</span>
+          <span class="dash-velocity-swap" aria-hidden="true">⇄</span>
         </button>
         <span id="dashVelocitySecondary" class="dash-velocity-secondary">{{ sample?'≈ '+value(sample,!speed)+(speed?' TPM':' tok/s'):'—' }}</span>
       </div>
