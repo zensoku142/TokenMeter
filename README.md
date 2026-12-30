@@ -169,9 +169,9 @@ npm run tauri -- dev
 
 ### Mac 源码版
 
-Mac 版直接打开仪表盘，支持 Apple Silicon 和 Intel，范围为本机用量采集、同步、仪表盘和本机会话查看。Windows 的悬浮窗、账户服务、桌宠、明细导出和自动更新仍由 Windows 版提供。
+Mac 版直接打开仪表盘，仅支持 Apple Silicon（M 系列芯片），范围为本机用量采集、同步、仪表盘和本机会话查看。Windows 的悬浮窗、账户服务、桌宠、明细导出和自动更新仍由 Windows 版提供。
 
-在 Mac 上安装 Xcode 命令行工具、Rust stable 和 Node.js 24，在仓库根目录执行以下命令。首次构建会下载并校验当前架构的 [tokscale 固定版本](https://github.com/Javis603/token-monitor/blob/v0.111.0/scripts/vendor/tokscale.json)。
+在 Mac 上安装 Xcode 命令行工具、ARM64 版 Rust stable 和 Node.js 24，在仓库根目录执行以下命令。首次构建会下载并校验 ARM64 版 [tokscale 固定版本](https://github.com/Javis603/token-monitor/blob/v0.111.0/scripts/vendor/tokscale.json)。
 
 ```sh
 npm ci

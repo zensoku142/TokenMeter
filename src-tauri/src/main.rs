@@ -1,4 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+compile_error!("TokenMeter for Mac requires Apple Silicon (arm64)");
+
 mod device_sync;
 mod http;
 mod log_file;

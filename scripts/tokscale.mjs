@@ -8,8 +8,10 @@ const tag = 'token-monitor-6e969ad0'
 const dir = 'build/tokscale'
 const mac = process.platform === 'darwin'
 const file = dir + (mac ? '/tokscale' : '/tokscale.exe')
-const arch = ({ aarch64: 'arm64', x86_64: 'x64' })[process.env.TAURI_ENV_ARCH] || process.arch
-const target = mac ? 'darwin-' + arch : 'win32-x64.exe'
+if (mac && !['aarch64', 'arm64'].includes(process.env.TAURI_ENV_ARCH || process.arch)) {
+  throw Error('TokenMeter for Mac requires Apple Silicon (arm64)')
+}
+const target = mac ? 'darwin-arm64' : 'win32-x64.exe'
 const expected = readFileSync('third_party/tokscale/sha256' + (mac ? '-' + target : ''), 'utf8').trim()
 const valid = (data) => createHash('sha256').update(data).digest('hex') === expected
 const distribute = process.argv.includes('--distribute')
@@ -25,7 +27,7 @@ if (process.argv.includes('--check-mac-app')) {
 }
 
 try {
-  if (!mac && (process.platform !== 'win32' || process.arch !== 'x64')) throw Error('Windows x64 or macOS required')
+  if (!mac && (process.platform !== 'win32' || process.arch !== 'x64')) throw Error('Windows x64 or macOS arm64 required')
   if (!existsSync(file) || !valid(readFileSync(file))) {
     const url = 'https://github.com/Javis603/tokscale/releases/download/' + tag + '/tokscale-' + target
     const res = await fetch(url, { signal: AbortSignal.timeout(90000) })

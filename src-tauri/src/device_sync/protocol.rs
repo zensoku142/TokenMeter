@@ -252,7 +252,7 @@ pub(super) fn payload(
         .collect::<Vec<_>>();
     let mut upload = json!({
         "deviceId": profile.id, "hostname": profile.name, "updatedAt":at.with_timezone(&Utc),
-        "platform": if cfg!(windows) {"win32-x64"} else if cfg!(target_arch="aarch64") {"darwin-arm64"} else {"darwin-x64"},
+        "platform": if cfg!(windows) {"win32-x64"} else {"darwin-arm64"},
         "osName": if cfg!(windows) {"Windows"} else {"macOS"},
         "agentVersion":env!("CARGO_PKG_VERSION"),
         "projectsEnabled":false, "historyAvailable": true,

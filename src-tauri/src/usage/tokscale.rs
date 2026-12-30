@@ -58,10 +58,8 @@ pub(super) fn session_digest(client: &str, session: &str) -> sha2::digest::Outpu
 
 #[cfg(windows)]
 const SHA256: &str = include_str!("../../../third_party/tokscale/sha256");
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(target_os = "macos")]
 const SHA256: &str = include_str!("../../../third_party/tokscale/sha256-darwin-arm64");
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-const SHA256: &str = include_str!("../../../third_party/tokscale/sha256-darwin-x64");
 
 #[cfg(target_os = "macos")]
 pub(super) fn binary() -> Result<PathBuf> {

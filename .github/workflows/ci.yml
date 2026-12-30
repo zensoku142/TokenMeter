@@ -87,17 +87,9 @@ jobs:
         run: dotnet build pet_host/TokenMeter.Pet.csproj --no-restore --configuration Release
 
   macos:
-    # 浏览器注入 darwin 只能验证界面分支。两个目标分别构建 .app 并运行本机 CLI。
-    runs-on: ${{ matrix.runner }}
+    # 浏览器注入 darwin 只能验证界面分支。用 Apple Silicon 构建并实际运行 .app。
+    runs-on: macos-15
     timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
     env:
       TOKENMETER_E2E_DISABLE_CREDENTIALS: "1"
       TZ: Asia/Shanghai
@@ -120,7 +112,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Check native desktop and collector
         run: |
-          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(uname -m)" = arm64
           npm ci --no-audit
           npm run package:mac
           cargo test --locked --manifest-path src-tauri/Cargo.toml
