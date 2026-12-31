@@ -765,22 +765,23 @@ fn native_database_clients_share_calibrated_windows_and_keep_originals_untouched
         fs::create_dir_all(folder).unwrap();
     }
     let db = rusqlite::Connection::open(oc.join("opencode.db")).unwrap();
-    db.execute_batch(r#"
+    let project = fixture_path("private/project");
+    db.execute_batch(&r#"
         PRAGMA journal_mode=WAL;
         CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT, title TEXT, project_id TEXT, parent_id TEXT, time_created INTEGER, time_updated INTEGER);
-        INSERT INTO session VALUES('s','C:/private/project','private','project',null,1796896800000,1796896802000);
-        CREATE TABLE project(id,worktree); INSERT INTO project VALUES('project','C:/private/project');
+        INSERT INTO session VALUES('s','{project}','private','project',null,1796896800000,1796896802000);
+        CREATE TABLE project(id,worktree); INSERT INTO project VALUES('project','{project}');
         CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,time_updated INTEGER,data TEXT);
         CREATE TABLE part(id TEXT PRIMARY KEY,message_id TEXT,session_id TEXT,time_created INTEGER,time_updated INTEGER,data TEXT);
         INSERT INTO message VALUES('msg_1','s',1796896800000,1796896802000,'{"role":"assistant","id":"msg_1","sessionID":"s","modelID":"gpt-5.4","providerID":"openai","tokens":{"input":100,"output":20,"reasoning":5,"cache":{"read":40,"write":0}},"time":{"created":1796896800000,"completed":1796896802000}}');
-    "#).unwrap();
+    "#.replace("{project}", &project)).unwrap();
     fs::write(oc.join("unrelated.db"), b"unrelated").unwrap();
-    rusqlite::Connection::open(z.join("db.sqlite")).unwrap().execute_batch("
+    rusqlite::Connection::open(z.join("db.sqlite")).unwrap().execute_batch(&"
         CREATE TABLE session(id TEXT PRIMARY KEY,directory TEXT,title TEXT,parent_id TEXT,path TEXT);
-        INSERT INTO session VALUES('s','C:/private/project','private',null,null);
+        INSERT INTO session VALUES('s','{project}','private',null,null);
         CREATE TABLE model_usage(id TEXT PRIMARY KEY,session_id TEXT,model_id TEXT,provider_id TEXT,started_at INTEGER,completed_at INTEGER,duration_ms INTEGER,input_tokens INTEGER,output_tokens INTEGER,reasoning_tokens INTEGER,cache_read_input_tokens INTEGER,cache_creation_input_tokens INTEGER,computed_total_tokens INTEGER,status TEXT,agent TEXT,mode TEXT,turn_id TEXT);
         INSERT INTO model_usage VALUES('m','s','gpt-5.4','openai',1796896800000,1796896802000,2000,140,20,5,40,0,160,'completed','agent','mode','turn');
-    ").unwrap();
+    ".replace("{project}", &project)).unwrap();
     let name = "30000000-0000-0000-0000-000000000001.db";
     let mut path = ag.join(name);
     rusqlite::Connection::open(&path).unwrap().execute_batch("
