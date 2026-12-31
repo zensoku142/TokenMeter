@@ -3156,6 +3156,122 @@ test('悬浮球短拖保留首帧位移，轻点仍打开主面板', async ({ pa
   expect(await page.evaluate(() => (window as any).panelTarget)).toBe('overview')
   expect(issues).toEqual([])
 })
+test('细环自动收起只保留图标，悬停展开，详情关闭后原位收回', async ({page}, info) => {
+  await page.setViewportSize({width:58,height:422})
+  const issues = await launch(page, true)
+  await expect(page.locator('.ball')).toBeVisible()
+  const send = (type:string,detail?:unknown) => page.evaluate(({type,detail}) =>
+    window.dispatchEvent(new CustomEvent('fixture-'+type,{detail})),{type,detail})
+  await page.evaluate(() => {
+    const w = window as any
+    const bridge = w.__TAURI_INTERNALS__
+    const invoke = bridge.invoke
+    w.previews = []
+    bridge.invoke = (cmd:string,args:any) => {
+      if (cmd === 'apply_surface') w.clip = args.outline
+      if (cmd === 'prepare_details') window.dispatchEvent(new Event('fixture-ring-ready'))
+      if (cmd === 'plugin:event|emit_to' && args.event === 'ring-target' && args.payload?.id) {
+        w.previews.push(args.payload)
+        window.dispatchEvent(new CustomEvent('fixture-ring-shown',{detail:args.payload.id}))
+      }
+      return invoke(cmd,args)
+    }
+  })
+  await send('prefs',{floating:'light_ring',ring_auto_fold:true,reduce_motion:'off'})
+  const rail = page.locator('.rail.right')
+  const rings = rail.locator('.rings').first()
+  const label = rail.locator('b').first()
+  const resting = () => page.evaluate(() => (window as any).clip?.[0]?.[1] > .2)
+  const previews = () => page.evaluate(() => (window as any).previews)
+  const position = () => page.evaluate(() => localStorage.getItem('tokenmeter.window.rail'))
+  await expect.poll(resting).toBe(true)
+  const start = await position()
+  await expect(rail.locator('.logo')).toHaveCount(5)
+  await expect(rings).toHaveCSS('opacity','0')
+  await expect(label).toHaveCSS('opacity','0')
+  await page.screenshot({path:info.outputPath('folded.png'),omitBackground:true})
+  await page.mouse.move(10,211)
+  await expect(rail).toHaveClass(/folded/)
+  await page.mouse.move(44,211)
+  await expect(rail).toHaveClass(/folding/)
+  await expect(rail).not.toHaveClass(/folded/)
+  expect(await previews()).toEqual([])
+  await page.mouse.move(29,211)
+  await expect(rings).toHaveCSS('opacity','1')
+  await expect(label).toHaveCSS('opacity','1')
+  await expect.poll(previews).toEqual([{id:'cursor',top:211}])
+  await page.screenshot({path:info.outputPath('unfolded.png'),omitBackground:true})
+  await page.mouse.move(0,0)
+  await page.waitForTimeout(350)
+  await expect(rail).not.toHaveClass(/folded/)
+  await send('ring-closed')
+  await expect.poll(resting).toBe(true)
+  await expect(rail).toHaveClass(/folded/)
+  expect(await position()).toBe(start)
+  // 快速穿过不应唤起详情，收回途中折返仍能再次展开。
+  await page.mouse.move(44,211)
+  await expect(rail).not.toHaveClass(/folded/)
+  await page.mouse.move(0,0)
+  await expect(rail).toHaveClass(/folded/)
+  await page.mouse.move(44,211)
+  await expect(rail).not.toHaveClass(/folded/)
+  await page.mouse.move(0,0)
+  await expect.poll(resting).toBe(true)
+  expect(await previews()).toHaveLength(1)
+  await send('prefs',{ring_fold_quota:true,ring_colors:{codex:'#AE80FF'}})
+  await expect(rings).toHaveCSS('opacity','1')
+  await expect(rings).toHaveCSS('width','34px')
+  await expect(rings.locator('.ring-progress')).toHaveCount(2)
+  await expect(rings.locator('.ring-progress').first()).toHaveAttribute('stroke','#AE80FF')
+  await expect(label).toHaveCSS('opacity','0')
+  await page.screenshot({path:info.outputPath('quota.png'),omitBackground:true})
+  await page.mouse.move(57,211)
+  await expect(label).toHaveCSS('opacity','1')
+  await page.mouse.move(0,0)
+  await expect.poll(resting).toBe(true)
+  await expect(label).toHaveCSS('opacity','0')
+  await send('prefs',{ring_auto_fold:false})
+  await expect(rail).not.toHaveClass(/folded/)
+  await expect(rings).toHaveCSS('opacity','1')
+  await expect(label).toHaveCSS('opacity','1')
+  expect(issues).toEqual([])
+})
+
+test('贴边图标随停靠方向排列，减少动态效果时立即展开，自由悬浮保持完整', async ({page},info) => {
+  const issues = await launch(page,true)
+  await expect(page.locator('.ball')).toBeVisible()
+  const send = (type:string,detail:unknown) => page.evaluate(({type,detail}) =>
+    window.dispatchEvent(new CustomEvent('fixture-'+type,{detail})),{type,detail})
+  await send('prefs',{floating:'light_ring',ring_auto_fold:true,reduce_motion:'on'})
+  await expect(page.locator('.rail.right.folded')).toBeVisible()
+  for (const edge of ['left','top','bottom']) {
+    const across = edge !== 'left'
+    await page.setViewportSize(across ? {width:366,height:78} : {width:58,height:422})
+    await send('dock',edge)
+    const rail = page.locator('.rail.'+edge)
+    await expect(rail).toHaveClass(/folded/)
+    const logos = await rail.locator('.logo').evaluateAll(items => items.map(el=>{
+      const {x,y,width,height}=el.getBoundingClientRect()
+      return [x+width/2,y+height/2]
+    }))
+    expect(logos).toHaveLength(5)
+    for (const [i,[x,y]] of logos.entries()) {
+      expect(across ? y : x).toBeCloseTo(edge==='bottom'?59.5:18.5)
+      expect(across ? x : y).toBeCloseTo((across?183:211)+(i-2)*32)
+    }
+    await page.screenshot({path:info.outputPath(edge+'.png'),omitBackground:true})
+    await page.mouse.move(logos[2][0],logos[2][1])
+    await expect(rail).not.toHaveClass(/folded|folding/)
+    await expect(rail.locator('b').first()).toHaveCSS('opacity','1')
+    await page.mouse.move(edge === 'left' ? 57 : 1, edge === 'top' ? 77 : 1)
+    await expect(rail).toHaveClass(/folded/)
+  }
+  await send('dock','')
+  await expect(page.locator('.rail')).not.toHaveClass(/folded|bottom/)
+  await expect(page.locator('.rail b').first()).toHaveCSS('opacity','1')
+  expect(issues).toEqual([])
+})
+
 test('floating views', async ({ page }, info) => {
   await page.setViewportSize({ width: 88, height: 88 })
   const issues = await launch(page, true)

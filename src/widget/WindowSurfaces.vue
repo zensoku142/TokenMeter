@@ -35,7 +35,7 @@ async function dock(event: Event) {
   if (!await setEdge(select.value as Edge)) select.value = edge.value
 }
 
-type Switch = 'ring_recent' | 'edge_hide' | 'counterclockwise' | 'auto_collapse'
+type Switch = 'ring_recent' | 'ring_auto_fold' | 'ring_fold_quota' | 'edge_hide' | 'counterclockwise' | 'auto_collapse'
 async function toggle(event: Event, key: Switch | 'floating') {
   const input = event.target as HTMLInputElement
   // 细环和悬浮球共用一个窗口。关闭当前样式后，仍能从托盘打开主面板。
@@ -134,6 +134,17 @@ async function resize(event: Event, key: Size) {
                 @input="preview[ring ? 'ring_width' : 'size'] = ($event.target as HTMLInputElement).valueAsNumber"
                 @change="resize($event, ring ? 'ring_width' : 'size')" />
               <span class="slider-value">{{ sizeValue(ring ? 'ring_width' : 'size') }}</span>
+            </label>
+            <label v-if="ring" class="checkbox-label settings-item">
+              <span class="settings-item-text settings-item-title">{{ label('display.ringAutoFold') }}</span>
+              <input id="meterRingAutoFold" type="checkbox" class="settings-switch" :checked="prefs.ring_auto_fold"
+                @change="toggle($event, 'ring_auto_fold')" />
+              <span class="settings-item-desc">{{ label('display.ringAutoFoldHint') }}</span>
+            </label>
+            <label v-if="ring && prefs.ring_auto_fold" class="checkbox-label settings-item">
+              <span class="settings-item-text">{{ label('display.ringFoldQuota') }}</span>
+              <input id="meterRingFoldQuota" type="checkbox" class="settings-switch" :checked="prefs.ring_fold_quota"
+                @change="toggle($event, 'ring_fold_quota')" />
             </label>
             <label class="checkbox-label settings-item">
               <span class="settings-item-text">{{ t(ring ? '显示近期会话' : '贴边自动隐藏') }}</span>

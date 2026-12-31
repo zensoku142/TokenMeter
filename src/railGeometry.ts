@@ -56,6 +56,29 @@ export function bubbleOutline({ side, width, height, anchor }: Bubble): number[]
 export const railWidth = 64
 export const railShoulder = 28
 
+// 参考 Agent HUD 的 logoStrip / compactMark。保留展开窗口的坐标系，
+// 只改变居中的底板轮廓和行距，防止收展触发移动事件、覆盖停靠位置。
+export function foldedRail(width: number, height: number, edge: Edge, count: number, quota: boolean) {
+  const [w, h] = horizontalRail(edge) ? [height, width] : [width, height]
+  const cell = quota ? 34 : 23
+  const inset = quota ? Math.min(4, (w - cell) / 2) : 7
+  const gap = quota ? 6 : 9
+  const depth = cell + 2 * inset
+  const length = Math.min(h - 16, 2 * inset + count * cell + Math.max(0, count - 1) * gap)
+  const start = (h - length) / 2
+  const left = w - depth
+  const bottom = h - start
+  const radius = Math.min(length / 2, depth / 2)
+  const bend = .448 * radius
+  const shape = outline(edge, w, h, [
+    [[w, w, w - 4, w - 8], [start - 8, start - 4, start, start]],
+    [[left + radius, left + bend, left, left], [start, start, start + bend, start + radius]],
+    [[left, left, left + bend, left + radius], [bottom - radius, bottom - bend, bottom, bottom]],
+    [[w - 8, w - 4, w, w], [bottom, bottom, bottom + 4, bottom + 8]],
+  ])
+  return { shape, inset, padding: start + inset, cell, gap }
+}
+
 export function railOutline(width: number, height: number, edge: Edge): number[][] {
   if (edge) {
     const [w, h] = horizontalRail(edge) ? [height, width] : [width, height]

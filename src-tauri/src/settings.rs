@@ -190,6 +190,8 @@ pub struct Prefs {
     pub ring_colors: Values,
     pub ring_segmented: bool,
     pub ring_recent: bool,
+    pub ring_auto_fold: bool,
+    pub ring_fold_quota: bool,
     pub ring_width: u32,
     pub floating: String,
     pub ball_reading: String,
@@ -265,6 +267,8 @@ impl Default for Prefs {
             ring_colors: Values::new(),
             ring_segmented: true,
             ring_recent: false,
+            ring_auto_fold: false,
+            ring_fold_quota: false,
             ring_width: 64,
             floating: "ball".into(),
             ball_reading: "primary".into(),
@@ -1472,7 +1476,11 @@ mod tests {
         .unwrap();
         assert!(config.prefs.ring_segmented);
         assert!(config.prefs.ring_colors.is_empty());
+        assert!(!config.prefs.ring_auto_fold);
+        assert!(!config.prefs.ring_fold_quota);
         assert_eq!(config.prefs.ring_width, 64);
+        config.prefs.ring_auto_fold = true;
+        config.prefs.ring_fold_quota = true;
         config.prefs.ring_width = 42;
         config.prefs.ring_segmented = false;
         config
@@ -1487,6 +1495,8 @@ mod tests {
         let saved: Prefs =
             serde_json::from_value(serde_json::to_value(config.prefs).unwrap()).unwrap();
         assert!(!saved.ring_segmented);
+        assert!(saved.ring_auto_fold);
+        assert!(saved.ring_fold_quota);
         assert_eq!(saved.ring_width, 42);
         assert_eq!(saved.ring_color, "#778899");
         assert_eq!(saved.ring_colors.len(), 1);

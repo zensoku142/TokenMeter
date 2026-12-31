@@ -42,6 +42,7 @@ import { edgeFade, prepareRailReveal, railMotion, type Bounds } from '../railMot
 import {
   type Edge,
   type RingTarget,
+  foldedRail,
   horizontalRail,
   railDock,
   railLayout,
@@ -85,9 +86,23 @@ const topRail = computed(() => tasksAvailable && rail.value && edge.value === 't
 const surface = ref<HTMLElement>()
 const changing = ref(false)
 const scroll = ref<HTMLElement>()
-const shape = ref<number[][]>([])
+// 仅对已停靠的账户栏生效。带独立任务入口的顶部栏要保留它的交互区域。
+const autoFold = computed(() => rail.value && !!edge.value && !!prefs.value.ring_auto_fold && !topRail.value)
+const folded = ref(true)
+const folding = ref(false)
+const railBox = ref({ width: 0, height: 0 })
+const foldLayout = computed(() => {
+  const box = railBox.value
+  if (!autoFold.value || !folded.value || !box.width || changing.value) return
+  return foldedRail(box.width, box.height, edge.value, items.value.length, !!prefs.value.ring_fold_quota)
+})
+const shape = computed(() => {
+  const box = railBox.value
+  if (!rail.value || !box.width) return []
+  return foldLayout.value?.shape ?? railOutline(box.width, box.height, edge.value)
+})
 const railStyle = computed(() => {
-  const { padding, cell, gap } = railLayout(width.value, edge.value)
+  const { padding, cell, gap } = foldLayout.value ?? railLayout(width.value, edge.value)
   const outline = shape.value.map(([x, y]) => x * 100 + '% ' + y * 100 + '%').join(',')
   return {
     clipPath: 'polygon(' + outline + ')',
@@ -95,6 +110,7 @@ const railStyle = computed(() => {
     '--rail-padding': padding + 'px',
     '--rail-cell': cell + 'px',
     '--rail-gap': gap + 'px',
+    '--rail-inset': foldLayout.value ? foldLayout.value.inset + 'px' : undefined,
   }
 })
 // 细环和悬浮球的宽高差异很大，不能让切换样式覆盖另一种样式的停靠坐标。
@@ -145,6 +161,46 @@ function finishMotion() {
   motion?.finish()
   for (const run of revealRuns) run.cancel()
   revealRuns = []
+}
+
+let inside = false
+let detailsOpen = false
+let foldTimer = 0
+let foldRevision = 0
+
+function shouldFold() {
+  return !inside && !detailsOpen
+}
+
+async function updateFold() {
+  const root = surface.value
+  if (!root || !autoFold.value || changing.value || !railBox.value.width || hidden.value) return
+  if (folded.value === shouldFold()) return
+  const revision = ++foldRevision
+  // 动画期间先让出完整绘制区域，结束后再收紧原生命中区与磨砂层。
+  // 快速折返时由 CSS 从正在显示的中间帧反向过渡。
+  folding.value = !reducedMotion.value
+  if (folding.value) {
+    const box = railBox.value
+    const outline = railOutline(box.width, box.height, edge.value)
+    await invoke('apply_surface', { glass: false, outline }).catch(() => {})
+    if (revision !== foldRevision) return
+  }
+  // 原生轮廓就绪前，鼠标可能已折返，详情卡也可能刚刚显示。
+  folded.value = shouldFold()
+  await nextTick()
+  if (folding.value) await Promise.allSettled(root.getAnimations().map(a => a.finished))
+  if (revision !== foldRevision) return
+  folding.value = false
+  await applySurface(shape.value)
+}
+
+function scheduleFold() {
+  clearTimeout(foldTimer)
+  if (!autoFold.value || !shouldFold() || hidden.value) return
+  foldTimer = window.setTimeout(() => {
+    if (!origin && !lastMove) void updateFold()
+  }, 200)
 }
 
 async function transition(from: Rail, to: Rail, scale: number, reveal: boolean) {
@@ -213,6 +269,10 @@ async function resize() {
     while (pending) {
       pending = false
       finishMotion()
+      foldRevision++
+      folding.value = false
+      clearTimeout(foldTimer)
+      if (hidden.value || !rail.value) inside = detailsOpen = false
       if (hidden.value) {
         // 主面板和桌宠切换必须立即让位。仅托盘主动收起常驻细环时播放退场。
         if (railShown && rail.value && hiddenByTray.value && !expanded.value && nativeMaterial.value !== 'basic' &&
@@ -298,7 +358,8 @@ async function resize() {
           }
         }
         edge.value = target.edge
-        shape.value = railOutline(target.width / scale, target.height / scale, target.edge)
+        folded.value = shouldFold()
+        railBox.value = { width: target.width / scale, height: target.height / scale }
         lastPosition = target
         try {
           await applySurface(shape.value, [target.x, target.y, target.width, target.height])
@@ -312,13 +373,14 @@ async function resize() {
         const size = rail.value
           ? railSize(width.value, items.value.length + Number(topRail.value), edge.value)
           : { width: width.value, height: width.value }
-        shape.value = rail.value ? railOutline(size.width, size.height, edge.value) : []
+        folded.value = shouldFold()
+        railBox.value = size
         await win.setSize(new LogicalSize(size.width, size.height))
         if (!hidden.value && !pending) await applySurface(shape.value)
       }
       if (hidden.value || pending) continue
       // 基础背景不依赖遮罩动画，先保证细环能显示并接收悬停。
-      if (rail.value && !railShown && nativeMaterial.value !== 'basic' && !reducedMotion.value && surface.value?.animate) {
+      if (rail.value && !autoFold.value && !railShown && nativeMaterial.value !== 'basic' && !reducedMotion.value && surface.value?.animate) {
         await nextTick()
         if (surface.value && rail.value && !hidden.value && !pending && !reducedMotion.value)
           revealRuns = prepareRailReveal(surface.value, edge.value)
@@ -460,6 +522,7 @@ function hint(a?: Account) {
   ].join('\n')
 }
 let previewTimer = 0
+let previewButton: HTMLElement | undefined
 let retryTimer = 0
 let preparing = false
 let ready = false
@@ -467,6 +530,7 @@ let target: RingTarget | undefined
 function dismiss(immediate = true) {
   clearTimeout(previewTimer)
   clearTimeout(retryTimer)
+  previewButton = undefined
   target = undefined
   if (ready) void emitTo('ring-details', 'ring-target', immediate ? null : { id: '', top: 0 })
 }
@@ -492,22 +556,27 @@ function hover(event: PointerEvent, a?: Account) {
   if (changing.value || tasks.value?.locked) return
   tasks.value?.dismiss()
   if (!a || origin || event.buttons || hidden.value) return
+  const button = event.currentTarget as HTMLElement
+  if (previewButton === button) return
   clearTimeout(previewTimer)
   clearTimeout(retryTimer)
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  target = {
-    id: a.id,
-    // 竖排气泡以整行中点为锚，工作区限高时尖角仍指向原来的账户。
-    top: rect.top + rect.height / 2,
-    centerX: horizontalRail(edge.value) ? rect.left + rect.width / 2 : undefined,
-  }
+  previewButton = button
+  target = undefined
   previewTimer = window.setTimeout(() => {
-    if (!target || hidden.value) return
+    previewButton = undefined
+    // 展开时图标会从鼠标下方滑过。停留后再取最终锚点，避免弹错账户。
+    if (hidden.value || !button.isConnected || (autoFold.value && !button.matches(':hover'))) return
+    const rect = button.getBoundingClientRect()
+    target = {
+      id: a.id,
+      top: rect.top + rect.height / 2,
+      centerX: horizontalRail(edge.value) ? rect.left + rect.width / 2 : undefined,
+    }
     // 已显示或已离开就取消。冷启动慢、窗口被回收或消息丢失时只补发一次。
     retryTimer = window.setTimeout(preparePreview, 900)
     if (ready) deliverPreview()
     else void preparePreview()
-  }, 0)
+  }, autoFold.value && !detailsOpen ? 400 : 0)
 }
 function contextMenu() {
   tasks.value?.dismiss(true)
@@ -521,9 +590,17 @@ function enter() {
     dock = undefined
   }
 }
+function pointerEnter() {
+  inside = true
+  clearTimeout(foldTimer)
+  enter()
+  void updateFold()
+}
 function leave() {
+  inside = false
   if (rail.value) dismiss(false)
-  // 细环只吸附，不跟随悬浮球的移出隐藏设置。
+  scheduleFold()
+  // 悬浮球的移出隐藏与细环收展使用独立开关。
   if (rail.value || !prefs.value.edge_hide) return
   hideTimer = window.setTimeout(async () => {
     if (rail.value || hidden.value || !prefs.value.edge_hide || dragStart || dock) return
@@ -549,6 +626,7 @@ async function cancel(e: PointerEvent) {
   if (origin?.pointerId !== e.pointerId) return
   origin = undefined
   dragStart = undefined
+  scheduleFold()
   // 快速松手时读取窗口坐标的 IPC 可能尚未返回，提前吸附会把窗口拉回原位。
   const applied = lastMove
   if (!applied) return
@@ -570,6 +648,8 @@ function down(e: PointerEvent) {
   origin = e
 }
 function move(e: PointerEvent) {
+  // WebView 恢复显示时，指针已在图标上可能没有新的 pointerenter。
+  if (!inside && autoFold.value && !e.buttons) pointerEnter()
   if (!origin || origin.pointerId !== e.pointerId || !(e.buttons & 1)) return
   const dx = e.screenX - origin.screenX
   const dy = e.screenY - origin.screenY
@@ -626,10 +706,15 @@ onMounted(async () => {
     deliverPreview()
   })
   await listen<string>('ring-shown', ({ payload }) => {
+    detailsOpen = true
+    if (folded.value) void updateFold()
     if (target?.id === payload) clearTimeout(retryTimer)
   })
-  await listen('ring-closed', () => { ready = false })
-  watch([hidden, rail, width, edge], () => dismiss())
+  await listen('ring-closed', () => {
+    ready = detailsOpen = false
+    scheduleFold()
+  })
+  watch([hidden, rail, width, edge, autoFold], () => dismiss())
   await listen<Edge>('rail-dock', async ({ payload }) => {
     // 设置面板打开时悬浮窗处于隐藏状态，先保存停靠点，收起后再应用。
     const screen = await currentMonitor()
@@ -733,6 +818,8 @@ onMounted(async () => {
       () => prefs.value.glass,
       () => prefs.value.transparent,
       () => prefs.value.edge_hide,
+      () => prefs.value.ring_auto_fold,
+      () => prefs.value.ring_fold_quota,
     ],
     () => {
       enter()
@@ -743,6 +830,9 @@ onMounted(async () => {
   await resize()
 })
 onUnmounted(() => {
+  foldRevision++
+  clearTimeout(foldTimer)
+  clearTimeout(hideTimer)
   clearTimeout(settleTimer)
   clearTimeout(previewTimer)
   clearTimeout(retryTimer)
@@ -753,14 +843,15 @@ onUnmounted(() => {
   <div
     ref="surface"
     class="float"
-    :class="{ ball, rail, peak, changing, [edge]: rail }"
+    :class="{ ball, rail, peak, changing, folding, folded: !!foldLayout, 'auto-fold': autoFold,
+      'icons-only': foldLayout && !prefs.ring_fold_quota, [edge]: rail }"
     :style="rail ? railStyle : undefined"
     @pointerdown.capture="finishMotion"
     @pointerdown.left.self="down($event)"
     @pointerup.left="cancel"
     @lostpointercapture="cancel"
     @wheel="wheel"
-    @pointerenter="enter"
+    @pointerenter="pointerEnter"
     @pointerleave="leave"
     @pointermove="move"
     @pointercancel="cancel"
@@ -1039,6 +1130,30 @@ onUnmounted(() => {
   font-size:8px;
   line-height:1;
   font-weight:600;
+}
+/* 沿用 Agent HUD 的收展节奏。收起时只保留图标，或同时保留额度环。 */
+.rail.folded.right { padding-inline: calc(100% - var(--rail-cell) - var(--rail-inset)) var(--rail-inset); }
+.rail.folded.left { padding-inline: var(--rail-inset) calc(100% - var(--rail-cell) - var(--rail-inset)); }
+.rail.folded.top { padding-block: var(--rail-inset) calc(100vh - var(--rail-cell) - var(--rail-inset)); }
+.rail.folded.bottom { padding-block: calc(100vh - var(--rail-cell) - var(--rail-inset)) var(--rail-inset); }
+.rail.folded button { gap: 0; height: var(--rail-cell); }
+.rail.auto-fold .logo { --mark: min(20px, 48%); }
+.rail.icons-only .logo { --mark: var(--rail-cell); }
+.rail.icons-only .rings { opacity: 0; transform: scale(.5); }
+.rail.folded b, .rail.folded .emblem span, .rail.folded .emblem::after { opacity: 0; }
+.rail.folded b { max-height: 0; }
+.rail.folding {
+  --fold-time: 240ms cubic-bezier(.2, .8, .2, 1);
+  transition: clip-path var(--fold-time), padding var(--fold-time);
+}
+.rail.folding .rail-rim { visibility: hidden; }
+.rail.folding .float-items { transition: gap var(--fold-time); }
+.rail.folding .logo { transition: width var(--fold-time), height var(--fold-time); }
+.rail.folding button { transition: height var(--fold-time), width var(--fold-time), gap var(--fold-time); }
+.rail.folding .rings { transition: opacity var(--fold-time), transform var(--fold-time); }
+.rail.folding:not(.folded) b { max-height: 16px; }
+.rail.folding b, .rail.folding .emblem span, .rail.folding .emblem::after {
+  transition: opacity var(--fold-time), max-height var(--fold-time);
 }
 /* 转向时底板按同一坐标系裁剪，去掉旧滚动容器的横向或纵向裁切。 */
 /* 采用应用最终动效偏好，提前准备合成图层，避免第一次转向时才上传图标。 */

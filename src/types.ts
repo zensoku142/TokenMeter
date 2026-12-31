@@ -38,6 +38,8 @@ export interface Preferences extends Appearance {
   ring_colors?: Record<string, string>
   ring_segmented?: boolean
   ring_recent?: boolean
+  ring_auto_fold?: boolean
+  ring_fold_quota?: boolean
   ring_width: number
   floating: 'ball' | 'light_ring' | 'hidden'
   ball_reading?: DesktopReading

@@ -260,20 +260,20 @@ fn horizontal_rail(outline: &[[f64; 2]]) -> bool {
 }
 
 fn docked_rail(outline: &[[f64; 2]]) -> bool {
-    horizontal_rail(outline) || matches!(outline.first(), Some([_, 0.]))
+    horizontal_rail(outline) || matches!(outline, [[0., _], .., [0., _]] | [[1., _], .., [1., _]])
 }
 
 fn outline_points(width: i32, height: i32, outline: &[[f64; 2]], bubble: bool) -> Vec<POINT> {
     let horizontal = horizontal_rail(outline);
     let docked = !bubble && docked_rail(outline);
-    let anchor = if outline[0][0] == 1. { width } else { 0 };
-    let anchor_y = if outline[0][1] == 1. { height } else { 0 };
+    // 收起后的图标条只占窗口中间一段。闭合到实际端点，避免挡住两端的桌面。
+    let endpoint = |[x, y]: [f64; 2]| POINT {
+        x: (x * width as f64).round() as i32,
+        y: (y * height as f64).round() as i32,
+    };
     let mut points = Vec::with_capacity(outline.len() + 2);
     if docked {
-        points.push(POINT {
-            x: anchor,
-            y: anchor_y,
-        });
+        points.push(endpoint(outline[0]));
     }
     // GDI 只能整像素裁剪。非整数缩放时，贴边凹弧和气泡描边的抗锯齿会占到第二个物理像素。
     // 只放宽系统区域，磨砂和 WebView 仍按原始曲线绘制。
@@ -293,14 +293,14 @@ fn outline_points(width: i32, height: i32, outline: &[[f64; 2]], bubble: bool) -
         let toward_left = if bubble && horizontal {
             before_tip
         } else if docked && !horizontal {
-            anchor == width
+            outline[0][0] == 1.
         } else {
             x < 0.5
         };
         let toward_top = if bubble && !horizontal {
             before_tip
         } else if docked && horizontal {
-            anchor_y == height
+            outline[0][1] == 1.
         } else {
             y < 0.5
         };
@@ -310,10 +310,7 @@ fn outline_points(width: i32, height: i32, outline: &[[f64; 2]], bubble: bool) -
         });
     }
     if docked {
-        points.push(POINT {
-            x: if horizontal { width } else { anchor },
-            y: if horizontal { anchor_y } else { height },
-        });
+        points.push(endpoint(outline[outline.len() - 1]));
     }
     points
 }
@@ -758,7 +755,7 @@ mod tests {
     #[ignore = "需要 Windows 桌面和 WebView2，使用独立空白窗口检查转场和落位"]
     fn rail_transition_updates_bounds_clip_and_backdrop() {
         use tauri::Manager;
-        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, GetWindowRgn};
+        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, GetWindowRgn, PtInRegion};
 
         let profile = tempfile::tempdir().unwrap();
         let mut context = tauri::generate_context!();
@@ -825,6 +822,20 @@ mod tests {
             material
         );
         assert!(clipped() && BACKDROP.get().is_none());
+        // 同一个原生窗口收起时，图标外的空白应能直接点击桌面。
+        let folded = vec![[1., 0.3], [0.4, 0.34], [0.4, 0.66], [1., 0.7]];
+        assert_eq!(
+            apply_surface(rail.clone(), true, folded, None, None).unwrap(),
+            material
+        );
+        unsafe {
+            let rgn = CreateRectRgn(0, 0, 0, 0);
+            assert_ne!(GetWindowRgn(hwnd, rgn), 0);
+            assert_ne!(PtInRegion(rgn, 50, 103), 0);
+            assert_eq!(PtInRegion(rgn, 10, 103), 0);
+            assert_eq!(PtInRegion(rgn, 63, 20), 0);
+            DeleteObject(rgn);
+        }
         apply_surface(rail.clone(), true, vec![], None, None).unwrap();
         if glass {
             let bg = BACKDROP.get().unwrap();
@@ -853,6 +864,19 @@ mod tests {
         assert_eq!(horizontal.len(), side.len());
         assert_eq!((vertical[2].y, vertical[3].y), (38, 42));
         assert_eq!((horizontal[2].x, horizontal[3].x), (38, 42));
+    }
+
+    #[test]
+    fn folded_rail_only_intercepts_the_center_strip() {
+        let right = [[1., 0.3], [0.6, 0.34], [0.6, 0.66], [1., 0.7]];
+        let bottom = right.map(|[x, y]| [y, x]);
+        assert!(docked_rail(&right) && docked_rail(&bottom));
+        let side = outline_points(60, 400, &right, false);
+        let across = outline_points(400, 60, &bottom, false);
+        assert!(side.iter().all(|p| p.x >= 34 && (118..=282).contains(&p.y)));
+        assert!(across
+            .iter()
+            .all(|p| p.y >= 34 && (118..=282).contains(&p.x)));
     }
 
     #[test]
