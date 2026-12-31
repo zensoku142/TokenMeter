@@ -83,9 +83,9 @@ fn zcode(db: &Connection, source: &mut Source) -> rusqlite::Result<()> {
             Row {
                 provider: "zcode".into(),
                 session_tag: session_tag(&session),
-                session_key: tokscale::session_key("zcode", &session).into(),
+                session_key: collector::session_key("zcode", &session).into(),
                 project: project(&dir),
-                project_key: tokscale::project_key(&dir).into(),
+                project_key: collector::project_key(&dir).into(),
                 model: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 at: r.get(3)?,
                 input: r.get(4)?,
@@ -110,7 +110,7 @@ fn zcode(db: &Connection, source: &mut Source) -> rusqlite::Result<()> {
 }
 
 // 只定位时间和用量字段。借用原始切片，跳过工具及消息内容，不持久化 protobuf。
-fn varint(bytes: &mut &[u8]) -> Option<u64> {
+pub(super) fn varint(bytes: &mut &[u8]) -> Option<u64> {
     let mut value = 0;
     for shift in (0..64).step_by(7) {
         let (&b, rest) = bytes.split_first()?;
@@ -158,14 +158,14 @@ fn field(mut bytes: &[u8], key: u64) -> Option<Field<'_>> {
     }
     Some(Field::Missing)
 }
-fn bytes(data: &[u8], key: u64) -> Option<&[u8]> {
+pub(super) fn bytes(data: &[u8], key: u64) -> Option<&[u8]> {
     if let Field::Bytes(b) = field(data, key)? {
         Some(b)
     } else {
         None
     }
 }
-fn number(data: &[u8], key: u64, missing: Option<u64>) -> Option<u64> {
+pub(super) fn number(data: &[u8], key: u64, missing: Option<u64>) -> Option<u64> {
     match field(data, key)? {
         Field::Int(v) if v < 1 << 53 => Some(v),
         Field::Missing => missing,

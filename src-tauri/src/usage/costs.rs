@@ -251,8 +251,7 @@ pub async fn dashboard_export_costs(app: AppHandle, rows: Vec<Cost>) -> Result<b
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "需校验的定制版 CLI，使用合成日志"]
-    fn pinned_cli_multi_call_price_uses_individual_tiers() {
+    fn native_multi_call_price_uses_individual_tiers() {
         let home = tempfile::tempdir().unwrap();
         let id = "20000000-0000-0000-0000-000000000008";
         let dir = home.path().join("sessions");
@@ -287,7 +286,7 @@ mod tests {
             ..Default::default()
         };
         let costs = estimates(&mut state, &filter);
-        // CLI 已逐笔计价，不应再为合计跨阶梯重读整个平台的日志。
+        // 分组已逐笔计价，不应再为合计跨阶梯重读整个平台的日志。
         assert!(state.details.is_none());
         assert_eq!(costs.rows.len(), 1);
         assert_eq!(costs.rows[0].tokens, 300200);

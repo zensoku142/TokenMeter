@@ -231,8 +231,8 @@ fn repeated_rows_share_identifiers_but_switches_never_relabel_old_events() {
         let row = source.events[&format!("{session}:{n}")].clone();
         expected.push((
             row,
-            tokscale::session_key("claude", &session),
-            tokscale::project_key(&dir),
+            collector::session_key("claude", &session),
+            collector::project_key(&dir),
         ));
     }
     for (i, (r, key, project)) in expected.iter().enumerate() {

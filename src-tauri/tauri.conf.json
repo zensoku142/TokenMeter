@@ -3,7 +3,7 @@
   "productName": "TokenMeter",
   "identifier": "com.zensoku142.tokenmeter",
   "build": {
-    "beforeDevCommand": "node scripts/tokscale.mjs && npm run dev",
+    "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist/frontend"

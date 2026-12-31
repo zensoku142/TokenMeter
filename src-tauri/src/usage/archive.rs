@@ -28,16 +28,15 @@ fn scope(root: &Path, zone: &str) -> String {
         "{:x}",
         Sha256::digest(format!(
             "codex\0{}\0{zone}",
-            tokscale::project_key(&root.to_string_lossy())
+            collector::project_key(&root.to_string_lossy())
         ))
     )
 }
 
 type Observations<'a> = BTreeMap<&'a str, BTreeMap<String, (u64, usize)>>;
 
-fn observations(source: &tokscale::SourceData) -> Observations<'_> {
+fn observations(source: &collector::SourceData) -> Observations<'_> {
     let mut sessions = Observations::new();
-    // 定制版还可能读到留在目录中的 .jsonl.disabled 等改名副本，并给它另一把键。
     // 只用本次清单能核实的文件身份更新摘要，避免将临时副本作为新会话永久保留。
     let verified = source
         .stamps
@@ -48,7 +47,7 @@ fn observations(source: &tokscale::SourceData) -> Observations<'_> {
                 "zst" | "zstd" => Path::new(path.file_stem()?).file_stem()?.to_str()?,
                 _ => return None,
             };
-            Some(tokscale::session_key("codex", stem))
+            Some(collector::session_key("codex", stem))
         })
         .collect::<std::collections::HashSet<_>>();
     for g in &source.groups {
@@ -111,7 +110,7 @@ fn reconcile(db: &mut Connection, scope: &str, live: Observations<'_>) -> Result
 }
 
 pub(super) struct Capture {
-    source: Arc<tokscale::SourceData>,
+    source: Arc<collector::SourceData>,
     root: PathBuf,
     zone: String,
     id: u64,

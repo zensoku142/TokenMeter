@@ -59,12 +59,18 @@ jobs:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+
       - name: Install desktop dependencies
         run: npm ci
 
       - name: Check desktop sources and dependencies
         run: |
           npm run audit:desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run test:hub
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo fmt --manifest-path src-tauri/Cargo.toml --check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -116,7 +122,6 @@ jobs:
           npm ci --no-audit
           npm run package:mac
           cargo test --locked --manifest-path src-tauri/Cargo.toml
-          cargo test --locked --manifest-path src-tauri/Cargo.toml pinned_cli_panel_then_dashboard -- --ignored
       - name: Exercise packaged window and native dashboard with isolated usage
         run: node scripts/test-macos-dashboard.mjs
       - name: Check dashboard startup and device selection in WebKit

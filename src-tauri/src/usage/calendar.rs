@@ -5,7 +5,7 @@ use std::rc::Rc;
 use windows_sys::Win32::System::Time::{GetTimeZoneInformationForYear, TIME_ZONE_INFORMATION};
 
 #[derive(Default)]
-pub(super) struct Calendar {
+pub(in crate::usage) struct Calendar {
     year: Option<i32>,
     fixed: Option<FixedOffset>,
     date: Option<NaiveDate>,
@@ -33,7 +33,7 @@ fn no_transitions(_: i32) -> bool {
 }
 
 impl Calendar {
-    pub(super) fn at(&mut self, millis: i64) -> Option<(DateTime<Local>, Rc<str>)> {
+    pub(in crate::usage) fn at(&mut self, millis: i64) -> Option<(DateTime<Local>, Rc<str>)> {
         let utc = DateTime::from_timestamp_millis(millis)?;
         let year = utc.year();
         if self.year != Some(year) {
@@ -53,8 +53,8 @@ impl Calendar {
         Some((local, self.day.clone()))
     }
 
-    // CLI 的最后活动时间属于整个会话，不能把另一天的时间放到本日模型上。
-    pub(super) fn activity_at(&mut self, group: &super::tokscale::Group) -> i64 {
+    // 最后活动时间属于整个会话，不能把另一天的时间放到本日模型上。
+    pub(super) fn activity_at(&mut self, group: &super::collector::Group) -> i64 {
         self.at(group.last_active_ms)
             .filter(|(_, day)| day.as_ref() == group.day)
             .map_or(0, |_| group.last_active_ms)

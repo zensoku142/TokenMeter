@@ -171,7 +171,7 @@ npm run tauri -- dev
 
 Mac 版直接打开仪表盘，仅支持 Apple Silicon（M 系列芯片），范围为本机用量采集、同步、仪表盘和本机会话查看。Windows 的悬浮窗、账户服务、桌宠、明细导出和自动更新仍由 Windows 版提供。
 
-在 Mac 上安装 Xcode 命令行工具、ARM64 版 Rust stable 和 Node.js 24，在仓库根目录执行以下命令。首次构建会下载并校验 ARM64 版 [tokscale 固定版本](https://github.com/Javis603/token-monitor/blob/v0.111.0/scripts/vendor/tokscale.json)。
+在 Mac 上安装 Xcode 命令行工具、ARM64 版 Rust stable 和 Node.js 24，在仓库根目录执行以下命令。本机用量采集随主程序一起编译。
 
 ```sh
 npm ci
@@ -221,6 +221,6 @@ cargo test --manifest-path src-tauri/Cargo.toml packaged_host_roundtrip -- --ign
 
 TokenMeter 自有代码采用 [MIT License](LICENSE)。
 
-小窗和仪表盘的界面设计、部分文案与图标来自 [Token Monitor](third_party/token-monitor/README.md)。本机用量采集使用 [tokscale](third_party/tokscale/LICENSE)。感谢 Javis、Junho Yeo 和上游贡献者。
+小窗和仪表盘的界面设计、部分文案与图标来自 [Token Monitor](third_party/token-monitor/README.md)。本机用量采集由 TokenMeter 的 [Rust 读取器](src-tauri/src/usage/collector/mod.rs)完成，保留 [tokscale 兼容说明和离线价表来源](third_party/tokscale/README.md)。感谢 Javis、Junho Yeo 和上游贡献者。
 
 桌宠核心及默认角色、动画来源于 [LorisYounger/VPet](https://github.com/LorisYounger/VPet)，感谢上游作者及贡献者。核心采用 [Apache-2.0](third_party/VPet/LICENSE)；角色与动画版权归虚拟主播模拟器制作组所有，适用单独授权，不属于本项目的 MIT 授权范围。详见 [第三方声明](pet_host/THIRD_PARTY_NOTICES.md)。

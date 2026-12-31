@@ -153,7 +153,14 @@ pub(super) fn build_panel(state: &Scanner) -> Snapshot {
     let prices = &state.collected.prices;
     for (provider, source) in &state.collected.sources {
         for g in &source.groups {
-            let charge = pricing::charge(prices, provider, &g.model, &g.day, &g.stats, g.cli_cost);
+            let charge = pricing::charge(
+                prices,
+                provider,
+                &g.model,
+                &g.day,
+                &g.stats,
+                g.standard_cost,
+            );
             update_cell(&mut summary.days, &g.day, provider, |(parts, cost)| {
                 parts.add(true, &g.stats);
                 cost.merge(charge);

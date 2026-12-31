@@ -1,7 +1,4 @@
 {
-  "build": {
-    "beforeBuildCommand": "node scripts/tokscale.mjs && npm run build"
-  },
   "app": {
     "windows": [
       {
@@ -22,7 +19,6 @@
     "targets": ["app"],
     "icon": ["../site/assets/app-icon.png"],
     "resources": {
-      "../build/tokscale/tokscale": "tokscale",
       "../third_party/tokscale/LICENSE": "tokscale-LICENSE.txt",
       "../third_party/token-monitor/LICENSE": "token-monitor-LICENSE.txt"
     }

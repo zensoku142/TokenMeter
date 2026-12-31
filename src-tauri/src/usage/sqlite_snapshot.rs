@@ -1,4 +1,4 @@
-//! SQLite 即使只读打开也可能在原目录新建 WAL 旁文件。仅在一次 CLI 查询期间保留副本。
+//! SQLite 即使只读打开也可能在原目录新建 WAL 旁文件。仅在本轮采集期间保留副本。
 use super::*;
 
 type Stamps = BTreeMap<PathBuf, (u64, SystemTime)>;
@@ -6,7 +6,7 @@ const CHANGED: &str = "数据库正在更新";
 
 // OpenCode、ZCode 的第二个目录分别是旧消息文件和项目日志，不能递归扫描整个应用数据目录。
 pub(super) fn database_dir(client: &str, index: usize) -> bool {
-    client == "antigravity-cli" || (index == 0 && matches!(client, "opencode" | "zcode"))
+    client == "antigravity" || (index == 0 && matches!(client, "opencode" | "zcode"))
 }
 
 pub(super) fn inventory(client: &str, dir: &Path, stamps: &mut Stamps) -> Result<()> {
@@ -40,29 +40,22 @@ pub(super) fn inventory(client: &str, dir: &Path, stamps: &mut Stamps) -> Result
     Ok(())
 }
 
-pub(super) fn stage(
+pub(super) struct Copies {
+    _home: TempDir,
+    pub files: BTreeMap<PathBuf, PathBuf>,
+}
+
+pub(super) fn copy_databases(
     client: &str,
     dirs: &[PathBuf],
-    scanned: Option<&Stamps>,
-) -> Result<Option<TempDir>> {
+    stamps: &Stamps,
+) -> Result<Option<Copies>> {
     if !database_dir(client, 0) {
         return Ok(None);
     }
-    let fresh;
-    let stamps = match scanned {
-        Some(stamps) => stamps,
-        None => {
-            fresh = super::inventory(client, dirs)?;
-            &fresh
-        }
-    };
     let home = tempfile::tempdir().map_err(|_| "数据库临时目录不可用")?;
-    let target = home.path().join(match client {
-        "zcode" => ".zcode/cli/db",
-        "opencode" => "opencode",
-        _ => "antigravity",
-    });
-    let mut db_paths = Vec::new();
+    let target = home.path().to_path_buf();
+    let mut files = BTreeMap::new();
     for (path, &(size, modified)) in stamps {
         let Some(i) = dirs.iter().position(|dir| path.parent() == Some(dir)) else {
             continue;
@@ -70,7 +63,7 @@ pub(super) fn stage(
         if !database_dir(client, i) || size == 0 {
             continue;
         }
-        let folder = if client == "antigravity-cli" {
+        let folder = if client == "antigravity" {
             target.join(i.to_string())
         } else {
             target.clone()
@@ -90,35 +83,26 @@ pub(super) fn stage(
             .extension()
             .is_some_and(|ext| ext == "db" || ext == "sqlite")
         {
-            db_paths.push(dest);
+            files.insert(path.clone(), dest);
         }
     }
     // 整组完成后再比对，避免复制期间发生检查点或 WAL 轮换，拼出错误读数。
     if super::inventory(client, dirs)? != *stamps {
         return Err(CHANGED);
     }
-    if matches!(client, "antigravity-cli" | "zcode") {
-        for path in &db_paths {
+    if matches!(client, "antigravity" | "zcode") {
+        for path in files.values() {
             let db = database::open_readonly(path, false).map_err(|_| "数据库不可读")?;
             if client == "zcode" {
-                // 旧库缺少这些列时 CLI 会静默返回零，交给原有的已完成请求读取器。
+                // 缺少这些字段的是旧库，继续只读已完成的请求。
                 db.prepare("SELECT m.turn_id,m.agent,m.mode,s.path FROM model_usage m LEFT JOIN session s ON s.id=m.session_id LIMIT 0")
                     .map_err(|_| "旧版用量库")?;
             } else {
-                // 缺 step_type 时定制版会把生成时间误定为副本的修改日。
+                // 缺少步骤类型时，优先按原有时间字段回读，不能用数据库副本的修改时间代替。
                 db.prepare("SELECT step_type FROM steps LIMIT 0")
                     .map_err(|_| "数据库缺少步骤时间关联")?;
             }
         }
     }
-    // 定制版只在固定的 .zcode/cli/db 中识别 SQLite，OpenCode 则必须单列 opencodeDbPaths。
-    let settings = match client {
-        "opencode" => {
-            serde_json::json!({"opencodeDbPaths": db_paths, "extraScanPaths": {"opencode": &dirs[1..]}})
-        }
-        "zcode" => serde_json::json!({"extraScanPaths": {"zcode": &dirs[1..]}}),
-        _ => serde_json::json!({"extraScanPaths": {(client): [target]}}),
-    };
-    write_settings(home.path(), settings)?;
-    Ok(Some(home))
+    Ok(Some(Copies { _home: home, files }))
 }

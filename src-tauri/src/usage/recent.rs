@@ -63,7 +63,7 @@ fn local_usage(state: &Scanner, provider: &str, today: chrono::NaiveDate) -> Opt
         add(&date, row.total, pricing::request(prices, row, &date));
     }
     for (client, g) in filter.groups(state) {
-        let cost = pricing::charge(prices, client, &g.model, &g.day, &g.stats, g.cli_cost);
+        let cost = pricing::charge(prices, client, &g.model, &g.day, &g.stats, g.standard_cost);
         add(&g.day, g.stats.total, cost);
     }
     (usage.month > 0).then_some(usage)
@@ -259,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn usage_keeps_known_cli_costs_and_counts_unpriced_tokens() {
+    fn usage_keeps_known_standard_costs_and_counts_unpriced_tokens() {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
         let mut state = Scanner {
             last_scan: today
@@ -270,9 +270,9 @@ mod tests {
                 .timestamp(),
             ..Default::default()
         };
-        let group = |day: &str, total, cost| tokscale::Group {
+        let group = |day: &str, total, cost| collector::Group {
             day: day.into(),
-            cli_cost: cost,
+            standard_cost: cost,
             model: "unknown-local-model".into(),
             stats: Totals {
                 input: total,
@@ -291,7 +291,7 @@ mod tests {
         };
         state.collected.sources.insert(
             "claude".into(),
-            tokscale::test_source(vec![
+            collector::test_source(vec![
                 group("2026-11-30", 100, Some(50.)),
                 group("2026-12-01", 200, Some(2.)),
                 group("2026-12-10", 300, Some(1.25)),
@@ -353,7 +353,7 @@ mod tests {
             state.rows.push(Arc::new(Row {
                 provider: source.into(),
                 at: at + day * 86400000,
-                session_key: tokscale::session_key(source, id).into(),
+                session_key: collector::session_key(source, id).into(),
                 project: format!("secret-{day}"),
                 model: "private".into(),
                 input: n,

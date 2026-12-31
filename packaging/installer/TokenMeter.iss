@@ -40,12 +40,13 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 
 [Files]
-; 主程序及固定版本的离线采集工具，保留旧版数据目录和独立扩展。
+; 本机采集已内置。保留离线价表的来源许可、原有数据目录和独立扩展。
 Source: "..\..\dist\TokenMeter\TokenMeter.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\dist\TokenMeter\tokscale.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\TokenMeter\tokscale-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
+; 旧版安装器放入的外部采集工具，覆盖安装时只移除这个文件。
+Type: files; Name: "{app}\tokscale.exe"
 ; 旧试用包误带入了第三方 ICU。普通覆盖安装不会删除遗留 DLL，必须清理这些精确路径，不能触碰 data。
 Type: files; Name: "{app}\_internal\icuuc.dll"
 Type: files; Name: "{app}\_internal\icuin.dll"

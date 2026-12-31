@@ -12,13 +12,13 @@ use std::{
 };
 use walkdir::WalkDir;
 pub mod archive;
+mod collector;
 mod database;
 pub mod pricing;
 #[cfg(windows)]
 pub mod rate;
 pub mod report;
 pub(crate) mod sources;
-mod tokscale;
 mod workbuddy;
 const MAX_LINE: u64 = 2 * 1024 * 1024;
 
@@ -43,12 +43,7 @@ pub async fn widget_sources(
         .cloned()
         .ok_or("采集目录不可用")?;
     tauri::async_runtime::spawn_blocking(move || {
-        let tool = if client == "antigravity" {
-            "antigravity-cli"
-        } else {
-            &client
-        };
-        let sources = tokscale::folders(tool, &root)
+        let sources = collector::folders(&client, &root)
             .into_iter()
             .filter_map(|path| {
                 let relative = path.strip_prefix(&root).ok()?.to_str()?;
@@ -288,7 +283,7 @@ impl Source {
             self.session_key = if Path::new(id).is_absolute() {
                 Arc::default()
             } else {
-                tokscale::session_key(provider, id).into()
+                collector::session_key(provider, id).into()
             };
         }
     }
@@ -348,7 +343,7 @@ impl Source {
                             self.set_session(provider, session)
                         }
                         self.project = project(text(&p["cwd"]));
-                        self.project_key = tokscale::project_key(text(&p["cwd"])).into();
+                        self.project_key = collector::project_key(text(&p["cwd"])).into();
                         return Some(());
                     }
                     "turn_context" => {
@@ -415,7 +410,7 @@ impl Source {
                 }
                 if let Some(dir) = record["cwd"].as_str() {
                     self.project = project(dir);
-                    let key = tokscale::project_key(dir);
+                    let key = collector::project_key(dir);
                     if self.project_key.as_ref() != key {
                         self.project_key = key.into();
                     }
@@ -548,14 +543,14 @@ impl Source {
             if old.created != signature.created
                 || size <= old.size
                 || self.boundary.is_none_or(|digest| {
-                    tokscale::boundary(&mut file, old.size).ok() != Some(digest)
+                    collector::boundary(&mut file, old.size).ok() != Some(digest)
                 })
             {
                 *self = Self::for_file(path);
             }
         }
         self.lagging_entry = lagging_entry;
-        self.boundary = tokscale::boundary(&mut file, size).ok();
+        self.boundary = collector::boundary(&mut file, size).ok();
         file.seek(SeekFrom::Start(self.offset)).map_err(|_| ())?;
         self.read_lines(
             provider,
@@ -630,8 +625,8 @@ pub struct Scanner {
     archived_snapshot: Option<u64>,
     // 时间用于显示和判断新鲜度。同秒修改、未变重查都不能靠时间识别内容。
     snapshot_id: u64,
-    // CLI 只提供分组，绝不将分组伪装成可翻页的请求。
-    collected: tokscale::Snapshot,
+    // 采集分组与逐笔明细分开，不能将分组当作可翻页的请求。
+    collected: collector::Snapshot,
     details: Option<Box<Scanner>>,
     details_stale: bool,
     detail_deadline: Option<std::time::Instant>,

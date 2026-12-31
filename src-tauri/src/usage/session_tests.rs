@@ -11,7 +11,7 @@ fn session_index_matches_full_manifest_and_ordered_group_scan() {
         let mut keys = vec![];
         for i in 0..11 {
             let id = format!("00000000-0000-4000-8000-{i:012}");
-            keys.push(tokscale::session_key(client, &id));
+            keys.push(collector::session_key(client, &id));
             for dir in ["b", "a"] {
                 for suffix in ["jsonl", "jsonl.zst", "json", "jsonl.disabled"] {
                     let path = PathBuf::from(format!("{dir}/{id}.{suffix}"));
@@ -34,7 +34,7 @@ fn session_index_matches_full_manifest_and_ordered_group_scan() {
                 .iter()
                 .filter(|(path, _)| {
                     path.extension().unwrap() == "jsonl"
-                        && tokscale::session_key(
+                        && collector::session_key(
                             client,
                             path.file_stem().unwrap().to_str().unwrap(),
                         ) == *key
@@ -109,7 +109,7 @@ fn claude_blocks_merge_tools_without_splitting_on_tool_results_or_instructions()
     scanner.scan(&BTreeMap::from([("claude".into(), temp.path().into())]));
     let filter = Filter {
         provider: "claude".into(),
-        session_key: tokscale::session_key("claude", "fixture"),
+        session_key: collector::session_key("claude", "fixture"),
         end: "2026-12-11".into(),
         record_page: Some(0),
         ..Default::default()
@@ -230,7 +230,7 @@ fn scan(root: &Path) -> (Scanner, Filter) {
     scanner.scan(&BTreeMap::from([("codex".into(), root.to_owned())]));
     let filter = Filter {
         provider: "codex".into(),
-        session_key: tokscale::session_key("codex", "fixture"),
+        session_key: collector::session_key("codex", "fixture"),
         end: "2026-12-11".into(),
         record_page: Some(0),
         minutes: Some(false),

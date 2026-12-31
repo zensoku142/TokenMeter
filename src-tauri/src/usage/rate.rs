@@ -43,7 +43,7 @@ struct Sample {
     recent: bool,
 }
 
-fn counters<'a>(groups: impl Iterator<Item = &'a tokscale::Group>) -> Counters {
+fn counters<'a>(groups: impl Iterator<Item = &'a collector::Group>) -> Counters {
     let mut result = Counters::new();
     for g in groups {
         let session = g.rate_key.as_ref().unwrap_or(&g.session);
@@ -354,7 +354,7 @@ fn watch_folders(client: &str, root: &Path) -> Vec<PathBuf> {
         // 数据库与 WAL 文件会被替换，监听所在目录。只观察扫描器支持的子目录。
         "zcode" => vec![root.join("cli/db"), root.join("db"), root.join("projects")],
         "opencode" => vec![root.to_owned()],
-        _ => tokscale::folders(client, root),
+        _ => collector::folders(client, root),
     }
 }
 
@@ -368,39 +368,21 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
     let scanner = app.state::<report::SharedScanner>();
     let mut day = Local::now().date_naive().to_string();
     let mut sources = Vec::new();
-    for (provider, client) in [
-        ("codex", "codex"),
-        ("claude", "claude"),
-        ("antigravity", "antigravity-cli"),
-        ("gemini", "gemini"),
-        ("zcode", "zcode"),
-        ("opencode", "opencode"),
-        ("dsh", "dsh"),
-        ("workbuddy", "workbuddy"),
-    ] {
+    for provider in collector::CLIENTS {
         let Some(root) = roots.get(provider).filter(|p| p.is_absolute()) else {
             continue;
         };
-        let watches: Vec<_> = watch_folders(client, root)
+        let watches: Vec<_> = watch_folders(provider, root)
             .into_iter()
             .map(|dir| (Watch::new(&dir), dir))
             .collect();
-        let timed = matches!(client, "codex" | "claude" | "antigravity-cli");
-        sources.push((
-            provider,
-            client,
-            root.clone(),
-            watches,
-            Counters::new(),
-            0,
-            timed,
-        ));
+        let timed = matches!(provider, "codex" | "claude" | "antigravity");
+        sources.push((provider, root.clone(), watches, Counters::new(), 0, timed));
     }
     if sources.is_empty() {
         return;
     }
     let mut fallback = Scanner::default();
-    let mut verified = None;
     let mut last_check = std::time::Instant::now();
     let mut timing = false;
     while current() {
@@ -418,7 +400,7 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
                 }
                 let started = Utc::now().timestamp_millis();
                 let mut initial = Vec::new();
-                for (provider, _, root, _, baseline, since, timed) in &mut sources {
+                for (provider, root, _, baseline, since, timed) in &mut sources {
                     *since = started;
                     baseline.clear();
                     if !*timed || state.scanned_roots.get(*provider) != Some(root) {
@@ -448,9 +430,8 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
                 drop(state);
                 publish(app, &active, Some(&initial), false);
             } else {
-                verified = None;
                 fallback = Scanner::default();
-                for (_, _, _, _, baseline, _, _) in &mut sources {
+                for (_, _, _, baseline, _, _) in &mut sources {
                     baseline.clear();
                 }
             }
@@ -461,7 +442,7 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
         if retry {
             last_check = std::time::Instant::now();
         }
-        for (provider, client, root, watches, previous, since, timed) in &mut sources {
+        for (provider, root, watches, previous, since, timed) in &mut sources {
             // 全部重新布防，不能因第一个目录有变化而跳过后续目录。
             let mut changed = false;
             for (watch, path) in watches {
@@ -488,12 +469,9 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
                 continue;
             }
             if let Some(source) = state.collected.sources.get(*provider).cloned() {
-                let zone = state.collected.zone.clone();
                 drop(state);
-                // 子进程和数据库副本只占对应来源的缓存目录，不阻塞面板或会话查询。
-                let Ok(groups) =
-                    source.rate_window(&mut verified, client, &zone, &day, &needs_rate)
-                else {
+                // 增量读取和数据库快照在锁外执行，不阻塞面板或会话查询。
+                let Ok(groups) = source.rate_window(provider, &day, &needs_rate) else {
                     continue;
                 };
                 if !needs_rate()
@@ -728,8 +706,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "固定版 CLI，隔离目录的同日增量与文件通知"]
-    fn pinned_cli_new_output_has_matched_counters() {
+    fn native_new_output_has_matched_counters() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("sessions");
         fs::create_dir(&root).unwrap();
@@ -764,15 +741,10 @@ mod tests {
             file.flush().unwrap();
         };
         append(&mut file, 0, 2000, 1);
-        let mut snapshot = tokscale::Snapshot::default();
+        let mut snapshot = collector::Snapshot::default();
         let roots = BTreeMap::from([("codex".into(), home.path().to_owned())]);
         snapshot
-            .refresh(
-                &roots,
-                "Asia/Shanghai".into(),
-                &|| true,
-                tokscale::binary().unwrap(),
-            )
+            .refresh(&roots, "Asia/Shanghai".into(), &|| true)
             .unwrap();
         let source = &snapshot.sources["codex"];
         let before = counters(source.groups.iter());
@@ -783,9 +755,7 @@ mod tests {
         assert_eq!(unsafe { WaitForSingleObject(watch.0, 2000) }, WAIT_OBJECT_0);
         assert!(watch.changed());
         assert!(!watch.changed());
-        let groups = source
-            .rate_window(&mut None, "codex", "Asia/Shanghai", "2026-12-10", &|| true)
-            .unwrap();
+        let groups = source.rate_window("codex", "2026-12-10", &|| true).unwrap();
         let after = counters(groups.iter());
         let (key, &b) = after.iter().next().unwrap();
         let a = before[key];

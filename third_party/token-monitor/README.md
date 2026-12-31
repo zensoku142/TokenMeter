@@ -10,4 +10,4 @@
 - [服务状态提供方数据](src/electron/serviceStatusProviders.json) 是 [原生状态检查](../../src-tauri/src/service_status.rs) 的编译期输入。
 - 现有界面设计、译文、配色、部分样式和兼容行为沿用上述来源。译文见 [主页](../../src/widget/labels.ts)、[设置](../../src/widget/settingsLabels.json) 与 [仪表盘](../../src/dashboard/labels.json)。应用内许可页继续展示原始说明。
 
-同步服务和本机日志采集器的来源分别见 [同步服务说明](../../sync-hub/README.md) 与 [采集器许可](../tokscale/LICENSE)。
+自托管同步服务和本机采集由 TokenMeter 实现。保留的协议与价格数据见[同步服务说明](../../sync-hub/README.md)和[采集兼容说明](../tokscale/README.md)。

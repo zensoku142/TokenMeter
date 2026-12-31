@@ -261,7 +261,7 @@ def main() -> None:
         subprocess.run([npm, "run", "tauri", "--", "build", "--no-bundle", "--", "--locked"], cwd=ROOT, check=True)
         app.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "src-tauri/target/release/TokenMeter.exe", app)
-        subprocess.run(["node", "scripts/tokscale.mjs", "--distribute"], cwd=ROOT, check=True)
+        shutil.copy2(ROOT / "third_party/tokscale/LICENSE", app.parent / "tokscale-LICENSE.txt")
         if args.with_vpet:
             build_pet_pack()
     if args.stage == "smoke":

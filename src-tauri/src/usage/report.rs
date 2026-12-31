@@ -20,7 +20,7 @@ pub use scan::SharedScanner;
 use scan::{panel_usage, scan_roots};
 
 #[path = "calendar.rs"]
-mod calendar;
+pub(super) mod calendar;
 use calendar::Calendar;
 
 #[path = "session.rs"]
@@ -208,7 +208,7 @@ pub struct Report {
     records: Vec<Row>,
 }
 
-// 按笔（或已校准的 CLI 分组）拆分，避免一笔异常缓存侵占另一笔的普通输入。
+// 按笔（或已校准的分组）拆分，避免一笔异常缓存侵占另一笔的普通输入。
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Parts {
     input: u64,
@@ -242,7 +242,7 @@ impl Parts {
         }
         self.output += output;
         let available = total - output;
-        // CLI 输入已按不含缓存的分量校准。仅旧 ZCode 回退库仍可能无法核实缓存是否重叠。
+        // 分组输入已按不含缓存的分量校准。仅旧 ZCode 回退库仍可能无法核实缓存是否重叠。
         if input > available
             || read > input
             || write > input - read
@@ -374,7 +374,7 @@ impl Filter {
     fn groups<'a>(
         &'a self,
         scanner: &'a Scanner,
-    ) -> impl Iterator<Item = (&'a str, &'a tokscale::Group)> {
+    ) -> impl Iterator<Item = (&'a str, &'a collector::Group)> {
         let project = self.project.trim().to_lowercase();
         scanner
             .collected
@@ -572,7 +572,7 @@ fn aggregate(scanner: &Scanner, filter: &Filter, mut indices: Option<&mut Vec<us
             &g.model,
             &g.day,
             &totals,
-            g.cli_cost,
+            g.standard_cost,
         );
         report.include(
             filter,
@@ -600,10 +600,10 @@ fn aggregate(scanner: &Scanner, filter: &Filter, mut indices: Option<&mut Vec<us
     report
 }
 
-// 借用两种来源的维度。逐笔请求与 CLI 分组共用一套汇总，只有真实请求能进入分钟图和明细。
+// 借用两种来源的维度。逐笔请求与采集分组共用一套汇总，只有真实请求能进入分钟图和明细。
 enum Contribution<'a> {
     Request(&'a Row),
-    Group(&'a str, &'a tokscale::Group, i64),
+    Group(&'a str, &'a collector::Group, i64),
 }
 
 impl Report {
@@ -942,7 +942,7 @@ impl Harness {
         if summary
             .collectors
             .get("dsh")
-            .is_some_and(|s| s == "tokscale")
+            .is_some_and(|s| s == collector::GROUPED_TAG)
         {
             summary
                 .collectors
@@ -1191,7 +1191,7 @@ fn check_range(start: &str, end: &str) -> Result<(), String> {
     Ok(())
 }
 
-// 只从本机已去重的日志和定制 CLI 取数。账户额度、账单、其它设备及本机项目/会话不参与上传。
+// 只从本机已去重的日志和采集分组取数。账户额度、账单、其它设备及本机项目/会话不参与上传。
 pub(crate) async fn sync_days(
     scanner: SharedScanner,
     store: crate::settings::Shared,
@@ -1201,7 +1201,7 @@ pub(crate) async fn sync_days(
 ) -> Result<(u64, Option<crate::device_sync::protocol::Days>), String> {
     use crate::device_sync::protocol::{Amount, Days};
     with_dashboard(scanner, store, force, false, move |state, _| {
-        // DSH 与 OpenCode 没有后备的完整读取器，不能在 CLI 失败时用零覆盖已发布的用量。
+        // DSH 与 OpenCode 没有后备的完整读取器，不能在采集失败时用零覆盖已发布的用量。
         if state.errors != 0
             || ["dsh", "opencode"]
                 .iter()
@@ -1238,7 +1238,7 @@ pub(crate) async fn sync_days(
             });
         };
         for (client, g) in filter.groups(state) {
-            let cost = pricing::charge(prices, client, &g.model, &g.day, &g.stats, g.cli_cost);
+            let cost = pricing::charge(prices, client, &g.model, &g.day, &g.stats, g.standard_cost);
             record(&g.day, client, &g.model, &g.stats, cost, true);
         }
         for (_, row, _, day) in filter.matching(state) {

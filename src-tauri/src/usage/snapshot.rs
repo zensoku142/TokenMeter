@@ -84,7 +84,7 @@ pub(super) fn build(state: &Scanner, recent: Option<recent::Selection>) -> Snaps
             let t = &g.stats;
             let mut parts = Parts::default();
             parts.add(true, t);
-            let cost = pricing::charge(prices, provider, &g.model, &g.day, t, g.cli_cost);
+            let cost = pricing::charge(prices, provider, &g.model, &g.day, t, g.standard_cost);
             groups.push(Group {
                 day: g.day.clone(),
                 provider: provider.clone(),
@@ -152,7 +152,7 @@ pub(super) fn build(state: &Scanner, recent: Option<recent::Selection>) -> Snaps
                 g.project = state
                     .collected
                     .labels
-                    .get(&tokscale::project_key(dir))
+                    .get(&collector::project_key(dir))
                     .cloned()
                     .unwrap_or_else(|| project(dir));
             }
@@ -269,7 +269,7 @@ fn agent_parent(source: &Value) -> Option<String> {
     source
         .pointer("/subagent/thread_spawn/parent_thread_id")
         .and_then(Value::as_str)
-        .map(|id| tokscale::session_key("codex", id))
+        .map(|id| collector::session_key("codex", id))
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -464,7 +464,7 @@ fn codex_details(
         return;
     }
 
-    let cli = state
+    let collected = state
         .collected
         .sources
         .get("codex")
@@ -488,14 +488,14 @@ fn codex_details(
     // 同一会话可能既有明文又有压缩或归档副本。按上游顺序选择一份，避免旧副本覆盖当前状态。
     let mut files = BTreeMap::new();
     let mut verified = BTreeSet::new();
-    for (path, modified, native_id) in cli.chain(fallback) {
+    for (path, modified, native_id) in collected.chain(fallback) {
         let Ok(relative) = path.strip_prefix(root) else {
             continue;
         };
         let Some(id) = session_file(relative) else {
             continue;
         };
-        let key = tokscale::session_key("codex", id);
+        let key = collector::session_key("codex", id);
         if native_id.is_some_and(|native| native != id) || !known.contains(key.as_str()) {
             continue;
         }
@@ -510,7 +510,7 @@ fn codex_details(
     }
     for (id, name) in activity::session_titles(root) {
         if files.contains_key(id.as_str()) {
-            let key = tokscale::session_key("codex", &id);
+            let key = collector::session_key("codex", &id);
             if let Some(name) = title(&name) {
                 titles.insert(key, name);
             } else {
@@ -524,7 +524,7 @@ fn codex_details(
     for (id, (plain, current, modified, relative)) in files {
         if !current {
             // 刚归档的日志仍可能带有十分钟内的用量，不能继续点亮实时连线。
-            live.entry(tokscale::session_key("codex", id))
+            live.entry(collector::session_key("codex", id))
                 .or_default()
                 .archived = Some(true);
             continue;
@@ -532,7 +532,7 @@ fn codex_details(
         if !plain || !modified.elapsed().is_ok_and(|age| age.as_secs() <= 1800) {
             continue;
         }
-        let key = tokscale::session_key("codex", id);
+        let key = collector::session_key("codex", id);
         if live.get(&key).is_some_and(|s| s.session_kind.is_some()) {
             continue;
         }
@@ -589,7 +589,7 @@ fn apply_thread_metadata(
     titles: &mut BTreeMap<String, String>,
     live: &mut BTreeMap<String, SessionStatus>,
 ) {
-    let key = tokscale::session_key("codex", id);
+    let key = collector::session_key("codex", id);
     let get = |field: &str| row.get::<_, String>(field).unwrap_or_default();
     let source = serde_json::from_str::<Value>(&get("source")).unwrap_or_default();
     let kind = get("thread_source").trim().to_ascii_lowercase();
@@ -1127,7 +1127,7 @@ mod tests {
         let roots = BTreeMap::from([("workbuddy".into(), root.to_owned())]);
         scanner.scan(&roots);
         let snap = build(&scanner, None);
-        let id = tokscale::session_key("workbuddy", "a");
+        let id = collector::session_key("workbuddy", "a");
         assert_eq!(snap.groups.len(), 2);
         assert_eq!(snap.titles.len(), 1);
         assert_eq!(snap.titles[&id], "Weekly report");
@@ -1150,8 +1150,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "仅使用固定版 CLI 和隔离的 WorkBuddy 合成会话"]
-    fn pinned_cli_workbuddy_projects_and_details_agree() {
+    fn native_workbuddy_projects_and_details_agree() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let logs = root.join("projects/demo");
@@ -1172,7 +1171,7 @@ mod tests {
         assert_eq!(snap.groups.len(), 1);
         let g = &snap.groups[0];
         assert_eq!(g.project, "Example");
-        assert_eq!(g.session, tokscale::session_key("workbuddy", "session-1"));
+        assert_eq!(g.session, collector::session_key("workbuddy", "session-1"));
         assert_eq!(g.model, "deepseek-v4.1-flash");
         assert_eq!(
             (
@@ -1197,7 +1196,7 @@ mod tests {
         let mut state = collector_tests::grouped_scanner(3, 12);
         let source = Arc::make_mut(state.collected.sources.get_mut("codex").unwrap());
         let first = &mut source.groups[0];
-        first.cli_cost = Some(1.25);
+        first.standard_cost = Some(1.25);
         source.activity.insert(first.day.clone(), (3, Some(1500)));
         for provider in ["zcode", "claude", "codex"] {
             state.rows.push(Arc::new(Row {
@@ -1228,8 +1227,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "用独立的中文目录和定制版 CLI 验证小窗与仪表盘复用同一轮采集"]
-    fn pinned_cli_panel_then_dashboard_reuses_scan_and_keeps_session_details() {
+    fn native_panel_then_dashboard_reuses_scan_and_keeps_session_details() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("迁移目录 Codex");
         collector_tests::sample(&root, 1, 3);
@@ -1256,7 +1254,7 @@ mod tests {
         let scan = scanner.lock().unwrap().collected.finished.unwrap();
         assert_eq!(
             scanner.lock().unwrap().collected.status()["codex"],
-            "tokscale"
+            collector::GROUPED_TAG
         );
         assert!(panel.summary_only && panel.groups.iter().all(|g| g.session.is_empty()));
         assert!(Arc::ptr_eq(&panel.groups, &read("main", false).groups));
@@ -1409,8 +1407,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "使用固定版 CLI 和隔离的跨日 Codex 日志"]
-    fn pinned_cli_speed_matches_minute_details() {
+    fn native_speed_matches_minute_details() {
         let home = tempfile::tempdir().unwrap();
         collector_tests::sample(home.path(), 1, 53);
         let mut scanner = Scanner::default();
@@ -1472,8 +1469,8 @@ mod tests {
                 at: 1_798_000_000_000,
                 provider: "codex".into(),
                 project: project(dir),
-                project_key: tokscale::project_key(dir).into(),
-                session_key: tokscale::session_key("codex", dir).into(),
+                project_key: collector::project_key(dir).into(),
+                session_key: collector::session_key("codex", dir).into(),
                 input: tokens,
                 total: tokens,
                 ..Default::default()
@@ -1597,7 +1594,7 @@ mod tests {
         scanner.scan(&BTreeMap::from([("codex".into(), home.to_owned())]));
         assert!(scanner.collected.sources.is_empty());
         let snapshot = build(&scanner, None);
-        let key = |id| tokscale::session_key("codex", id);
+        let key = |id| collector::session_key("codex", id);
         assert_eq!(snapshot.issues, 1);
         assert_eq!(snapshot.titles.len(), 2);
         assert_eq!(snapshot.titles[&key(THREAD)], "生成标题");
@@ -1650,7 +1647,7 @@ mod tests {
         let mut titles = BTreeMap::new();
         let mut live = BTreeMap::new();
         codex_metadata(root, &ids, &mut titles, &mut live);
-        let key = |id| tokscale::session_key("codex", id);
+        let key = |id| collector::session_key("codex", id);
         assert_eq!(titles.len(), 2);
         assert_eq!(titles[&key("k001")], "keep");
         assert_eq!(titles[&key("k403")], "fallback");
@@ -1674,7 +1671,7 @@ mod tests {
         let mut titles = BTreeMap::new();
         let mut live = BTreeMap::new();
         codex_metadata(dir.path(), &["a", "b", "c"], &mut titles, &mut live);
-        let key = |id| tokscale::session_key("codex", id);
+        let key = |id| collector::session_key("codex", id);
         assert_eq!(titles.len(), 1);
         assert_eq!(titles[&key("a")], "示例名称");
         assert_eq!(live[&key("a")].reasoning_effort.as_deref(), Some("high"));
@@ -1745,7 +1742,7 @@ mod tests {
         let mut scanner = Scanner::default();
         scanner.scan(&BTreeMap::from([("codex".into(), dir.path().to_owned())]));
         let snapshot = build(&scanner, None);
-        let session = &snapshot.live[&tokscale::session_key("codex", THREAD)];
+        let session = &snapshot.live[&collector::session_key("codex", THREAD)];
         assert_eq!(session.archived, Some(true));
         assert!(session.last_activity_ms.is_none());
         assert_eq!(snapshot.groups[0].usage.parts.input, 10);

@@ -1,11 +1,10 @@
-//! 与固定版 tokscale 的 Tencent Buddy 读取器共用字段口径，供逐笔明细和 CLI 不可用时回退。
+//! WorkBuddy 分组和逐笔明细共用字段规则。仅保留计量、身份和时间，不缓存正文或积分。
 use super::*;
-use std::io::{BufWriter, Write};
 
-// 临时目录只放采集器需要的元数据，不复制对话、工具参数、附件或用户正文。
-pub(super) fn stage(file: impl Read, dest: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dest.parent().unwrap())?;
-    let mut out = BufWriter::new(File::create(dest)?);
+pub(super) fn visit(
+    file: impl Read,
+    mut take: impl FnMut(Value) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     loop {
@@ -15,7 +14,7 @@ pub(super) fn stage(file: impl Read, dest: &Path) -> std::io::Result<()> {
             .take(MAX_LINE + 1)
             .read_until(b'\n', &mut line)?;
         if size == 0 {
-            return out.flush();
+            return Ok(());
         }
         if size as u64 > MAX_LINE || !line.ends_with(b"\n") {
             return Err(std::io::ErrorKind::InvalidData.into());
@@ -52,7 +51,7 @@ pub(super) fn stage(file: impl Read, dest: &Path) -> std::io::Result<()> {
                         usage.retain(|k, v| {
                             v.is_number() && k.to_ascii_lowercase().ends_with("tokens")
                         });
-                        // 固定版会跳过仅有总数的记录。整批交给本机读取器，不能只漏掉其中几笔。
+                        // 只有总数时缺少分量，整批交给逐笔读取器，保留未分类用量。
                         if usage.len() == 1
                             && (usage.contains_key("total_tokens")
                                 || usage.contains_key("totalTokens"))
@@ -65,8 +64,7 @@ pub(super) fn stage(file: impl Read, dest: &Path) -> std::io::Result<()> {
                 row.remove(key);
             }
         }
-        serde_json::to_writer(&mut out, &row)?;
-        out.write_all(b"\n")?;
+        take(Value::Object(row))?;
     }
 }
 
@@ -82,24 +80,60 @@ pub(super) fn workspace(dir: &str) -> Option<&str> {
     (path.is_absolute() && !install).then_some(dir)
 }
 
-pub(super) fn record(source: &mut Source, record: &Value) -> Option<()> {
+pub(super) const INPUT: &[&str] = &["input_tokens", "inputTokens", "prompt_tokens"];
+pub(super) const OUTPUT: &[&str] = &["output_tokens", "outputTokens", "completion_tokens"];
+pub(super) const READ: &[&str] = &[
+    "cache_read_input_tokens",
+    "cacheReadInputTokens",
+    "cacheTokens",
+    "prompt_cache_hit_tokens",
+    "cached_tokens",
+];
+pub(super) const WRITE: &[&str] = &[
+    "cache_creation_input_tokens",
+    "cacheCreationInputTokens",
+    "cachedWriteTokens",
+    "prompt_cache_write_tokens",
+];
+
+pub(super) fn usage(record: &Value) -> Option<&Value> {
     if !(record["type"] == "message" && record["role"] == "assistant"
         || record["type"] == "function_call")
         || record["status"].as_str().is_some_and(|s| s != "completed")
     {
-        return Some(());
+        return None;
     }
     let meta = &record["providerData"];
     let message = &record["message"];
-    let Some(usage) = [&message["usage"], &meta["usage"], &meta["rawUsage"]]
+    [&message["usage"], &meta["usage"], &meta["rawUsage"]]
         .into_iter()
         .find(|u| u.is_object())
-    else {
+}
+
+pub(super) fn message_id(record: &Value) -> Option<&str> {
+    let meta = &record["providerData"];
+    [&meta["messageId"], &meta["traceId"], &record["id"]]
+        .into_iter()
+        .find_map(|v| v.as_str().filter(|s| !s.is_empty()))
+}
+
+pub(super) fn model(record: &Value) -> &str {
+    let meta = &record["providerData"];
+    [
+        &meta["model"],
+        &meta["requestModelId"],
+        &record["message"]["model"],
+    ]
+    .into_iter()
+    .find_map(Value::as_str)
+    .unwrap_or("workbuddy")
+}
+
+pub(super) fn record(source: &mut Source, record: &Value) -> Option<()> {
+    let Some(usage) = usage(record) else {
         return Some(());
     };
-    let id = [&meta["messageId"], &meta["traceId"], &record["id"]]
-        .into_iter()
-        .find_map(|v| v.as_str().filter(|s| !s.is_empty()))?;
+    let id = message_id(record)?;
     let at = record["timestamp"].as_i64().filter(|n| *n > 0)?;
     DateTime::from_timestamp_millis(at)?;
     let n = |keys: &[&str]| {
@@ -107,21 +141,10 @@ pub(super) fn record(source: &mut Source, record: &Value) -> Option<()> {
             .find_map(|key| usage.get(*key))
             .map_or(Some(0), |v| v.as_u64().filter(|n| *n < 1 << 53))
     };
-    let mut input = n(&["input_tokens", "inputTokens", "prompt_tokens"])?;
-    let mut output = n(&["output_tokens", "outputTokens", "completion_tokens"])?;
-    let read = n(&[
-        "cache_read_input_tokens",
-        "cacheReadInputTokens",
-        "cacheTokens",
-        "prompt_cache_hit_tokens",
-        "cached_tokens",
-    ])?;
-    let write = n(&[
-        "cache_creation_input_tokens",
-        "cacheCreationInputTokens",
-        "cachedWriteTokens",
-        "prompt_cache_write_tokens",
-    ])?;
+    let mut input = n(INPUT)?;
+    let mut output = n(OUTPUT)?;
+    let read = n(READ)?;
+    let write = n(WRITE)?;
     let reported = n(&["total_tokens", "totalTokens"])?;
     if reported == 0 || reported > input + output {
         output += n(&[
@@ -143,16 +166,13 @@ pub(super) fn record(source: &mut Source, record: &Value) -> Option<()> {
     };
     let session = text(&record["sessionId"]);
     let dir = workspace(text(&record["cwd"])).unwrap_or_default();
-    let model = [&meta["model"], &meta["requestModelId"], &message["model"]]
-        .into_iter()
-        .find_map(Value::as_str)
-        .unwrap_or("workbuddy");
+    let model = model(record);
     source.put(
         format!("{session}:{id}"),
         Row {
             provider: "workbuddy".into(),
-            session_key: tokscale::session_key("workbuddy", session).into(),
-            project_key: tokscale::project_key(dir).into(),
+            session_key: collector::session_key("workbuddy", session).into(),
+            project_key: collector::project_key(dir).into(),
             project: project(dir),
             model: model.into(),
             at,
@@ -185,7 +205,7 @@ pub(super) fn sessions(root: &Path) -> HashMap<String, (String, String)> {
         let dir: Option<String> = r.get(1)?;
         let name: Option<String> = r.get(2)?;
         Ok((
-            tokscale::session_key("workbuddy", &id),
+            collector::session_key("workbuddy", &id),
             (dir.unwrap_or_default(), name.unwrap_or_default()),
         ))
     }) {
@@ -199,19 +219,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn staging_drops_content_and_credits_and_falls_back_for_total_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("demo.jsonl");
+    fn usage_drops_content_and_credits_and_falls_back_for_total_only() {
         let line = serde_json::json!({"type":"message","role":"assistant","sessionId":"s","timestamp":1798423200000_i64,
             "providerData":{"messageId":"m","extra":"private"},
             "message":{"content":"private","usage":{"input_tokens":10,"total_tokens":10,"credit":165}}});
-        stage(format!("{line}\n").as_bytes(), &path).unwrap();
-        let result = fs::read_to_string(&path).unwrap();
+        let mut result = String::new();
+        visit(format!("{line}\n").as_bytes(), |v| {
+            result = v.to_string();
+            Ok(())
+        })
+        .unwrap();
         assert!(!result.contains("private") && !result.contains("credit"));
         assert!(result.contains("input_tokens"));
         let mut total = line;
         total["message"]["usage"] = serde_json::json!({"total_tokens":120});
-        assert!(stage(format!("{total}\n").as_bytes(), &path).is_err());
+        assert!(visit(format!("{total}\n").as_bytes(), |_| Ok(())).is_err());
         let mut source = Source::default();
         record(&mut source, &total).unwrap();
         let row = source.events.values().next().unwrap();

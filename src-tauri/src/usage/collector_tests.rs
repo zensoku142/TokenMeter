@@ -42,8 +42,7 @@ pub(super) fn sample(home: &Path, n: u32, count: u32) -> PathBuf {
 }
 
 #[test]
-#[ignore = "需已校验的定制版 CLI，仅使用合成请求和内置价表"]
-fn pinned_cli_offline_catalog_covers_model_families() {
+fn native_offline_catalog_covers_model_families() {
     let dir = tempfile::tempdir().unwrap();
     let models = [
         "gpt-6.3-astra",
@@ -72,14 +71,13 @@ fn pinned_cli_offline_catalog_covers_model_families() {
     let groups = &sc.collected.sources["codex"].groups;
     for model in models {
         let group = groups.iter().find(|g| g.model == model).unwrap();
-        assert!(group.cli_cost.is_some_and(|v| v > 0.), "{model}");
-        assert_eq!(report.by_model[model].usd, group.cli_cost, "{model}");
+        assert!(group.standard_cost.is_some_and(|v| v > 0.), "{model}");
+        assert_eq!(report.by_model[model].usd, group.standard_cost, "{model}");
     }
 }
 
 #[test]
-#[ignore = "需已校验的定制版 CLI，仅使用测试副本"]
-fn pinned_cli_overrides_are_local_and_reversible() {
+fn native_overrides_are_local_and_reversible() {
     let dir = tempfile::tempdir().unwrap();
     sample(dir.path(), 1, 1);
     let roots = BTreeMap::from([("codex".into(), dir.path().to_owned())]);
@@ -103,7 +101,7 @@ fn pinned_cli_overrides_are_local_and_reversible() {
     };
     let group = &sc.collected.sources["codex"].groups[0];
     // 采集快照保留标准费用，同一快照上增删用户覆盖时可直接还原。
-    assert!((group.cli_cost.unwrap() - 0.000357).abs() < 1e-12);
+    assert!((group.standard_cost.unwrap() - 0.000357).abs() < 1e-12);
     let estimate = sc.query(&filter);
     assert!((estimate.totals.usd.unwrap() - 0.00022).abs() < 1e-12);
     assert_eq!(estimate.records[0].model, model);
@@ -121,8 +119,7 @@ fn pinned_cli_overrides_are_local_and_reversible() {
 }
 
 #[test]
-#[ignore = "校验停采与重新启用，仅使用临时合成日志和归档"]
-fn pinned_cli_disabled_clients_drop_cached_rows_without_clearing_archive() {
+fn native_disabled_clients_drop_cached_rows_without_clearing_archive() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("logs");
     sample(&root, 1, 1);
@@ -181,8 +178,7 @@ fn pinned_cli_disabled_clients_drop_cached_rows_without_clearing_archive() {
 }
 
 #[test]
-#[ignore = "需校验后的定制版 CLI，仅使用临时目录"]
-fn pinned_cli_codex_daily_archive() {
+fn native_codex_daily_archive() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("source");
     let first = sample(&root, 1, 3);
@@ -197,7 +193,7 @@ fn pinned_cli_codex_daily_archive() {
     let scan = |sc: &mut Scanner, live, saved| {
         let previous = sc.collected.finished;
         scan_roots(sc, roots.clone(), true, Instant::now(), &|| true).unwrap();
-        assert_eq!(sc.collected.status()["codex"], "tokscale");
+        assert_eq!(sc.collected.status()["codex"], collector::GROUPED_TAG);
         archive::capture(sc, &store, previous);
         assert!(!sc.archive_failed);
         assert_eq!(sc.query(&Filter::default()).totals.total, live);
@@ -245,8 +241,7 @@ fn pinned_cli_codex_daily_archive() {
 }
 
 #[test]
-#[ignore = "需按清单校验的定制版 tokscale.exe，使用隔离的合成日志"]
-fn pinned_cli_summary_identity_and_detail() {
+fn native_summary_identity_and_detail() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let first = sample(root, 1, 52);
@@ -280,11 +275,11 @@ fn pinned_cli_summary_identity_and_detail() {
     let r = sc.query(&f);
     assert_eq!(
         r.collectors.get("codex").map(String::as_str),
-        Some("tokscale"),
+        Some(collector::GROUPED_TAG),
         "{:?}",
         r.collectors
     );
-    assert_eq!(r.collectors["claude"], "tokscale");
+    assert_eq!(r.collectors["claude"], collector::GROUPED_TAG);
     assert!(sc.rows.is_empty() && sc.details.is_none());
     assert_eq!(r.totals.total, 5800);
     assert_eq!(r.totals.input, 4690);
@@ -302,7 +297,7 @@ fn pinned_cli_summary_identity_and_detail() {
     assert!(sc.collected.sources["codex"]
         .groups
         .iter()
-        .all(|g| g.cli_cost.is_some_and(|cost| cost > 0.)));
+        .all(|g| g.standard_cost.is_some_and(|cost| cost > 0.)));
     let today = "2026-12-11";
     let dashboard = dashboard_data(&sc, "2026-12-05".into(), today.into());
     // 仪表盘的原版渲染器与本机明细必须使用相同的计量分组。
@@ -495,7 +490,7 @@ fn pinned_cli_summary_identity_and_detail() {
     assert_eq!(dashboard.eligible_input, 4690);
     assert_eq!(dashboard.eligible_read, 2420);
     assert_eq!(r.daily.len(), 2);
-    // 趋势和每日模型只读现有 CLI 快照，打开请求、导出前不触发明细扫描。
+    // 趋势和每日模型只读现有采集快照，打开请求、导出前不触发明细扫描。
     let trend_filter = Filter {
         group: "daily_model".into(),
         start: "2026-12-05".into(),
@@ -584,8 +579,8 @@ fn pinned_cli_summary_identity_and_detail() {
     scan_roots(&mut next, roots.clone(), true, Instant::now(), &|| true).unwrap();
     let back = next.query(&Filter::default());
     assert_eq!(back.totals.total, 5800);
-    assert_ne!(back.collectors["codex"], "tokscale");
-    assert_eq!(back.collectors["claude"], "tokscale");
+    assert_ne!(back.collectors["codex"], collector::GROUPED_TAG);
+    assert_eq!(back.collectors["claude"], collector::GROUPED_TAG);
     sample(root, 1, 52);
     scan_roots(&mut next, roots.clone(), true, Instant::now(), &|| true).unwrap();
     assert_eq!(next.query(&f).totals.total, 5200);
@@ -604,8 +599,7 @@ fn pinned_cli_summary_identity_and_detail() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "需要已校验的本机定制版 CLI"]
-fn pinned_cli_harness_uses_only_one_daily_reading() {
+fn native_harness_uses_only_one_daily_reading() {
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("sessions/p/s");
     fs::create_dir_all(&folder).unwrap();
@@ -647,13 +641,12 @@ fn pinned_cli_harness_uses_only_one_daily_reading() {
         let mut result = local_overview(&mut scanner, &range);
         harness.merge(tmp.path(), &range, &mut result);
         assert_eq!(result.days["dsh"][day], 7);
-        assert_eq!(result.collectors["dsh"] == "tokscale", full);
+        assert_eq!(result.collectors["dsh"] == collector::GROUPED_TAG, full);
     }
 }
 
 #[test]
-#[ignore = "固定版 CLI，仅使用临时 SQLite 主库和 WAL"]
-fn pinned_cli_database_clients_share_calibrated_windows_and_keep_originals_untouched() {
+fn native_database_clients_share_calibrated_windows_and_keep_originals_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let oc = root.join("opencode");
@@ -699,7 +692,7 @@ fn pinned_cli_database_clients_share_calibrated_windows_and_keep_originals_untou
     };
     let result = scan(&mut scanner);
     for (client, expected) in [("opencode", 165), ("zcode", 160), ("antigravity", 21)] {
-        assert_eq!(result.collectors[client], "tokscale");
+        assert_eq!(result.collectors[client], collector::GROUPED_TAG);
         assert_eq!(result.tools[client].total, expected);
     }
     assert_eq!(result.projects["project"].total, 325);
@@ -748,8 +741,8 @@ pub(super) fn grouped_scanner(days: usize, per_day: usize) -> Scanner {
         for i in 0..per_day {
             let model = format!("model-{}", i % 4);
             let project = format!("project-{}", i % 17);
-            let project_key = tokscale::project_key(&fixture_path(&format!("fixtures/{project}")));
-            let session = tokscale::session_key("codex", &format!("{d}-{i}"));
+            let project_key = collector::project_key(&fixture_path(&format!("fixtures/{project}")));
+            let session = collector::session_key("codex", &format!("{d}-{i}"));
             let at = noon.timestamp_millis() + i as i64 * 1000;
             for n in 0..4 {
                 detail.rows.push(Arc::new(Row {
@@ -766,7 +759,7 @@ pub(super) fn grouped_scanner(days: usize, per_day: usize) -> Scanner {
                     ..Default::default()
                 }));
             }
-            groups.push(tokscale::Group {
+            groups.push(collector::Group {
                 day: day.to_string(),
                 session,
                 model,
@@ -781,7 +774,7 @@ pub(super) fn grouped_scanner(days: usize, per_day: usize) -> Scanner {
                     ..Default::default()
                 },
                 last_active_ms: at + 3,
-                cli_cost: None,
+                standard_cost: None,
                 rate_key: None,
                 timed_tokens: 0,
                 timed_ms: 0,
@@ -796,7 +789,7 @@ pub(super) fn grouped_scanner(days: usize, per_day: usize) -> Scanner {
     };
     scan.collected
         .sources
-        .insert("codex".into(), tokscale::test_source(groups));
+        .insert("codex".into(), collector::test_source(groups));
     scan
 }
 
@@ -1082,7 +1075,7 @@ fn unchanged_checks_preserve_active_pages() {
     refresh(&mut scan);
     let filter = Filter {
         provider: "codex".into(),
-        session_key: tokscale::session_key("codex", "20000000-0000-0000-0000-000000000001"),
+        session_key: collector::session_key("codex", "20000000-0000-0000-0000-000000000001"),
         start: "2026-12-09".into(),
         end: "2026-12-12".into(),
         record_page: Some(1),

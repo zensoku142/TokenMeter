@@ -16,7 +16,7 @@ pub(in crate::usage) struct Index {
 }
 
 impl Index {
-    fn build(provider: &str, source: &tokscale::SourceData) -> Self {
+    fn build(provider: &str, source: &collector::SourceData) -> Self {
         let groups = &source.groups;
         let mut files: Vec<([u8; 32], PathBuf)> = Vec::with_capacity(source.stamps.len());
         for path in source.stamps.keys() {
@@ -28,7 +28,7 @@ impl Index {
             };
             if !stem.is_empty() {
                 files.push((
-                    tokscale::session_digest(provider, stem).into(),
+                    collector::session_digest(provider, stem).into(),
                     path.clone(),
                 ));
             }
@@ -42,14 +42,14 @@ impl Index {
         }
     }
 
-    pub(super) fn groups<'a>(&'a self, source: &tokscale::SourceData, key: &str) -> &'a [usize] {
+    pub(super) fn groups<'a>(&'a self, source: &collector::SourceData, key: &str) -> &'a [usize] {
         let session = |i: usize| source.groups[i].session.as_str();
         let start = self.groups.partition_point(|&i| session(i) < key);
         let end = self.groups.partition_point(|&i| session(i) <= key);
         &self.groups[start..end]
     }
 
-    fn files(&self, source: &tokscale::SourceData, key: &str) -> Vec<(PathBuf, u64, SystemTime)> {
+    fn files(&self, source: &collector::SourceData, key: &str) -> Vec<(PathBuf, u64, SystemTime)> {
         // 入口已校验长度和字符。大写键在原来的大小写敏感比对中也不命中。
         if key.len() != 64
             || key
@@ -75,7 +75,7 @@ impl Index {
 pub(in crate::usage) struct Session {
     provider: String,
     key: String,
-    from_cli: bool,
+    from_group: bool,
     prices: pricing::Prices,
     pub(super) files: Vec<(PathBuf, u64, SystemTime)>,
     // 只缓存最近一次打开的会话。翻页和更改筛选复用排序索引，重扫即释放。
@@ -228,9 +228,9 @@ impl PageStats {
 
     fn breakdown(&self, session: &Session, totals: &Totals, partial: bool) -> Breakdown {
         let provider = session.provider.as_str();
-        // 定制版部分来源会将缺项补成零。非零分量直接取汇总，零值须有完整明细佐证。
+        // 部分来源会将缺项补成零。非零分量直接取汇总，零值须有完整明细佐证。
         let verified = |value: u64, measured: Option<u64>| {
-            if value > 0 && session.from_cli {
+            if value > 0 && session.from_group {
                 Some(value)
             } else {
                 measured.filter(|_| !partial)
@@ -278,12 +278,12 @@ impl Session {
                     .then(|| (path.clone(), sig.size, sig.modified))
                 })
                 .collect();
-            // 提问编号按文件读取顺序分配。回退清单来自 HashMap，需和 CLI 清单一样按路径固定顺序。
+            // 提问编号按文件读取顺序分配。回退清单来自 HashMap，需和分组清单一样按路径固定顺序。
             files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             files
         };
         Self {
-            from_cli: scanner.collected.sources.contains_key(&provider),
+            from_group: scanner.collected.sources.contains_key(&provider),
             prices: scanner.collected.prices.clone(),
             provider,
             key,

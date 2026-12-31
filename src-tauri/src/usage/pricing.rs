@@ -1,7 +1,7 @@
 //! 按请求的本地日期、互斥 Token 分量估算标准 API 等值。与账户账单分开。
 use super::{report::Totals, *};
 mod catalog;
-pub(super) use catalog::configure;
+pub(super) use catalog::standard_cost;
 
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
 pub(super) struct Charge {
@@ -124,7 +124,7 @@ pub(super) fn builtin(
                 return None;
             }
         }
-        // 固定版 CLI 实际 --window 计价与按模型名模糊查询不同。以相同客户端的
+        // 原有标准价与按模型名模糊查询不同。以相同客户端的
         // 单笔合成请求核对，自动审查独立计价，6.3 Astra 在长输入下仍采用基础档。
         "codex-auto-review" if provider == "codex" => (0.25, 2., 0.03),
         "gpt-6.3-astra" if provider == "codex" => return catalog::rate(model, 0, calls),
@@ -214,26 +214,26 @@ pub(super) fn charge(
     model: &str,
     day: &str,
     t: &Totals,
-    cli: Option<f64>,
+    standard: Option<f64>,
 ) -> Charge {
     let unknown = Charge {
         unpriced_tokens: t.total,
         ..Default::default()
     };
-    // 上游先逐笔套用阶梯费率再合计。日分组跨越阈值，不能按整组加价或作废。
-    // CLI 保留标准费用，自定义价格只在这里替换，删除后可立即还原同一份快照。
+    // 采集时先逐笔套用阶梯费率再合计。日分组跨越阈值，不能按整组加价或作废。
+    // 分组保留标准费用，自定义价格只在这里替换，删除后可立即还原同一份快照。
     if !prices
         .get(model)
         .is_some_and(|r| r.input.is_some() || r.output.is_some())
     {
-        if let Some(cost) = cli.filter(|c| c.is_finite() && *c > 0.) {
+        if let Some(cost) = standard.filter(|c| c.is_finite() && *c > 0.) {
             return Charge {
                 priced_usd: cost,
                 ..Default::default()
             };
         }
     }
-    // 未命中定价的 CLI 也会返回 0。只有查到明确零单价，才计入免费用量。
+    // 分组未命中定价时也会返回 0。只有查到明确零单价，才计入免费用量。
     let Some(rate) = rate_for(prices, provider, model, day, t) else {
         return unknown;
     };
@@ -264,7 +264,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_cost_keeps_per_request_tiers_and_respects_partial_overrides() {
+    fn standard_cost_keeps_per_request_tiers_and_respects_partial_overrides() {
         let model = "gpt-5.6-sol";
         let mut prices = Prices::new();
         let usage = Totals {

@@ -1,4 +1,4 @@
-//! 一次只允许一个发布者。遍历清单和等待 CLI 时，读者仍可使用上一份有效结果。
+//! 一次只允许一个发布者。遍历清单和解析日志时，读者仍可使用上一份有效结果。
 use super::*;
 use std::sync::{LockResult, MutexGuard, TryLockResult};
 use std::time::{Duration, Instant};
@@ -133,15 +133,10 @@ impl Scans {
             return Ok((state, previous));
         }
 
-        // 文件清单、采集分组和受保护的 CLI 句柄由 Arc 共用。失败不发布半份结果。
+        // 文件清单和采集分组由 Arc 共用。失败不发布半份结果。
         let mut snapshot = state.collected.clone();
         drop(state);
-        let legacy = snapshot.refresh(
-            &roots,
-            zone,
-            current,
-            tokscale::binary().unwrap_or_default(),
-        )?;
+        let legacy = snapshot.refresh(&roots, zone, current)?;
         let mut state = self.lock().map_err(|_| "扫描器不可用")?;
         if !current() {
             return Err("设置已变更，请刷新".into());
@@ -195,7 +190,7 @@ impl Scans {
             let state = self.lock().map_err(|_| "扫描器不可用")?;
             current().then_some(state).ok_or("设置已变更，请刷新")
         };
-        // 已发布的日汇总不依赖正在运行的 CLI。未命中时先释放读锁，再排队并复查。
+        // 已发布的日汇总可直接读取。未命中时先释放读锁，再排队并复查。
         if !force {
             let mut state = published()?;
             if hit(&state) {
@@ -208,7 +203,7 @@ impl Scans {
             return Ok(days(&mut state));
         }
         roots.retain(|key, _| key == provider);
-        // 单账户强刷不能用一个来源替换完整仪表盘。复用它的 CLI 缓存，局部结果用完即放。
+        // 单账户强刷不能用一个来源替换完整仪表盘。复用它的文件缓存，局部结果用完即放。
         let mut isolated = Scans::default();
         let target = if state.full_scan {
             let local = isolated.published.get_mut().map_err(|_| "扫描器不可用")?;
