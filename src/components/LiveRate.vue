@@ -68,24 +68,58 @@ function format(value?: number) {
 </template>
 
 <style scoped>
-/* Token Monitor dashboard.css 的速率卡，生成和总消耗各保留一栏。 */
-.velocity { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
-.velocity-head, .velocity-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.velocity-head { flex-wrap: wrap; }
-h2, .velocity-status { display: inline-flex; align-items: center; gap: 5px; }
-h2 { font-size: calc(13px * var(--ui-scale)); margin: 0; font-weight: 600; }
-h2 svg { width: 15px; height: 15px; }
-.velocity-status, small, .velocity-meta, .velocity-metrics span { font-size: calc(10.5px * var(--ui-scale)); color: var(--muted); }
-.velocity-status i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); opacity: .5; }
-.velocity-status.live { color: var(--text); }
-.velocity-status.live i { background: var(--green); opacity: 1; box-shadow: 0 0 8px color-mix(in srgb, var(--green) 65%, transparent); }
-.velocity-metrics { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 10px; }
-.velocity-metrics > div + div { padding-left: 12px; border-left: 1px solid var(--border); }
-strong { display: block; font-size: clamp(19px, 2vw, 28px); font-weight: 600; line-height: 1.2; letter-spacing: -.025em; overflow-wrap: anywhere; }
-.idle .velocity-metrics, .idle svg { opacity: .68; }
-.velocity-meta svg { width: 56px; height: 22px; flex: none; }
-polyline { stroke: var(--chart-color, var(--accent)); stroke-width: 3px; fill: none; }
-@media (max-width: 960px) {
-  .velocity-metrics > div + div { padding-left: 7px; }
+.velocity {
+  display:flex;
+  flex-flow:column;
+  justify-content:space-between;
+  gap:8px;
+  --split-padding:12px;
+}
+.velocity :is(h2,.velocity-status,.velocity-head,.velocity-meta) { align-items:center; }
+.velocity-head, .velocity-meta {
+  display:flex;
+  justify-content:space-between;
+  gap:inherit;
+}
+.velocity-head { flex-wrap:wrap; }
+h2, .velocity-status { display:inline-flex; gap:5px; }
+h2 { margin:0; font-size:var(--report-title); font-weight:600; }
+h2 svg { inline-size:15px; block-size:15px; }
+.velocity-status, .velocity-meta, .velocity-metrics span, small { color:var(--muted); font-size:var(--report-caption); }
+.velocity-status i {
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  opacity:.5;
+  background:currentColor;
+}
+.velocity-status.live { color:var(--text); }
+.live i {
+  background:var(--green);
+  box-shadow:0 0 8px color-mix(in srgb,var(--green) 65%,transparent);
+  opacity:1;
+}
+.velocity-metrics {
+  display:grid;
+  gap:10px;
+  grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);
+}
+.velocity-metrics > :last-child {
+  padding-inline-start:var(--split-padding);
+  border-inline-start:1px solid var(--border);
+}
+.velocity-metrics strong {
+  display:block;
+  overflow-wrap:anywhere;
+  font-size:clamp(19px,2vw,28px);
+  font-weight:600;
+  line-height:1.2;
+  letter-spacing:-.025em;
+}
+.idle :is(svg,.velocity-metrics) { opacity:.68; }
+.velocity-meta svg { flex:none; width:56px; height:22px; }
+polyline { fill:none; stroke-width:3px; stroke:var(--chart-color,var(--accent)); }
+@media (max-width:960px) {
+  .velocity { --split-padding:7px; }
 }
 </style>

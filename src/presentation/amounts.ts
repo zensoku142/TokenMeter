@@ -29,11 +29,11 @@ function decimals(value: CompactOptions['fractionDigits']) {
   return Math.min(4, Math.max(0, Math.round(Number(value))))
 }
 
-export function formatCompactValue(value: number, units = 'western', locale = 'en', options: CompactOptions = {}) {
-  const amount = Number(value || 0)
+// 仅在能缩写时返回内容，在阈值以下由调用方保留其原有数字或币种格式。
+function abbreviated(amount: number, units: string, locale: string, options: CompactOptions) {
   const base = compactTokenUnitThreshold(units, locale)
+  if (!(Math.abs(amount) >= base)) return
   const fixed = decimals(options.fractionDigits)
-  if (!(Math.abs(amount) >= base)) return fixed == null ? String(amount) : amount.toFixed(fixed)
 
   // 按最终显示值决定进位。999.96K 应显示为 1M，不能先把金额当整数 Token 舍入。
   const marks = base === 1000 ? 'KMB' : suffixes(locale)
@@ -47,7 +47,14 @@ export function formatCompactValue(value: number, units = 'western', locale = 'e
     const number = tray || options.keepTrailingZeros ? text : text.replace(/\.?0+$/, '')
     return number + marks[n - 1]
   }
-  return String(amount)
+}
+
+export function formatCompactValue(value: number, units = 'western', locale = 'en', options: CompactOptions = {}) {
+  const amount = Number(value || 0)
+  const short = abbreviated(amount, units, locale, options)
+  if (short != null) return short
+  const fixed = decimals(options.fractionDigits)
+  return fixed == null ? String(amount) : amount.toFixed(fixed)
 }
 
 export function formatCompactTokens(value: number, units?: string, locale?: string, options?: CompactOptions) {
@@ -104,12 +111,14 @@ export function formatCurrencyFromUsd(value: number, currency = 'USD') {
 
 export function formatCompactCurrencyFromUsd(value: number, currency = 'USD', units = 'western', locale = 'en',
   options: CompactOptions = {}) {
-  const code = normalizeCurrency(currency)
-  const amount = convertUsd(value, code)
-  const places = decimals(options.fractionDigits)
-  if (options.compact === false || !Number.isFinite(amount) || Math.abs(amount) < compactTokenUnitThreshold(units, locale))
-    return formatCurrencyAmount(amount, code, places)
-  return CURRENCY_RATES[code].symbol + formatCompactValue(amount, units, locale, {
-    fractionDigits: places, keepTrailingZeros: places != null || options.keepTrailingZeros === true,
-  })
+  const amount = convertUsd(value, currency)
+  const digits = decimals(options.fractionDigits)
+  if (Number.isFinite(amount) && options.compact !== false) {
+    const short = abbreviated(amount, units, locale, {
+      fractionDigits: digits,
+      keepTrailingZeros: digits !== undefined || options.keepTrailingZeros === true,
+    })
+    if (short != null) return CURRENCY_RATES[normalizeCurrency(currency)].symbol + short
+  }
+  return formatCurrencyAmount(amount, currency, digits)
 }

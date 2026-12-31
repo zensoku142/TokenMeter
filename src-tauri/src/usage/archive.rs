@@ -66,38 +66,44 @@ fn observations(source: &tokscale::SourceData) -> Observations<'_> {
     sessions
 }
 
-fn reconcile(db: &mut Connection, scope: &str, mut live: Observations<'_>) -> Result<()> {
+fn reconcile(db: &mut Connection, scope: &str, live: Observations<'_>) -> Result<()> {
+    use std::collections::btree_map::Entry;
     if live.is_empty() {
         return Ok(());
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     {
-        // 移植 sessionUsageArchive.js 的 captureSessionDays：整场消失才保留旧值；
-        // 仍可见的同一会话按最新分布替换，允许下修、跨日校正，绝不取历史最大值。
-        let mut read =
+        // 只对仍可见的会话做差异更新。整场消失时保留日归档，重现后以本次完整分布为准。
+        let mut existing =
             tx.prepare("SELECT day,tokens,calls FROM codex_days WHERE scope=? AND session=?")?;
         let mut remove =
             tx.prepare("DELETE FROM codex_days WHERE scope=? AND session=? AND day=?")?;
-        let mut save = tx.prepare("INSERT OR REPLACE INTO codex_days(scope,session,day,tokens,calls)
-            SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS(SELECT 1 FROM history_exclusions WHERE ?3 BETWEEN start AND end)")?;
-        for (session, days) in &mut live {
-            let mut old = read.query(params![scope, session])?;
-            let mut removed = Vec::new();
-            while let Some(row) = old.next()? {
-                let day: String = row.get(0)?;
-                match days.get(&day) {
-                    None => removed.push(day),
-                    Some(value) if *value == (row.get(1)?, row.get(2)?) => {
-                        days.remove(&day);
+        let mut put = tx.prepare(
+            "INSERT INTO codex_days(scope, session, day, tokens, calls)
+             SELECT ?1, ?2, ?3, ?4, ?5
+             WHERE NOT EXISTS (SELECT 1 FROM history_exclusions WHERE ?3 BETWEEN start AND end)
+             ON CONFLICT(scope,session,day) DO UPDATE SET
+               tokens=excluded.tokens, calls=excluded.calls",
+        )?;
+        let mut obsolete = Vec::new();
+        for (session, mut days) in live {
+            let mut records = existing.query(params![scope, session])?;
+            while let Some(row) = records.next()? {
+                // 直接消去一致项，不再分配第二份日期表，也不对未变记录执行写语句。
+                match days.entry(row.get(0)?) {
+                    Entry::Vacant(day) => obsolete.push(day.into_key()),
+                    Entry::Occupied(day) => {
+                        if *day.get() == (row.get(1)?, row.get(2)?) {
+                            day.remove();
+                        }
                     }
-                    _ => {}
                 }
             }
-            for day in removed {
+            for day in obsolete.drain(..) {
                 remove.execute(params![scope, session, day])?;
             }
-            for (day, &(tokens, calls)) in days.iter() {
-                save.execute(params![scope, session, day, tokens, calls])?;
+            for (day, (tokens, calls)) in days {
+                put.execute(params![scope, session, day, tokens, calls])?;
             }
         }
     }
@@ -228,6 +234,35 @@ fn exclusions_survive_replay_in_any_order_across_scopes() {
             }
         }
     }
+}
+
+#[test]
+fn reconcile_does_not_rewrite_unchanged_days_and_rolls_back_failures() {
+    let mut db = Connection::open_in_memory().unwrap();
+    history::init(&db).unwrap();
+    let old = BTreeMap::from([("a", BTreeMap::from([("2024-03-01".into(), (500, 3))]))]);
+    reconcile(&mut db, "test", old.clone()).unwrap();
+    let writes = db.total_changes();
+    reconcile(&mut db, "test", old).unwrap();
+    assert_eq!(db.total_changes(), writes);
+    db.execute_batch(
+        "CREATE TEMP TRIGGER fail_save BEFORE INSERT ON codex_days
+        WHEN NEW.session='b' BEGIN SELECT RAISE(ABORT,'test'); END;",
+    )
+    .unwrap();
+    let changed = BTreeMap::from([
+        ("a", BTreeMap::from([("2024-03-02".into(), (2, 1))])),
+        ("b", BTreeMap::from([("2024-03-01".into(), (20, 2))])),
+    ]);
+    assert!(reconcile(&mut db, "test", changed).is_err());
+    assert_eq!(
+        read(&db, "test").unwrap(),
+        vec![Day {
+            day: "2024-03-01".into(),
+            tokens: 500,
+            calls: 3
+        }]
+    );
 }
 
 #[test]

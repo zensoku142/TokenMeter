@@ -4,52 +4,64 @@ type Rail = ReturnType<typeof railDock>
 export type Bounds = [number, number, number, number]
 const mix = (a: number, b: number, t: number) => a + (b - a) * t
 
-// Token Monitor v0.111.0 cardWindow.js 的 easeOutCubic，详情卡和细环共用。
+const settle = 'cubic-bezier(.333333, 1, .666667, 1)'
+
 export function edgeFade(node: HTMLElement, visible: boolean) {
-  return node.animate(
-    [{ opacity: visible ? 0 : Number(getComputedStyle(node).opacity) }, { opacity: visible ? 1 : 0 }],
-    { id: visible ? 'edge-fade-in' : 'edge-fade-out', duration: visible ? 150 : 120,
-      easing: 'cubic-bezier(.333333, 1, .666667, 1)', fill: visible ? 'backwards' : 'both' },
-  )
+  const opacity = visible ? 0 : Number(getComputedStyle(node).opacity)
+  return node.animate([{ opacity }, { opacity: Number(visible) }], {
+    id: visible ? 'edge-fade-in' : 'edge-fade-out',
+    duration: visible ? 150 : 120,
+    easing: settle,
+    fill: visible ? 'backwards' : 'both',
+  })
 }
 
-// 移植 Edge Dock 的 railBodyLength 和 sweepRingsIn。遮罩只影响绘制，保持原生轮廓、
-// 账户热区和滚动位置；横向停靠时改用水平轴。等宿主显示后再一起播放。
+// 只移动绘制遮罩，点击范围与原生玻璃始终使用完整轮廓。
+// 先收集可见按钮并读取布局，再创建动画，避免在测量中插入写操作。
 export function prepareRailReveal(root: HTMLElement, edge: Edge) {
-  const horizontal = horizontalRail(edge)
-  const axis = horizontal ? 'width' : 'height'
-  const start = horizontal ? 'left' : 'top'
+  const across = horizontalRail(edge)
   const rect = root.getBoundingClientRect()
-  const half = rect[axis] / 2 || 1
-  const size = (length: string) => horizontal ? length + ' 100%' : '100% ' + length
-  const mask = {
-    maskPosition: 'center', maskRepeat: 'no-repeat',
-    maskImage: 'linear-gradient(to ' + (horizontal ? 'right' : 'bottom') +
-      ', transparent, #000 24px, #000 calc(100% - 24px), transparent)',
-  }
-  const runs = [root.animate([
-    { ...mask, maskSize: size('68px') },
-    { ...mask, maskSize: size('calc(100% + 48px)') },
-  ], { id: 'rail-unfurl', duration: 600, easing: 'cubic-bezier(.333333, 1, .666667, 1)', fill: 'backwards' })]
-  const easing = 'cubic-bezier(.22, 1, .36, 1)'
+  const half = (across ? rect.width : rect.height) / 2 || 1
+  const buttons = []
   for (const button of root.querySelectorAll<HTMLElement>('.float-items > button')) {
     const box = button.getBoundingClientRect()
-    const center = box[start] - rect[start] + box[axis] / 2
-    if (center < 0 || center > half * 2) continue
-    const delay = 140 + Math.abs(center - half) / half * 160
-    for (const arc of button.querySelectorAll<SVGCircleElement>('.ring-progress')) {
-      const remaining = parseFloat(arc.getAttribute('stroke-dasharray') || '0')
-      if (remaining > 0) runs.push(arc.animate([
-        { strokeDashoffset: remaining + 'px' }, { strokeDashoffset: '0px' },
-      ], { id: 'rail-sweep', duration: 560, delay, easing, fill: 'backwards' }))
-    }
-    const number = button.querySelector('b')
-    if (number) runs.push(number.animate([
-      { opacity: 0, transform: 'translateY(2px)' }, { opacity: 1, transform: 'none' },
-    ], { id: 'rail-figure', duration: 280, delay: delay + 560 * .4, easing, fill: 'backwards' }))
+    const center = across ? box.left - rect.left + box.width / 2 : box.top - rect.top + box.height / 2
+    const offset = Math.abs(center - half)
+    if (offset <= half) buttons.push({ button, delay: 140 + offset / half * 160 })
   }
-  for (const run of runs) run.pause()
-  return runs
+
+  const direction = across ? 'right' : 'bottom'
+  const curtain = (length: string) => ({
+    maskPosition: 'center',
+    maskRepeat: 'no-repeat',
+    maskImage: 'linear-gradient(to ' + direction + ', transparent, #000 24px, #000 calc(100% - 24px), transparent)',
+    maskSize: across ? length + ' 100%' : '100% ' + length,
+  })
+  const animations: Animation[] = []
+  function prepare(target: Element, frames: Keyframe[], timing: KeyframeAnimationOptions) {
+    const animation = target.animate(frames, { ...timing, fill: 'backwards' })
+    animation.pause()
+    animations.push(animation)
+  }
+
+  prepare(root, [curtain('68px'), curtain('calc(100% + 48px)')], { id: 'rail-unfurl', duration: 600, easing: settle })
+  const easing = 'cubic-bezier(.22, 1, .36, 1)'
+  const sweep = 560
+  for (const { button, delay } of buttons) {
+    for (const circle of button.querySelectorAll('.ring-progress')) {
+      const length = Number.parseFloat(circle.getAttribute('stroke-dasharray') ?? '')
+      if (!(length > 0)) continue
+      prepare(circle, [length, 0].map(n => ({ strokeDashoffset: n + 'px' })),
+        { id: 'rail-sweep', duration: sweep, delay, easing })
+    }
+    const label = button.querySelector('b')
+    if (label) {
+      // 数字从弧线进度的四成处开始。宿主确认窗口显示后统一播放。
+      const frames = [0, 1].map(opacity => ({ opacity, transform: opacity ? 'none' : 'translateY(2px)' }))
+      prepare(label, frames, { id: 'rail-figure', duration: sweep / 2, delay: delay + sweep * .4, easing })
+    }
+  }
+  return animations
 }
 
 // 把四段曲线统一为从左上角开始的顺时针顺序。直接插值镜像轮廓会在中途交叉。

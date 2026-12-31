@@ -63,8 +63,6 @@ fn counters<'a>(groups: impl Iterator<Item = &'a tokscale::Group>) -> Counters {
     result
 }
 
-// Token Monitor v0.111.0 tokenRatePresentation.js 的同口径差分。计数回退、
-// 混入未计时请求或无法确定多笔的时间范围时，仅更新基线。
 fn delta(
     provider: &str,
     key: &Key,
@@ -73,40 +71,44 @@ fn delta(
     since: i64,
     now: i64,
 ) -> Option<Sample> {
-    let duration = current.duration.checked_sub(previous.duration)?;
-    let output = current.output.checked_sub(previous.output)?;
-    let tokens = current.tokens.checked_sub(previous.tokens)?;
-    let count = current.calls.checked_sub(previous.calls)?;
-    if count == 0
-        || current.samples.checked_sub(previous.samples)? != count
-        || current.at <= 0
+    // 先核对请求数与有计时的条数，无法把分子和分母归在同一批时只保留基线。
+    let added = current.calls.checked_sub(previous.calls)?;
+    if current.at <= 0
         || current.at < previous.at
-        || !(100..=3_600_000).contains(&duration)
-        || output == 0
-        || tokens < output
+        || previous.samples.checked_add(added)? != current.samples
     {
         return None;
     }
-    // 固定版 Codex、Claude Code、Antigravity CLI 的计时消息锚定请求开始。使用匹配计时的结束点，
-    // 不用文件落盘、工具返回或刷新时刻延长样本的有效期。
-    let at = if count == 1 {
-        current.at.checked_add(duration)?
-    } else if previous.calls > 0 && previous.at >= now - 8000 && duration <= 8000 {
-        // 同一会话本轮多次输出均处于近期窗口，只用最近一笔的已知起点判断时效。
-        current.at
-    } else {
+    let timed_duration_ms = current.duration.checked_sub(previous.duration)?;
+    if !(100..=3_600_000).contains(&timed_duration_ms) {
         return None;
+    }
+
+    // 单笔以开始时间加耗时定位。多笔只有在前后都落入活动窗口时才有可靠的时间锚点。
+    let at = match added {
+        0 => return None,
+        1 => current.at.checked_add(timed_duration_ms)?,
+        _ if previous.calls > 0 && previous.at >= now - 8000 && timed_duration_ms <= 8000 => {
+            current.at
+        }
+        _ => return None,
     };
-    if at > now || at <= now - 180_000 {
+    if at > now || now.abs_diff(at) >= 180_000 {
+        return None;
+    }
+
+    let timed_tokens = current.tokens.checked_sub(previous.tokens)?;
+    let timed_output_tokens = current.output.checked_sub(previous.output)?;
+    if !(1..=timed_tokens).contains(&timed_output_tokens) {
         return None;
     }
     Some(Sample {
         provider: provider.into(),
         model: key.1.clone(),
         at,
-        timed_tokens: tokens,
-        timed_output_tokens: output,
-        timed_duration_ms: duration,
+        timed_tokens,
+        timed_output_tokens,
+        timed_duration_ms,
         recent: at > since,
     })
 }

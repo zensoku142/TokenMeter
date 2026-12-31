@@ -1,13 +1,17 @@
-// 小窗和独立仪表盘的七种界面语言与本机明细的四列译文不同，保留各自的回退顺序。
+const fallbackLocales = new Map([
+  ['en', 'en'], ['ja', 'ja'], ['ko', 'ko'], ['es', 'es'], ['pt', 'pt-BR'],
+])
+
+// 兼容已存的地区标签和系统偏好列表。未标地区的 zh 按既有界面使用繁体。
 export function interfaceLocale(language: string, preferred: readonly string[] = navigator.languages) {
-  for (const value of [language, ...preferred]) {
-    const tag = String(value || '').replaceAll('_', '-').trim().toLowerCase()
-    if (tag === 'zh' || tag.startsWith('zh-hant') || /-(tw|hk|mo)\b/.test(tag)) return 'zh-TW'
-    if (tag.startsWith('zh-hans') || /-(cn|sg|my)\b/.test(tag)) return 'zh-CN'
-    const primary = tag.split('-')[0]
-    if (primary === 'pt') return 'pt-BR'
-    if (primary === 'ko' || tag === 'kr') return 'ko'
-    if (primary === 'en' || primary === 'ja' || primary === 'es') return primary
+  for (const input of [language, ...preferred]) {
+    const tag = String(input || '').trim().toLowerCase().replaceAll('_', '-')
+    const regions = tag.match(/-\w+/g) ?? []
+    if (/^zh(?:$|-hant)/.test(tag) || regions.some(v => /^(?:-tw|-mo|-hk)$/.test(v))) return 'zh-TW'
+    if (/^zh-hans/.test(tag) || regions.some(v => /^(?:-cn|-my|-sg)$/.test(v))) return 'zh-CN'
+    if (tag === 'kr') return 'ko'
+    const supported = fallbackLocales.get(tag.split('-', 1)[0])
+    if (supported) return supported
   }
   return 'en'
 }

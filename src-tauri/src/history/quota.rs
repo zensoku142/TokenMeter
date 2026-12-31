@@ -1,4 +1,3 @@
-//! Token Monitor v0.111.0 historyDatabase.js 的单机版本。
 //! 只保留本地 14 个自然日内的实测区间；窗口和账户都是不可展示的内部键。
 use crate::{monitor::SharedMonitor, providers::Reading, settings::Shared};
 use chrono::{DateTime, Local, NaiveDate};
@@ -29,59 +28,57 @@ fn cutoff(today: NaiveDate) -> String {
     (today - chrono::Duration::days(13)).to_string()
 }
 
-fn samples(r: &Reading, day: &str, cadence: u64) -> BTreeMap<String, Run> {
-    let mut samples = BTreeMap::new();
-    for w in &r.windows {
-        if w.title.is_empty()
-            || !(0.0..=100.).contains(&w.remaining)
-            || w.reset.is_some_and(|reset| reset <= r.at)
+fn samples(reading: &Reading, day: &str, cadence: u64) -> BTreeMap<String, Run> {
+    let point = |remaining, reset, minutes, unit: &str| Run {
+        first: reading.at,
+        last: reading.at,
+        day: day.to_owned(),
+        remaining,
+        reset,
+        minutes,
+        unit: unit.to_owned(),
+        cadence,
+        interrupted: false,
+    };
+    let mut result = BTreeMap::new();
+    for window in &reading.windows {
+        if !window.title.is_empty()
+            && (0.0..=100.0).contains(&window.remaining)
+            && window.reset.is_none_or(|end| end > reading.at)
         {
-            continue;
+            result.insert(
+                window_key(&window.title),
+                point(window.remaining, window.reset, window.minutes, "%"),
+            );
         }
-        samples.insert(
-            window_key(&w.title),
-            Run {
-                first: r.at,
-                last: r.at,
-                day: day.into(),
-                remaining: w.remaining,
-                reset: w.reset,
-                minutes: w.minutes,
-                unit: "%".into(),
-                cadence,
-                interrupted: false,
-            },
-        );
     }
-    // 空窗口名称专用于独立余额，不由百分比或套餐价格推算。保留单位以切断币种变化。
-    if let Some((remaining, unit)) = r
-        .metrics
-        .get("Credits")
-        .filter(|_| !r.unlimited)
-        .map(|&n| (n, "Credits"))
-        .or_else(|| {
-            r.balance
-                .filter(|_| !r.currency.is_empty())
-                .map(|n| (n, r.currency.as_str()))
-        })
-        .filter(|(n, _)| n.is_finite() && *n >= 0.)
-    {
-        samples.insert(
-            window_key(""),
-            Run {
-                first: r.at,
-                last: r.at,
-                day: day.into(),
-                remaining,
-                reset: None,
-                minutes: 0,
-                unit: unit.into(),
-                cadence,
-                interrupted: false,
-            },
-        );
+    // 空名称只给余额使用。显式积分优先，无法核实的积分不借用币种余额替代。
+    let balance = match reading.metrics.get("Credits") {
+        Some(&amount) if !reading.unlimited => Some((amount, "Credits")),
+        _ if !reading.currency.is_empty() => {
+            reading.balance.map(|n| (n, reading.currency.as_str()))
+        }
+        _ => None,
+    };
+    if let Some((amount, unit)) = balance.filter(|(n, _)| n.is_finite() && *n >= 0.) {
+        result.insert(window_key(""), point(amount, None, 0, unit));
     }
-    samples
+    result
+}
+
+impl Run {
+    fn continues(&self, newer: &Self) -> bool {
+        if self.interrupted || self.day != newer.day || self.cadence != newer.cadence {
+            return false;
+        }
+        // 合并只延长同一天的稳定区间。即使余量相同，周期或币种变了也要分开。
+        let gap = newer.first - self.last;
+        self.remaining == newer.remaining
+            && self.unit == newer.unit
+            && self.minutes == newer.minutes
+            && self.reset == newer.reset
+            && gap * 2 <= self.cadence as i64 * 5
+    }
 }
 
 fn run(row: &rusqlite::Row<'_>) -> Result<Run> {
@@ -105,77 +102,83 @@ pub fn observe(
     cadence: u64,
     now: i64,
 ) -> Result<()> {
-    let Some(today) =
-        DateTime::from_timestamp(now, 0).map(|t| t.with_timezone(&Local).date_naive())
-    else {
+    let local_date =
+        |at| DateTime::from_timestamp(at, 0).map(|t| t.with_timezone(&Local).date_naive());
+    let Some(today) = local_date(now) else {
         return Ok(());
     };
-    let valid = reading.and_then(|r| {
-        let at = DateTime::from_timestamp(r.at, 0)?.with_timezone(&Local);
-        Some((r, at.date_naive().to_string()))
-    });
-    if reading.is_some_and(|r| r.at <= 0 || r.at > now || now - r.at > (cadence as i64 * 2).max(90))
-    {
-        return Ok(());
+    if let Some(data) = reading {
+        let freshness = cadence.saturating_mul(2).max(90);
+        if data.at <= 0 || data.at > now || now.abs_diff(data.at) > freshness {
+            return Ok(());
+        }
     }
+
     super::init(db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute("DELETE FROM quota_runs WHERE day < ?", [cutoff(today)])?;
-    let previous = {
-        let mut q = tx.prepare(
+    let mut tails = {
+        // 同一账户任一窗口见过的时间都能阻止整份迟到快照覆盖当前状态。
+        let mut query = tx.prepare_cached(
             "SELECT first,last,day,remaining,reset,minutes,unit,cadence,interrupted,window
-            FROM quota_runs WHERE scope=?1 AND (window,first) IN
-              (SELECT window,MAX(first) FROM quota_runs WHERE scope=?1 GROUP BY window)",
+             FROM quota_runs WHERE scope=?1 AND (window,first) IN
+             (SELECT window,MAX(first) FROM quota_runs WHERE scope=?1 GROUP BY window)",
         )?;
-        let rows = q.query_map([scope], |r| Ok((r.get::<_, String>(9)?, run(r)?)))?;
+        let rows = query.query_map([scope], |row| Ok((row.get::<_, String>(9)?, run(row)?)))?;
         rows.collect::<Result<BTreeMap<_, _>>>()?
     };
-    let mut incoming = BTreeMap::new();
-    if let Some((r, day)) = valid {
-        if previous.values().any(|v| v.last >= r.at) {
-            return Ok(());
-        }
-        let cleared: bool = tx.query_row(
+
+    if reading.is_some_and(|data| tails.values().any(|prior| prior.last >= data.at)) {
+        return Ok(());
+    }
+    let usable = reading.filter(|data| data.warning.is_empty());
+    if let Some((data, day)) = usable.and_then(|r| local_date(r.at).map(|d| (r, d.to_string()))) {
+        let excluded: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM history_exclusions WHERE ? BETWEEN start AND end)",
             [&day],
             |row| row.get(0),
         )?;
-        if !cleared && r.warning.is_empty() {
-            incoming = samples(r, &day, cadence);
+        if !excluded {
+            for (key, value) in samples(data, &day, cadence) {
+                let previous = tails.remove(&key);
+                store_sample(&tx, scope, &key, previous.as_ref(), &value)?;
+            }
         }
     }
-    for (key, prior) in &previous {
-        // 失败、缺少窗口或主动清除都不产生读数。中断标记在重启后仍有效。
-        if !prior.interrupted && !incoming.contains_key(key) {
+
+    // 移除本轮已观测窗口后只剩缺报的窗口。失败、主动清除也要阻止下次跨断档合并。
+    for (key, previous) in tails {
+        if !previous.interrupted {
             tx.execute(
                 "UPDATE quota_runs SET interrupted=1 WHERE scope=? AND window=? AND first=?",
-                params![scope, key, prior.first],
+                params![scope, key, previous.first],
             )?;
-        }
-    }
-    for (key, item) in incoming {
-        if let Some(p) = previous.get(&key).filter(|p| {
-            !p.interrupted
-                && p.day == item.day
-                && p.remaining == item.remaining
-                && p.reset == item.reset
-                && p.minutes == item.minutes
-                && p.unit == item.unit
-                && p.cadence == item.cadence
-                && (item.first - p.last) * 2 <= cadence as i64 * 5
-        }) {
-            // 相同读数只延长已观测区间。保留两个端点，才能判断这一天实测净变化为零。
-            tx.execute(
-                "UPDATE quota_runs SET last=? WHERE scope=? AND window=? AND first=?",
-                params![item.first, scope, key, p.first],
-            )?;
-        } else {
-            tx.execute("INSERT INTO quota_runs(scope,window,first,last,day,remaining,reset,minutes,unit,cadence)
-                VALUES(?1,?2,?3,?3,?4,?5,?6,?7,?8,?9)",
-                params![scope,key,item.first,item.day,item.remaining,item.reset,item.minutes,item.unit,item.cadence])?;
         }
     }
     tx.commit()
+}
+
+fn store_sample(
+    db: &Connection,
+    scope: &str,
+    key: &str,
+    previous: Option<&Run>,
+    value: &Run,
+) -> Result<()> {
+    if let Some(prior) = previous.filter(|p| p.continues(value)) {
+        db.prepare_cached("UPDATE quota_runs SET last=? WHERE scope=? AND window=? AND first=?")?
+            .execute(params![value.last, scope, key, prior.first])?;
+    } else {
+        db.prepare_cached(
+            "INSERT INTO quota_runs(scope,window,first,last,day,remaining,reset,minutes,unit,cadence)
+             VALUES(?1,?2,?3,?3,?4,?5,?6,?7,?8,?9)",
+        )?
+        .execute(params![
+            scope, key, value.first, value.day, value.remaining, value.reset,
+            value.minutes, value.unit, value.cadence
+        ])?;
+    }
+    Ok(())
 }
 
 fn read(db: &Connection, scope: &str, title: &str, today: NaiveDate) -> Result<Vec<Run>> {

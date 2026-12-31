@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowReactive, shallowRef, watch, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch, watchEffect } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -9,8 +9,9 @@ import { dark, dayKey, local, now } from '../state'
 import { clock, tokens } from '../metrics'
 import {
   activitySummary, collectorNote, dashboardChoices, dashboardPeriods, dashboardRange, overviewPeriodKeys,
-  sourceColors, type DashboardPeriod,
+  type DashboardPeriod,
 } from '../overview'
+import { rankedTools } from '../usageFlow'
 import type { DashboardDay, DashboardOptions, DashboardState, Totals, UsageRelation } from '../types'
 import ActivityHeatmap from './ActivityHeatmap.vue'
 import UsageFlow from './UsageFlow.vue'
@@ -58,28 +59,46 @@ const defaults: DashboardOptions = {
   highlight_low: true, ribbon: 'tokens', window: 'normal', backdrop: 'inherit',
   flow_animation: true, flow_mode: 'sync', flow_tooltips: true,
 }
-const saved = shallowRef(defaults)
 type Change = (current: DashboardOptions) => Partial<DashboardOptions>
-const pending = shallowReactive<Change[]>([])
-const options = computed(() => pending.reduce((current, change) => ({ ...current, ...change(current) }), saved.value))
+const options = shallowRef(defaults)
 const failed = ref(false)
-// 移植 dashboard.js 的顺序保存。预览叠加在最近一次成功值上，失败只撤回对应的改动。
-async function save(patch: Partial<DashboardOptions> | Change) {
+let committed = defaults
+const pending: { apply: Change; preview: DashboardOptions }[] = []
+
+// 每次操作立即预览，原生只接收一个正在写入的版本。成功时后续预览可直接沿用。
+function save(patch: Partial<DashboardOptions> | Change) {
   failed.value = false
-  if (pending.push(typeof patch === 'function' ? patch : () => patch) !== 1) return
+  const apply = typeof patch === 'function' ? patch : () => patch
+  const preview = { ...options.value, ...apply(options.value) }
+  options.value = preview
+  pending.push({ apply, preview })
+  if (pending.length === 1) void writeChanges()
+}
+
+async function writeChanges() {
   while (pending.length) {
-    const next = { ...saved.value, ...pending[0](saved.value) }
+    const { preview } = pending[0]
     try {
-      await invoke('save_dashboard_settings', { options: next })
-      // 原生快照按实际材质返回经典或深色的等级，切换后重新取一次。
-      const p = state.value
-      if (p?.theme === 'classic' && isFrosted(p, next.backdrop) !== isFrosted(p, saved.value.backdrop)) void syncState()
-      saved.value = next
-      if (!next.show_velocity) rateBatch.value = []
+      await invoke('save_dashboard_settings', { options: preview })
     } catch {
       failed.value = true
-    } finally {
       pending.shift()
+      // 失败后在最近成功值上重放尚未落盘的操作，不能把失败项带入下一次写入。
+      let base = committed
+      for (const edit of pending) {
+        base = { ...base, ...edit.apply(base) }
+        edit.preview = base
+      }
+      options.value = base
+      continue
+    }
+    const old = committed
+    committed = preview
+    pending.shift()
+    if (!preview.show_velocity) rateBatch.value = []
+    const surface = state.value
+    if (surface?.theme === 'classic' && isFrosted(surface, old.backdrop) !== isFrosted(surface, preview.backdrop)) {
+      void syncState()
     }
   }
 }
@@ -129,7 +148,7 @@ async function syncState() {
     if (ticket !== stateTicket) return
     if (!data.visible) rateBatch.value = []
     // 只有本窗可写这些设置，后续额度事件的旧快照不回填用户刚做的选择。
-    if (!state.value) saved.value = data.options
+    if (!state.value) options.value = committed = data.options
     state.value = data
     accountError.value = false
     paint()
@@ -179,21 +198,19 @@ const date = computed(() => {
   if (!start || !end) return t('全部')
   return (all ? t('可用记录') + ' · ' : '') + (start === end ? start : start + ' – ' + end)
 })
-// 移植 Token Monitor v0.111.0 dashboardUsage.js 的 computeTokenAnatomy。
-// Rust 按笔剔除了含义不确定的缓存，不能从总量倒推输入或命中率。
+const partLabels = { input: '未缓存输入', read: '读缓存', write: '写缓存', output: '输出', unknown: '未分类' } as const
 const anatomy = computed(() => {
-  const r = report.value
-  if (!r) return { segments: [], cacheHitRate: null }
-  const { input, read, write, output, unknown } = r.parts
-  const rawSegments = [
-    { key: 'input', label: t('未缓存输入'), tokens: input },
-    { key: 'read', label: t('读缓存'), tokens: read },
-    { key: 'write', label: t('写缓存'), tokens: write },
-    { key: 'output', label: t('输出'), tokens: output },
-    { key: 'unknown', label: t('未分类'), tokens: unknown },
-  ]
-  const segments = rawSegments.filter(s => s.tokens > 0)
-  const cacheHitRate = r.eligible_input > 0 ? Math.max(0, Math.min(1, r.eligible_read / r.eligible_input)) : null
+  const data = report.value
+  const segments: { key: string; label: string; tokens: number }[] = []
+  let cacheHitRate: number | null = null
+  if (data) {
+    for (const key of Object.keys(partLabels) as (keyof Usage['parts'])[]) {
+      const amount = data.parts[key]
+      if (amount > 0) segments.push({ key, label: t(partLabels[key]), tokens: amount })
+    }
+    // Rust 只计入可确定缓存含义的请求。未分类部分不能反推成输入。
+    if (data.eligible_input > 0) cacheHitRate = Math.min(1, Math.max(0, data.eligible_read / data.eligible_input))
+  }
   return { segments, cacheHitRate }
 })
 const number = (v: number) => v.toLocaleString(languageTag.value)
@@ -217,19 +234,20 @@ const cards = computed(() => {
     { key: 'calls', label: t('请求数'), value: r.first_day ? number(r.totals.calls) : '—', hint: date.value },
   ]
 })
-// 沿用 renderHero 的工具分段权重，图例仍列出各自的精确读数。
 const ribbon = computed(() => {
-  const r = report.value
-  if (!r || options.value.ribbon === 'tokens')
-    return anatomy.value.segments.map(s => ({ ...s, weight: s.tokens, color: '' }))
-  return Object.entries(r.tools)
-    .filter(([, item]) => item.total > 0)
-    .sort((a, b) => b[1].total - a[1].total || a[0].localeCompare(b[0]))
-    .slice(0, 8)
-    .map(([key, item], index) => ({
-      key, label: local[key] || key, tokens: item.total, color: sourceColors[index % sourceColors.length],
-      weight: Math.max(1, Math.round(item.total / r.totals.total * 1000)),
-    }))
+  const data = report.value
+  if (!data || options.value.ribbon === 'tokens') {
+    return anatomy.value.segments.map(segment => ({ ...segment, weight: segment.tokens, color: '' }))
+  }
+  const totals = new Map<string, number>()
+  for (const [key, item] of Object.entries(data.tools)) {
+    if (item.total > 0) totals.set(key, item.total)
+  }
+  // 只给最多八个工具分段。权重取千分位，图例保留完整数值。
+  return rankedTools(totals).slice(0, 8).map(tool => ({
+    ...tool, label: local[tool.key] || tool.key,
+    weight: Math.max(1, Math.round(tool.tokens / data.totals.total * 1000)),
+  }))
 })
 const sources = computed(() => collectorNote(report.value?.collectors, local, t))
 let sequence = 0
@@ -425,264 +443,241 @@ onUnmounted(release)
 </template>
 
 <style scoped>
-/* 移植 Token Monitor v0.111.0 dashboard.css，配色跟随本机预设。MIT 许可见 third_party/token-monitor。 */
+/* 本机报表的侧栏、页签和图表共用这一套字号与留白。 */
 .dash {
-  --blue: #64acf1;
   --gap: 14px;
-  --muted: #b7bbc3;
+  --gutter: 22px;
+  --report-caption: calc(10.5px * var(--ui-scale));
+  --report-label: calc(11px * var(--ui-scale));
+  --report-title: calc(13px * var(--ui-scale));
+  --report-tiny: calc(10px * var(--ui-scale));
+  --blue: #64acf1;
+  --surface: #ffffff09;
   --border: #ffffff1c;
   --selection: #ffffff21;
-  --surface: #ffffff09;
+  --muted: #b7bbc3;
   --canvas: linear-gradient(160deg, #191d24, var(--bg) 54%, #211e21);
-  height: 100vh;
-  overflow: auto;
   color: var(--text);
-  background: var(--canvas);
   font: calc(12px * var(--ui-scale))/1.5 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
   font-variant-numeric: tabular-nums;
+  background: var(--canvas);
+  block-size: 100vh;
+  overflow: auto;
 }
-[data-theme='light'] .dash {
+[data-theme=light] .dash {
   --text: #1f1e1c;
-  --value: #1f1e1c;
+  --value: var(--text);
   --muted: #595b60;
-  --border: #20232b17;
   --surface: #20232b05;
+  --border: #20232b17;
   --selection: #161b2215;
-  --canvas: linear-gradient(170deg, #f4f8fb 0%, #f7f7f7 45%, #fbf4ef 100%);
+  --canvas: linear-gradient(170deg, #f4f8fb, #f7f7f7 45%, #fbf4ef);
 }
-[data-preset='classic'] .dash {
-  --canvas: var(--bg);
-  --surface: #ffffff0a;
+[data-preset=classic] .dash { --surface:#ffffff0a; --canvas:var(--bg); }
+[data-material=glass] .dash { --canvas:var(--window-glass); }
+[data-material=basic] .dash { --canvas:var(--glass); }
+[data-material=solid] .dash { --canvas:var(--bg); }
+:is([data-palette],[data-frosted]) .dash { --value:inherit; --text:inherit; --muted:inherit; }
+[data-palette] .dash { --blue:var(--chart-color); }
+[data-frosted] .dash { isolation:isolate; --border:var(--line); --surface:var(--card); }
+
+.dash > :is(header,.workspace,.trends) {
+  inline-size: 100%;
+  max-inline-size: 1380px;
+  margin-inline: auto;
+  padding-inline: var(--gutter);
 }
-[data-material='glass'] .dash { --canvas: var(--window-glass); }
-[data-material='basic'] .dash { --canvas: var(--glass); }
-[data-material='solid'] .dash { --canvas: var(--bg); }
-[data-palette] .dash, [data-frosted] .dash {
-  --text: inherit;
-  --value: inherit;
-  --muted: inherit;
-}
-[data-palette] .dash { --blue: var(--chart-color); }
-[data-frosted] .dash {
-  --surface: var(--card);
-  --border: var(--line);
-  isolation: isolate;
-}
-.workspace.single:not(:has(.velocity)) { grid-template-columns: minmax(0, 1fr); }
-@media (min-width: 661px) {
-  .workspace.single:has(.velocity) .usage { display: contents; }
-  .workspace.single .sidebar { grid-area: 1 / 2; }
-  .workspace.single .usage > :not(.hero, .blank) { grid-column: 1 / -1; }
-}
-@media (max-width: 660px) {
-  .sidebar:has(.velocity) { grid-row: 1; }
-}
-.sidebar:has(.velocity) { --velocity-space: 170px; }
-.dash > header, .workspace, .dash > .trends {
-  width: min(100%, 1380px);
-  margin: 0 auto;
-  padding-inline: 22px;
-}
-header {
-  display: grid;
-  align-items: center;
-  grid-template-columns: 1fr auto 1fr;
-  gap: 10px;
-  min-height: 56px;
-  padding-block: 10px;
-}
-.updated, .reading, .legend, .legend span, .source-info div {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.views { justify-self: start; }
-.views svg { width: 15px; height: 15px; stroke-width: 2.5; }
-.updated {
-  grid-column: 3;
-  justify-content: end;
-  font-size: calc(11px * var(--ui-scale));
-  color: var(--muted);
-  gap: 10px;
-}
-.updated > button {
-  height: 28px;
-  width: 28px;
-  padding: 0;
-  color: var(--text);
-  background: var(--control);
-}
-.updated svg { width: 14px; height: 14px; }
-.workspace, .usage, .sidebar {
+.workspace, .usage, .sidebar, .rankings {
   display: grid;
   gap: var(--gap);
-  align-items: start;
-  min-width: 0;
+  min-inline-size: 0;
 }
+.workspace, .usage, .sidebar { align-items:start; }
 .workspace {
-  padding-bottom: 22px;
-  grid-template-columns: minmax(0, 1.85fr) minmax(292px, .95fr);
+  grid-template-columns: minmax(0,1.85fr) minmax(292px,.95fr);
+  padding-block-end: 22px;
 }
+.rankings { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.sidebar:has(.velocity) { --velocity-space:170px; }
+.workspace.single:not(:has(.velocity)) { grid-template-columns:minmax(0,1fr); }
+/* 仅显示速率时，让速率与主数值并排，下方整行留给图表。 */
+@media (min-width:661px) {
+  .single:has(.velocity) > .usage { display:contents; }
+  .single > .sidebar { grid-area:1 / 2; }
+  .single > .usage > :not(.hero,.blank) { grid-column:1 / -1; }
+}
+.narrow-time { display:none; }
+@media (max-width:960px) {
+  .workspace { grid-template-columns:minmax(0,1fr) minmax(242px,35%); }
+  .rankings { grid-template-columns:minmax(0,1fr); }
+  .updated > span { display:none; }
+  .narrow-time { display:block; }
+}
+@media (max-width:760px) {
+  .dash { --gutter:12px; }
+  .dash > header { grid-template-columns:auto 1fr auto; }
+}
+@media (max-width:660px) {
+  .workspace { grid-template-columns:minmax(0,1fr); }
+  .sidebar:has(.velocity) { grid-row:1; }
+}
+
 .dash :deep(.surface) {
-  min-width: 0;
-  padding: 16px 18px;
-  border-radius: 14px;
-  background: var(--surface);
+  min-inline-size: 0;
   border: 1px solid var(--border);
+  background-color: var(--surface);
+  border-radius: var(--gap);
+  padding: var(--report-inset,16px 18px);
 }
-[data-frosted][data-material='glass'] .dash :deep(.surface) { border: 0; }
+[data-frosted][data-material=glass] .dash :deep(.surface) { border:0; }
+header {
+  display:grid;
+  grid-template-columns:1fr auto 1fr;
+  padding-block:10px;
+  align-items:center;
+  min-block-size:56px;
+  gap:10px;
+}
+.views { justify-self:start; }
+.views svg { inline-size:15px; block-size:15px; stroke-width:2.5; }
+.updated { grid-column:3; justify-content:end; gap:10px; }
+.updated > button {
+  padding:0;
+  inline-size:28px;
+  block-size:28px;
+  background:var(--control);
+  color:var(--text);
+}
+.updated svg, .flow-head svg { inline-size:14px; block-size:14px; }
+.updated, .flow-head h2, .eyebrow, .legend span, .source-info div {
+  display:flex;
+  align-items:center;
+}
 .dash :deep(.periods) {
-  display: flex;
-  flex-wrap: wrap;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  padding: 2px;
-  background: var(--control);
-  gap: 1px;
-  justify-content: center;
+  display:flex;
+  flex-flow:row wrap;
+  justify-content:center;
+  gap:1px;
+  padding:2px;
+  background:var(--control);
+  border-radius:9px;
+  border:1px solid var(--border);
 }
 .dash :deep(.periods button) {
-  padding-inline: clamp(7px, .92vw, 14px);
-  height: 26px;
-  font-size: calc(11px * var(--ui-scale));
-  border-radius: 6px;
-  color: var(--muted);
+  height:var(--period-height,26px);
+  padding-inline:var(--period-side,clamp(7px,.92vw,14px));
+  border-radius:6px;
+  color:var(--muted);
+  font-size:var(--report-label);
 }
-.dash :deep(.periods [aria-pressed='true']) {
-  background: var(--selection);
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--border);
+.dash :deep(.periods [aria-pressed=true]) {
+  box-shadow:inset 0 0 0 1px var(--border);
+  background:var(--selection);
+  color:var(--text);
 }
-.flow-head { flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.flow-head h2 { display: flex; align-items: center; gap: 7px; font-size: calc(13px * var(--ui-scale)); font-weight: 600; margin: 0; }
-.flow-head small { font-size: calc(10.5px * var(--ui-scale)); color: var(--muted); font-weight: 400; }
-.flow-head svg { width: 14px; height: 14px; }
-.flow-head .fork { transform: rotate(90deg); }
-.flow-head .periods button { height: 22px; padding-inline: 8px; }
-.sessions-link { color: var(--link); font-weight: 600; }
-.hero {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 9px;
+.flow-head { --period-height:22px; --period-side:8px; }
+.flow-head, .summary-head { flex-wrap:wrap; gap:6px; }
+.flow-head { margin-block-end:10px; }
+.flow-head h2 { margin:0; gap:7px; font-size:var(--report-title); font-weight:600; }
+.flow-head small { color:var(--muted); font-size:var(--report-caption); font-weight:400; }
+.flow-head .fork { transform:rotate(90deg); }
+.sessions-link { color:var(--link); font-weight:600; }
+
+.hero, .blank, .dash-card { display:flex; flex-direction:column; }
+.hero { justify-content:space-between; gap:9px; }
+.hero-body, .reading, .legend { display:flex; }
+.hero-body, .eyebrow { justify-content:space-between; gap:8px; min-height:18px; }
+.eyebrow, .hero-body, .reading, .legend { flex-wrap:wrap; }
+.updated, .eyebrow, .cost, .legend, .source-info, .summary-head, .reading span {
+  color:var(--muted);
+  font-size:var(--report-label);
 }
-.eyebrow, .hero-body {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 18px;
-  flex-wrap: wrap;
-}
-.eyebrow, .eyebrow b, .reading span, .cost, .legend, .source-info {
-  font-size: calc(11px * var(--ui-scale));
-  color: var(--muted);
-}
-.eyebrow b { letter-spacing: .07em; }
-.hero-body { align-items: flex-end; }
-.reading { align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
+.eyebrow b { color:inherit; letter-spacing:.07em; }
+.hero-body { align-items:flex-end; }
+.reading, .legend { align-items:baseline; }
+.reading { gap:2px 10px; }
+.reading span { font-size:var(--report-title); }
 .total {
-  font-size: clamp(30px, 3.6vw, 46px);
-  line-height: 1.12;
-  font-weight: 600;
-  letter-spacing: -.025em;
-  overflow-wrap: anywhere;
-  user-select: text;
+  user-select:text;
+  overflow-wrap:anywhere;
+  letter-spacing:-.025em;
+  font-weight:600;
+  font-size:clamp(30px,3.6vw,46px);
+  line-height:1.12;
 }
-.reading span { font-size: calc(13px * var(--ui-scale)); }
-.cost { margin-top: 4px; }
-.legend svg, .source-info svg { width: 13px; height: 13px; }
-.legend { align-items: baseline; flex-wrap: wrap; gap: 4px 14px; }
+.cost { margin-block-start:4px; }
+.legend { gap:4px var(--gap); }
+.legend span, .source-info div { gap:6px; }
+.hit { margin-inline-start:auto; }
+.legend svg, .source-info svg { inline-size:13px; block-size:13px; }
 .ribbon {
-  display: flex;
-  height: 6.5px;
-  width: 100%;
-  border-radius: 999px;
-  overflow: hidden;
-  gap: 2px;
-  margin-top: 5px;
-  background: var(--control);
+  display:flex;
+  gap:2px;
+  overflow:hidden;
+  margin-block-start:5px;
+  background:var(--control);
+  block-size:6.5px;
+  border-radius:999px;
 }
-.ribbon i {
-  height: 100%;
-  min-width: 3px;
-  border-radius: 2px;
-  flex: var(--seg-weight, 1) 0 0%;
+.legend i, .ribbon i { border-radius:2px; }
+.legend i { inline-size:6px; block-size:6px; }
+.ribbon i { flex:var(--seg-weight,1) 0 0%; min-inline-size:3px; }
+.input { background-color:#69b4f6; }
+.read { background-color:var(--green); }
+.write { background-color:#ab8af0; }
+.output { background-color:#fc9859; }
+.unknown { background-color:var(--muted); }
+
+.summary { --report-inset:11px 0 13px; container-type:inline-size; }
+.summary-head { padding-inline:16px; padding-block-end:10px; }
+.dash-cards {
+  display:grid;
+  grid-template-columns:repeat(2,1fr) 1.45fr 1.65fr 1fr;
+  --summary-value:17px;
 }
-.legend i { width: 6px; height: 6px; border-radius: 2px; }
-.input { background: #69b4f6; }
-.read { background: var(--green); }
-.write { background: #ab8af0; }
-.output { background: #fc9859; }
-.unknown { background: var(--muted); }
-/* Token Monitor dashboard.css 的指标带，常用模型和峰值日期预留更多空间。 */
-.dash .surface.summary { padding: 11px 0 13px; container-type: inline-size; }
-.summary-head { padding: 0 16px 10px; gap: 6px; flex-wrap: wrap; font-size: calc(11px * var(--ui-scale)); color: var(--muted); }
-.dash-cards { display: grid; grid-template-columns: 1fr 1fr 1.45fr 1.65fr 1fr; }
+.dash-card, .blank {
+  align-items:center;
+  justify-content:center;
+}
 .dash-card {
-  position: relative;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 2px clamp(8px, 1vw, 14px);
+  position:relative;
+  min-width:0;
+  gap:5px;
+  padding:2px clamp(8px,1vw,14px);
 }
-.dash-card + .dash-card::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 1px;
-  height: 28px;
-  background: var(--border);
+.dash-card:not(:first-child)::before {
+  content:'';
+  position:absolute;
+  inset:0 auto 0 0;
+  margin-block:auto;
+  width:1px;
+  height:28px;
+  background-color:var(--border);
 }
-.dash-card-v, .dash-card-k {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
+.dash-card > * { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; max-inline-size:100%; }
+.dash-card-v { font-size:calc(var(--summary-value) * var(--ui-scale)); font-weight:650; line-height:1.15; }
+.dash-card-k { font-size:var(--report-caption); letter-spacing:.01em; color:var(--muted); }
+/* 侧栏开关也会改变卡片宽度，因此看容器宽度而不是屏幕宽度。 */
+@container (max-width:600px) {
+  .dash-cards { grid-template-columns:repeat(3,minmax(0,1fr)); row-gap:10px; --summary-value:15px; }
+  .dash-card[data-stat=favoriteModel] { grid-column:span 2; }
+  .dash-card[data-stat=favoriteModel]::before { display:none; }
 }
-.dash-card-v { font-size: calc(17px * var(--ui-scale)); font-weight: 650; line-height: 1.15; }
-.dash-card-k { font-size: calc(10.5px * var(--ui-scale)); color: var(--muted); letter-spacing: .01em; }
-@container (max-width: 600px) {
-  .dash-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 10px; }
-  .dash-card:nth-child(4) { grid-column: span 2; }
-  .dash-card:nth-child(4)::before { display: none; }
-  .dash-card-v { font-size: calc(15px * var(--ui-scale)); }
+.source-info { display:grid; gap:3px; padding-inline:4px; }
+.source-info > span { padding-inline-start:19px; }
+.blank { gap:12px; color:var(--muted); min-height:172px; }
+.blank > svg { width:24px; height:24px; }
+
+/* 日历和连线提示共用相同的窗口坐标系，外观与控件上的焦点状态分离。 */
+.dash :deep(:is(.flow-tip,.heat-tip)) {
+  position:fixed;
+  display:grid;
+  padding:9px 12px;
+  border-radius:9px;
+  font-size:var(--report-label);
+  background:var(--popup);
+  box-shadow:0 4px 12px var(--shadow);
+  border:1px solid var(--stroke);
+  pointer-events:none;
 }
-.rankings {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--gap);
-}
-.narrow-time { display: none; }
-@media (max-width: 960px) {
-  .rankings { grid-template-columns: minmax(0, 1fr); }
-  .workspace { grid-template-columns: minmax(0, 1fr) minmax(242px, 35%); }
-  .updated span { display: none; }
-  .narrow-time { display: block; }
-}
-@media (max-width: 760px) {
-  .dash > header, .workspace, .dash > .trends { padding-inline: 12px; }
-  header { grid-template-columns: auto 1fr auto; }
-}
-@media (max-width: 660px) {
-  .workspace { grid-template-columns: minmax(0, 1fr); }
-}
-.hit { margin-inline-start: auto; }
-.source-info { display: grid; gap: 3px; padding-inline: 4px; }
-.source-info > span { padding-left: 19px; }
-.blank {
-  min-height: 172px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 12px;
-  color: var(--muted);
-}
-.blank > svg { width: 24px; height: 24px; }
 </style>

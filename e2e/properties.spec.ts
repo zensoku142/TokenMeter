@@ -85,6 +85,30 @@ const quotaPoint = (first: number, remaining: number, changes: Partial<QuotaRun>
   interrupted: false, ...changes,
 })
 
+test('额度周期允许一秒抖动，间隔恰好为上限时连线，跳过的观测不能被跨过', () => {
+  const runs = [
+    quotaPoint(1100, 99), quotaPoint(1250, 94, { reset: 19001 }),
+    quotaPoint(1401, 84), quotaPoint(1461, 64, { unit: 'USD' }), quotaPoint(1521, 41),
+    quotaPoint(1581, 40, { reset: 19002 }), quotaPoint(1641, 34),
+  ]
+  const view = quotaCurve(runs, { title: '5h', minutes: 0, reset: 19000 }, 1700)
+  expect(view.start).toBe(1000)
+  expect(view.segments.map(line => line.map(point => point.at))).toEqual([[1100, 1250], [1401], [1521], [1641]])
+  const last = dailyChanges(runs, '2024-02-29', '%').at(-1)!
+  expect(last.value).toBe(5)
+  expect([...last.reasons]).toEqual(['gap', 'unit', 'reset'])
+})
+
+test('历史摘要区分零与未知，峰值日期按日排序，最常用模型同量时按名称排序', () => {
+  const daily = { '2024-03-02': { total: 5 }, '2024-02-29': { total: 5 }, '2024-03-01': { total: 0 } }
+  const models = { Z: { total: 5 }, Unknown: { total: 10 }, ' ': { total: 20 }, A: { total: 5 } }
+  expect(activitySummary(daily, models, '2024-03-02')).toEqual({
+    activeDays: 2, currentStreak: 1, peakDayTokens: 5, peakDates: ['2024-02-29', '2024-03-02'], favoriteModel: 'A',
+  })
+  expect(activitySummary(daily, models, '2024-03-01').currentStreak).toBe(0)
+  expect(activitySummary(daily, models, '2024-03-03').currentStreak).toBeUndefined()
+})
+
 test('M13 只显示当前额度周期，失败、回升和采集断档分段，不填充未来读数', () => {
   const runs = [
     quotaPoint(960, 3, { reset: 1000 }), quotaPoint(1060, 70), quotaPoint(1120, 60, { interrupted: true }),
@@ -120,6 +144,18 @@ test('M13 余额增加单独标明，切换币种不相加', () => {
   expect(day.value).toBe(5)
   expect(day.reasons).toEqual(new Set(['unit','refill']))
 })
+
+test('速率曲线只使用窗口内最后六十点，过期、未来和被淘汰的峰值都不影响比例', () => {
+  const now = 600_000
+  const point = (age: number, speed: number) => ({ at: now - age, speed })
+  const live = Array.from({ length: 59 }, (_, i) => point(60 - i, i === 58 ? 40 : 20))
+  const history = [point(200_000, 800), point(300_000, 10), ...live, point(300_001, 900), point(-1, 900)]
+  const line = liveTokenRateChart(history, now)
+  expect(line).toHaveLength(60)
+  expect(line[0]).toEqual({ x: 0, y: 46 })
+  expect(line.at(-1)).toEqual({ x: 144, y: 10 })
+})
+
 
 test('速率使用匹配计时的分子、分母，重复快照不续期，只有最新模型样本参与', () => {
   // Token Monitor v0.111.0 tests/electron/tokenRate.test.js 的 30 秒、1.2 秒样例。

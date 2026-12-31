@@ -16,8 +16,7 @@ const MOVE_MS: u64 = 650;
 const FLAGS: u32 = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
 type Point = [i32; 2];
 
-// Token Monitor v0.111.0 cardSpring.js。速度单位为像素/秒，使用本次运动起点的
-// 速度计算闭式解；只在换目标时接续上一帧的速度，不能逐帧反馈。
+// 以启动时的位置和速度为初值。反向时只从最后绘制的一帧接续，不累计定时器抖动。
 #[derive(Clone, Copy)]
 struct Spring {
     from: Point,
@@ -30,22 +29,31 @@ impl Spring {
         if ms >= MOVE_MS {
             return (self.to, [0.; 2]);
         }
-        let t = ms as f64 / 1000.;
-        let omega = TAU / 0.5;
-        let damping = 0.86_f64;
-        let rate = damping * omega;
-        let frequency = omega * (1. - damping * damping).sqrt();
-        let decay = (-rate * t).exp();
-        let (sine, cosine) = (frequency * t).sin_cos();
+
+        // 两个轴共用欠阻尼振子的状态转移系数。位移用物理像素，速度按秒计。
+        const NATURAL: f64 = 2. * TAU;
+        const DRAG: f64 = 0.86 * NATURAL;
+        let frequency = (NATURAL * NATURAL - DRAG * DRAG).sqrt();
+        let seconds = ms as f64 / 1000.;
+        let (sin, cos) = (seconds * frequency).sin_cos();
+        let attenuation = (-seconds * DRAG).exp();
+        let drive = attenuation * sin / frequency;
+        let direct = attenuation * cos;
+        let displacement = direct + DRAG * drive;
+        let momentum = direct - DRAG * drive;
+        let restoring = -NATURAL * NATURAL * drive;
+
+        let mut frame = self.to;
         let mut velocity = [0.; 2];
-        let frame = std::array::from_fn(|i| {
-            let d = self.from[i] as f64 - self.to[i] as f64;
-            let b = (self.initial[i] + rate * d) / frequency;
-            velocity[i] =
-                decay * ((frequency * b - rate * d) * cosine - (frequency * d + rate * b) * sine);
-            let x = self.to[i] as f64 + decay * (d * cosine + b * sine);
-            (x + 0.5).floor() as i32
-        });
+        for axis in 0..2 {
+            let goal = f64::from(self.to[axis]);
+            let offset = f64::from(self.from[axis]) - goal;
+            let speed = self.initial[axis];
+            let position = goal + (offset * displacement + speed * drive);
+            // 正负半像素都向坐标增大方向取整，保证跨过屏幕原点时不会跳动。
+            frame[axis] = (position + 0.5).floor() as i32;
+            velocity[axis] = offset * restoring + speed * momentum;
+        }
         (frame, velocity)
     }
 }

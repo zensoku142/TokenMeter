@@ -1,4 +1,3 @@
-//! 移植 Token Monitor v0.111.0 sessionDetail.js 的事件边界和 groupEvents。
 //! 只给已去重的请求附加编号、时间和已知工具类型，不保存问题、回复或调用参数。
 use super::*;
 
@@ -12,10 +11,18 @@ pub(in crate::usage) struct Evidence {
 }
 
 #[derive(Default)]
+enum Prompt {
+    #[default]
+    Unknown,
+    Pending,
+    Active(usize),
+}
+
+#[derive(Default)]
 pub(in crate::usage) struct Inspection {
     number: usize,
-    pending: bool,
-    current: Evidence,
+    prompt: Prompt,
+    tools: BTreeSet<&'static str>,
     pub(super) contexts: Vec<Context>,
 }
 
@@ -53,45 +60,70 @@ fn user_input(payload: &Value) -> bool {
     if payload["role"] != "user" {
         return false;
     }
+    let Some(content) = payload["content"].as_array() else {
+        return false;
+    };
     let kinds =
         payload["internal_chat_message_metadata_passthrough"]["content_item_kinds"].as_array();
-    payload["content"].as_array().is_some_and(|parts| {
-        parts.iter().enumerate().any(|(i, part)| {
-            // Codex 把注入的上下文也记成 user。提供语义类型时只认 user.*。
-            kinds.is_none_or(|k| k.get(i).is_some_and(|v| text(v).starts_with("user.")))
-                && match text(&part["type"]) {
-                    "input_text" => !text(&part["text"]).trim().is_empty(),
-                    "input_image" | "input_audio" => true,
-                    _ => false,
-                }
-        })
-    })
+    for (index, part) in content.iter().enumerate() {
+        // 有分类时，注入的上下文和没有对应分类的内容都不能开一轮新提问。
+        if let Some(labels) = kinds {
+            if !labels
+                .get(index)
+                .is_some_and(|v| text(v).starts_with("user."))
+            {
+                continue;
+            }
+        }
+        match text(&part["type"]) {
+            "input_image" | "input_audio" => return true,
+            "input_text" if !text(&part["text"]).trim().is_empty() => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn injected(s: &str) -> bool {
+    let input = s.trim_start();
+    [
+        "<system-reminder",
+        "<local-command-",
+        "<command-",
+        "<bash-",
+        "[Request interrupted",
+        "Base directory for this skill:",
+    ]
+    .iter()
+    .any(|prefix| input.starts_with(prefix))
 }
 
 fn claude_prompt(value: &Value) -> bool {
-    let injected = |s: &str| {
-        [
-            "<system-reminder",
-            "<local-command-",
-            "<command-",
-            "<bash-",
-            "[Request interrupted",
-            "Base directory for this skill:",
-        ]
-        .iter()
-        .any(|p| s.trim_start().starts_with(p))
-    };
-    if let Some(s) = value.as_str() {
-        return !s.trim().is_empty() && !injected(s);
+    match value {
+        Value::String(line) => !line.trim().is_empty() && !injected(line),
+        Value::Array(parts) => {
+            let mut has_message = false;
+            for part in parts {
+                let line = text(&part["text"]);
+                // 含工具返回值的混合消息仍是上一轮的延续。
+                if part["type"] == "tool_result" || injected(line) {
+                    return false;
+                }
+                has_message |=
+                    part["type"] == "image" || (part["type"] == "text" && !line.trim().is_empty());
+            }
+            has_message
+        }
+        _ => false,
     }
-    value.as_array().is_some_and(|parts| {
-        !parts
-            .iter()
-            .any(|p| p["type"] == "tool_result" || injected(text(&p["text"])))
-            && parts.iter().any(|p| {
-                p["type"] == "image" || (p["type"] == "text" && !text(&p["text"]).trim().is_empty())
-            })
-    })
+}
+
+fn context_count(value: &Value) -> Option<u64> {
+    let count = match value {
+        Value::String(s) => s.parse().ok()?,
+        _ => value.as_u64()?,
+    };
+    (count > 0 && count < 1 << 53).then_some(count)
 }
 
 impl Inspection {
@@ -103,17 +135,15 @@ impl Inspection {
         project: &str,
         model: &str,
     ) {
-        // 上游 sessionContext.js 的 contextFromInfo。压缩可能只更新窗口快照，并不产生新费用。
-        let count = |v: &Value| {
-            v.as_u64()
-                .or_else(|| v.as_str()?.parse().ok())
-                .filter(|n| (1..1 << 53).contains(n))
-        };
-        let last = info
+        // 压缩事件可能只有窗口读数。使用本条单次记录，不拿累计费用反推。
+        let usage = info
             .get("last_token_usage")
-            .unwrap_or(&info["lastTokenUsage"]);
-        let Some(used) = count(&last["total_tokens"]).or_else(|| count(&last["totalTokens"]))
-        else {
+            .or_else(|| info.get("lastTokenUsage"));
+        let Some(used) = usage.and_then(|value| {
+            ["total_tokens", "totalTokens"]
+                .into_iter()
+                .find_map(|field| context_count(&value[field]))
+        }) else {
             return;
         };
         let limit = [
@@ -122,8 +152,8 @@ impl Inspection {
             "context_window",
             "contextWindow",
         ]
-        .iter()
-        .find_map(|k| count(&info[*k]));
+        .into_iter()
+        .find_map(|field| context_count(&info[field]));
         self.contexts.push(Context {
             used,
             limit,
@@ -135,13 +165,13 @@ impl Inspection {
     }
 
     pub(in crate::usage) fn reset(&mut self) {
-        self.current = Evidence::default();
-        self.pending = false;
+        self.prompt = Prompt::Unknown;
+        self.tools.clear();
     }
 
     fn tool(&mut self, name: &str) {
         // 自定义工具名可能包含私有服务标识。只显示白名单类型。
-        self.current.tools.insert(match name {
+        self.tools.insert(match name {
             "shell" | "shell_command" | "exec_command" | "Bash" | "write_stdin" => "Shell",
             "apply_patch" | "Edit" | "MultiEdit" => "Edit",
             "Read" | "read_file" => "Read",
@@ -155,71 +185,75 @@ impl Inspection {
         });
     }
 
+    fn start_prompt(&mut self) {
+        // 客户端可能连续写入两种用户事件，第一笔实际入账的请求到来时才分配序号。
+        self.tools.clear();
+        self.prompt = Prompt::Pending;
+    }
+
     pub(in crate::usage) fn observe(&mut self, provider: &str, record: &Value) {
-        let p = &record["payload"];
-        let msg = &record["message"];
         let kind = text(&record["type"]);
-        let question = if provider == "codex" {
-            match (kind, text(&p["type"])) {
-                ("session_meta", _)
-                | ("event_msg", "turn_aborted" | "task_complete" | "task_started") => {
-                    self.reset();
-                    false
-                }
-                ("event_msg", "user_message") => {
-                    ["message", "text"]
-                        .iter()
-                        .any(|k| !text(&p[*k]).trim().is_empty())
-                        || ["images", "local_images"]
-                            .iter()
-                            .any(|k| p[*k].as_array().is_some_and(|a| !a.is_empty()))
-                }
-                ("response_item", "message") => user_input(p),
-                (
-                    "response_item",
-                    ty @ ("function_call" | "custom_tool_call" | "tool_search_call"
-                    | "web_search_call"),
-                ) => {
-                    self.tool(
-                        p["name"]
-                            .as_str()
-                            .or_else(|| p["tool_name"].as_str())
-                            .unwrap_or(ty),
-                    );
-                    false
-                }
-                ("event_msg", "mcp_tool_call_end") => {
-                    self.tool("MCP");
-                    false
-                }
-                _ => false,
-            }
-        } else {
-            if kind == "assistant" {
-                for part in msg["content"].as_array().into_iter().flatten() {
-                    if part["type"] == "tool_use" {
-                        self.tool(text(&part["name"]));
+        if provider != "codex" {
+            let body = &record["message"]["content"];
+            match kind {
+                "user" if record["isMeta"] != true && claude_prompt(body) => self.start_prompt(),
+                "assistant" => {
+                    for part in body.as_array().into_iter().flatten() {
+                        if part["type"] == "tool_use" {
+                            self.tool(text(&part["name"]));
+                        }
                     }
                 }
+                _ => {}
             }
-            kind == "user" && record["isMeta"] != true && claude_prompt(&msg["content"])
-        };
-        if question {
-            // 同一提问可能在两种格式各写一次。首笔真实请求到达后才分配编号。
-            self.reset();
-            self.pending = true;
+            return;
+        }
+        let payload = &record["payload"];
+        let subtype = text(&payload["type"]);
+        match kind {
+            "session_meta" => self.reset(),
+            "event_msg" => match subtype {
+                "turn_aborted" | "task_complete" | "task_started" => self.reset(),
+                "mcp_tool_call_end" => self.tool("MCP"),
+                "user_message" => {
+                    let message = !text(&payload["message"]).trim().is_empty()
+                        || !text(&payload["text"]).trim().is_empty();
+                    let attachments = ["images", "local_images"]
+                        .into_iter()
+                        .any(|field| payload[field].as_array().is_some_and(|a| !a.is_empty()));
+                    if message || attachments {
+                        self.start_prompt();
+                    }
+                }
+                _ => {}
+            },
+            "response_item" => match subtype {
+                "message" if user_input(payload) => self.start_prompt(),
+                "function_call" | "custom_tool_call" | "tool_search_call" | "web_search_call" => {
+                    let tool = payload["name"]
+                        .as_str()
+                        .or_else(|| payload["tool_name"].as_str());
+                    self.tool(tool.unwrap_or(subtype));
+                }
+                _ => {}
+            },
+            _ => {}
         }
     }
 
     pub(in crate::usage) fn finish(&mut self, row: &Row, record: &Value) -> Evidence {
-        if self.pending {
-            self.number += 1;
-            self.current.prompt = Some(self.number);
-            self.pending = false;
-        }
+        let prompt = match self.prompt {
+            Prompt::Unknown => None,
+            Prompt::Pending => {
+                self.number += 1;
+                self.prompt = Prompt::Active(self.number);
+                Some(self.number)
+            }
+            Prompt::Active(id) => Some(id),
+        };
         let mut evidence = Evidence {
-            prompt: self.current.prompt,
-            tools: std::mem::take(&mut self.current.tools),
+            prompt,
+            tools: std::mem::take(&mut self.tools),
             ..Default::default()
         };
         if row.provider == "codex" {

@@ -75,21 +75,27 @@ export function requestSpeed(record: Pick<Trend['records'][number], 'output' | '
   return record.duration ? ((1000 * record.output) / record.duration).toFixed(1) : '—'
 }
 
-// 移植 Token Monitor v0.111.0 dashboardModel.js 的 filterTrendDaily / buildDailyLedger。
-// 后端先按来源、项目和模型精筛。原快照有记录但未命中筛选为 0，补齐的空日仍未知。
+// 仅在相邻本地日之间计算环比。观测过但未命中的日期按零显示，补齐的日期保持未知。
 export function trendLedger(trend: Trend, axis: TrendAxis, dates: string[], observed: Record<string, unknown>) {
-  const series = axis === 'model' ? trend.grouped : trend.sources
-  let previous = 0
-  return dates.map((date, i) => {
-    const parts = axis === 'model'
-      ? Object.entries(trend.grouped[date] ?? {}).map(([name, row]): [string, number] => [name, row.total])
-      : Object.entries(trend.sources[date] ?? {})
-    const positive = parts.filter(([, n]) => n > 0).sort(([a, n], [b, m]) => m - n || a.localeCompare(b))
-    const total = positive.reduce((n, [, value]) => n + value, 0)
-    const known = Object.hasOwn(observed, date) || Object.hasOwn(series, date)
-    const delta = known && previous > 0 && dates[i - 1] === offsetDay(date, -1)
-      ? (total - previous) * 100 / previous : null
-    previous = total
-    return { date, total, known, delta, parts: positive }
+  const byModel = axis === 'model'
+  const source = byModel ? trend.grouped : trend.sources
+  const ledger = dates.map(date => {
+    const parts: [string, number][] = []
+    for (const [key, row] of Object.entries(source[date] ?? {})) {
+      const n = typeof row === 'number' ? row : row.total
+      if (n > 0) parts.push([key, n])
+    }
+    parts.sort(([key, amount], [other, value]) => value - amount || key.localeCompare(other))
+    const known = Object.hasOwn(source, date) || Object.hasOwn(observed, date)
+    const total = parts.reduce((sum, pair) => sum + pair[1], 0)
+    return { date, total, known, delta: null as number | null, parts }
   })
+  for (let i = 1; i < ledger.length; i++) {
+    const row = ledger[i]
+    const preceding = ledger[i - 1]
+    if (row.known && preceding.total > 0 && preceding.date === offsetDay(row.date, -1)) {
+      row.delta = (row.total - preceding.total) * 100 / preceding.total
+    }
+  }
+  return ledger
 }

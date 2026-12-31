@@ -555,8 +555,69 @@ fn codex_details(
     }
 }
 
-// 移植 providers/codex/sessionMetadata.js 的版本库发现与分批查询。只用生成的 name，
-// 不读可能包含首条提问的 title、first_user_message 或 preview。
+// 主目录优先于 sqlite 子目录，目录内只读编号最大的可用记录。忽略临时文件和链接。
+fn state_databases(dir: &Path) -> Vec<PathBuf> {
+    if !activity::plain_dir(dir) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut databases = Vec::new();
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let Some(number) = file
+            .to_str()
+            .and_then(|name| name.strip_suffix(".sqlite"))
+            .and_then(|stem| stem.strip_prefix("state_"))
+            .filter(|s| s.bytes().all(|ch| ch.is_ascii_digit()))
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            databases.push((std::cmp::Reverse(number), entry.path()));
+        }
+    }
+    databases.sort_unstable_by_key(|item| item.0);
+    databases.into_iter().map(|(_, path)| path).collect()
+}
+
+fn apply_thread_metadata(
+    id: &str,
+    row: &rusqlite::Row<'_>,
+    titles: &mut BTreeMap<String, String>,
+    live: &mut BTreeMap<String, SessionStatus>,
+) {
+    let key = tokscale::session_key("codex", id);
+    let get = |field: &str| row.get::<_, String>(field).unwrap_or_default();
+    let source = serde_json::from_str::<Value>(&get("source")).unwrap_or_default();
+    let kind = get("thread_source").trim().to_ascii_lowercase();
+    if kind == "guardian_review" || (kind != "user" && source["other"] == "guardian") {
+        titles.remove(&key);
+        live.entry(key).or_default().session_kind = Some("background-review");
+        return;
+    }
+    if let Some(name) = title(&get("name")) {
+        titles.entry(key.clone()).or_insert(name);
+    }
+    let model = display_model(&get("model"));
+    let effort = effort(&get("reasoning_effort"));
+    let parent = agent_parent(&source);
+    if !model.is_empty() || effort.is_some() || parent.is_some() {
+        let status = live.entry(key).or_default();
+        if !model.is_empty() {
+            status.latest_model = Some(model);
+        }
+        if let Some(value) = effort {
+            status.reasoning_effort = Some(value);
+        }
+        if let Some(value) = parent {
+            status.parent_session_id = Some(value);
+        }
+    }
+}
+
 fn codex_metadata(
     root: &Path,
     ids: &[&str],
@@ -566,110 +627,53 @@ fn codex_metadata(
     if ids.is_empty() || !activity::plain_dir(root) {
         return;
     }
-    let mut seen = BTreeSet::new();
-    for dir in [root.to_path_buf(), root.join("sqlite")] {
-        if !activity::plain_dir(&dir) {
-            continue;
-        }
-        let Ok(files) = fs::read_dir(dir) else {
-            continue;
-        };
-        let mut paths = files
-            .flatten()
-            .filter_map(|file| {
-                if !file.file_type().ok()?.is_file() {
-                    return None;
-                }
-                let name = file.file_name();
-                let digits = name
-                    .to_str()?
-                    .strip_prefix("state_")?
-                    .strip_suffix(".sqlite")?;
-                if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return None;
-                }
-                let version = digits.parse::<u32>().ok()?;
-                Some((version, file.path()))
-            })
-            .collect::<Vec<_>>();
-        paths.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
-        for (_, path) in paths {
-            if seen.len() == ids.len() {
+    // 先去重，再逐库消去已经命中的会话。新库的空记录也不能用旧库的字段补齐。
+    let mut missing: BTreeSet<_> = ids.iter().copied().collect();
+    let nested = root.join("sqlite");
+    for dir in [root, &nested] {
+        for file in state_databases(dir) {
+            if missing.is_empty() {
                 return;
             }
-            let Ok(db) = database::open_readonly(&path, true) else {
+            let Ok(db) = database::open_readonly(&file, true) else {
                 continue;
             };
+            // 兼容缺少新列的数据库，只可查询固定名单。title 和预览字段可能包含问题正文。
             let Ok(info) = db.prepare("SELECT * FROM threads LIMIT 0") else {
                 continue;
             };
-            let fields = [
+            let columns = [
+                "id",
                 "name",
                 "thread_source",
                 "source",
                 "reasoning_effort",
                 "model",
             ]
-            .map(|name| {
-                if info.column_index(name).is_ok() {
-                    name
-                } else {
-                    "NULL"
-                }
-            })
-            .join(",");
-            for chunk in ids.chunks(400) {
-                let chunk = chunk
-                    .iter()
-                    .copied()
-                    .filter(|id| !seen.contains(*id))
-                    .collect::<Vec<_>>();
-                if chunk.is_empty() {
-                    continue;
-                }
-                let params = vec!["?"; chunk.len()].join(",");
-                let sql = format!("SELECT id,{fields} FROM threads WHERE id IN ({params})");
-                let Ok(mut stmt) = db.prepare_cached(&sql) else {
+            .into_iter()
+            .filter(|name| info.column_index(name).is_ok())
+            .collect::<Vec<_>>();
+            if columns.first() != Some(&"id") {
+                continue;
+            }
+            let fields = columns.join(",");
+            let pending: Vec<_> = missing.iter().copied().collect();
+            for batch in pending.chunks(400) {
+                let placeholders = vec!["?"; batch.len()].join(",");
+                let sql = format!("SELECT {fields} FROM threads WHERE id IN ({placeholders})");
+                let Ok(mut statement) = db.prepare_cached(&sql) else {
                     continue;
                 };
-                let Ok(mut rows) = stmt.query(rusqlite::params_from_iter(&chunk)) else {
+                let Ok(mut rows) = statement.query(rusqlite::params_from_iter(batch)) else {
                     continue;
                 };
                 while let Ok(Some(row)) = rows.next() {
                     let Ok(id) = row.get::<_, String>(0) else {
                         continue;
                     };
-                    if !chunk.contains(&id.as_str()) || !seen.insert(id.clone()) {
-                        continue;
-                    }
-                    let key = tokscale::session_key("codex", &id);
-                    let name = row.get::<_, String>(1).unwrap_or_default();
-                    let kind = row.get::<_, String>(2).unwrap_or_default();
-                    let source = row
-                        .get::<_, String>(3)
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                        .unwrap_or_default();
-                    let kind = kind.trim().to_ascii_lowercase();
-                    if kind == "guardian_review"
-                        || (kind != "user" && source["other"] == "guardian")
-                    {
-                        titles.remove(&key);
-                        live.entry(key).or_default().session_kind = Some("background-review");
-                        continue;
-                    }
-                    if let Some(name) = title(&name) {
-                        titles.entry(key.clone()).or_insert(name);
-                    }
-                    if let Some(value) = row.get::<_, String>(4).ok().as_deref().and_then(effort) {
-                        live.entry(key.clone()).or_default().reasoning_effort = Some(value);
-                    }
-                    let latest = display_model(&row.get::<_, String>(5).unwrap_or_default());
-                    if !latest.is_empty() {
-                        live.entry(key.clone()).or_default().latest_model = Some(latest);
-                    }
-                    if let Some(parent) = agent_parent(&source) {
-                        live.entry(key).or_default().parent_session_id = Some(parent);
+                    // SQLite 的列可配置为忽略大小写，仍须按请求中的原始身份匹配。
+                    if batch.binary_search(&id.as_str()).is_ok() && missing.remove(id.as_str()) {
+                        apply_thread_metadata(&id, row, titles, live);
                     }
                 }
             }
@@ -1612,6 +1616,46 @@ mod tests {
         );
         let screen = serde_json::to_string(&snapshot).unwrap();
         assert!(!screen.contains("private") && !screen.contains("019681d9-"));
+    }
+
+    #[test]
+    fn newer_thread_rows_win_even_after_multiple_batches_and_missing_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("sqlite")).unwrap();
+        let make_db = |name: &str, sql: &str| {
+            rusqlite::Connection::open(root.join(name))
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap();
+        };
+        make_db(
+            "state_12.sqlite",
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, title TEXT);
+            INSERT INTO threads VALUES ('k805', NULL, 'private'), ('k001','keep',NULL);",
+        );
+        make_db(
+            "state_9.sqlite",
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT);
+            INSERT INTO threads VALUES ('k805','old'), ('k001','other');",
+        );
+        make_db(
+            "sqlite/state_14.sqlite",
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT);
+            INSERT INTO threads VALUES ('k001','nested'), ('k403','fallback');",
+        );
+        let keys: Vec<_> = (0..806).map(|i| format!("k{i:03}")).collect();
+        let mut ids: Vec<_> = keys.iter().map(String::as_str).rev().collect();
+        ids.push("k805");
+        let mut titles = BTreeMap::new();
+        let mut live = BTreeMap::new();
+        codex_metadata(root, &ids, &mut titles, &mut live);
+        let key = |id| tokscale::session_key("codex", id);
+        assert_eq!(titles.len(), 2);
+        assert_eq!(titles[&key("k001")], "keep");
+        assert_eq!(titles[&key("k403")], "fallback");
+        assert!(!titles.contains_key(&key("k805")));
+        assert!(live.is_empty());
     }
 
     #[test]

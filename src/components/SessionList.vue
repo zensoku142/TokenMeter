@@ -47,34 +47,37 @@ interface Item {
   at: number
 }
 
-// 移植 dashboardModel.js 的 attributedTokens。对相同会话合并命中的项目和模型，保留完整脱敏键。
+// 先过滤项目和模型，再合并同工具的完整会话键。表格只截短显示，不用短键合并。
 const sessions = computed(() => {
-  const map = new Map<string, Item>()
-  for (const r of known.value) {
-    if (project.value && r.project_key !== project.value) continue
-    const id = r.provider + ':' + r.session_key
-    const row: Item = map.get(id) ?? {
-      provider: r.provider, key: r.session_key, projects: new Set(), models: new Set(),
-      day: '', at: 0, calls: 0, total: 0,
+  const items = new Map<string, Item>()
+  const toolModel = model.value
+  const workspace = project.value
+  for (const relation of known.value) {
+    if (workspace && relation.project_key !== workspace) continue
+    const { provider, session_key: key } = relation
+    const entries = relation.models ?? {}
+    if (toolModel && !Object.hasOwn(entries, toolModel)) continue
+
+    const identity = provider + ':' + key
+    const item = items.get(identity) ?? {
+      provider, key, models: new Set<string>(), projects: new Set<string>(),
+      calls: 0, total: 0, day: '', at: 0,
     }
-    for (const [name, part] of Object.entries(r.models ?? {})) {
-      if (model.value && name !== model.value) continue
-      row.models.add(name || t('未知'))
-      row.total += part.total
-      row.calls += part.calls
-      if (part.day > row.day) {
-        row.day = part.day
-        row.at = 0
-      }
-      // 定制版只提供会话最后活动时间。筛选到具体模型后只显示可证实的日期。
-      if (part.day === row.day && !model.value) row.at = Math.max(row.at, part.at ?? 0)
+    for (const name of toolModel ? [toolModel] : Object.keys(entries)) {
+      const part = entries[name]
+      item.calls += part.calls
+      item.total += part.total
+      item.models.add(name || t('未知'))
+      // 活动时间只属于完整会话，按模型筛选时只展示日期。
+      if (part.day < item.day) continue
+      const at = toolModel ? 0 : part.at ?? 0
+      item.at = Math.max(part.day === item.day ? item.at : 0, at)
+      item.day = part.day
     }
-    if (!model.value || Object.hasOwn(r.models ?? {}, model.value)) {
-      row.projects.add(r.project_key && r.project || t('未知项目'))
-      if (row.total) map.set(id, row)
-    }
+    item.projects.add(relation.project_key && relation.project || t('未知项目'))
+    if (item.total) items.set(identity, item)
   }
-  return [...map.values()]
+  return Array.from(items.values())
 })
 // 搜索不改变相对顺序。只在排序规则或会话集合变化时重排，第一次搜索再准备可见字段。
 const ordered = computed(() => {
@@ -86,7 +89,7 @@ const searchText = computed(() => ordered.value.map(r =>
   [local[r.provider], r.key.slice(0, 12), ...r.projects, ...r.models].join('\n').toLocaleLowerCase(),
 ))
 const rows = computed(() => {
-  const terms = search.value.toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  const terms = search.value.toLocaleLowerCase().match(/\S+/g) ?? []
   if (!terms.length) return ordered.value
   const text = searchText.value
   return ordered.value.filter((_, i) => terms.every(term => text[i].includes(term)))

@@ -21,12 +21,17 @@ const secondary = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ inspect: [value: SessionSelection] }>()
 const tabs = computed(() => props.tools ? ['AI 工具', '模型'] : ['项目', '会话'])
 const rows = computed(() => {
-  const results: { name: string; provider?: string; value: number; id: string; link?: SessionSelection }[] = []
+  type Rank = { name: string; provider?: string; value: number; id: string; link?: SessionSelection }
+  const results: (Rank & { share: number })[] = []
+  function add(row: Rank) {
+    // 当前选区总量含未归属用量，不能用可见行的合计作分母。
+    if (row.value > 0) results.push({ ...row, share: props.total > 0 ? row.value / props.total : 0 })
+  }
   if (secondary.value && props.sessions) {
     for (const [provider, groups] of Object.entries(props.sessions)) {
       for (const [label, item] of Object.entries(groups)) {
         const target = { provider, session_key: label }
-        results.push({ id: provider + ':' + label, name: label.slice(0, 12) || t('未知'), provider,
+        add({ id: provider + ':' + label, name: label.slice(0, 12) || t('未知'), provider,
           value: item.total, link: canInspect(target) ? target : undefined })
       }
     }
@@ -46,15 +51,10 @@ const rows = computed(() => {
       const provider = props.tools && !secondary.value ? label : undefined
       const link = models && label && models.has(label) ? { model: label }
         : projects?.get(label) ? { project_key: projects.get(label) } : undefined
-      results.push({ id: label, name: (provider && local[provider]) || label || t('未知'), provider, value: item.total, link })
+      add({ id: label, name: (provider && local[provider]) || label || t('未知'), provider, value: item.total, link })
     }
   }
-  // 移植 homeOverview.js 的 homeToolRows，归属列表可滚动，保留全部有用量的行。
-  const total = props.total
-  return results
-    .filter(row => row.value > 0)
-    .sort((a, b) => b.value - a.value || a.name.localeCompare(b.name))
-    .map(row => ({ ...row, share: total > 0 ? row.value / total : 0 }))
+  return results.sort((left, right) => right.value - left.value || left.name.localeCompare(right.name))
 })
 </script>
 

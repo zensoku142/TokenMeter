@@ -967,89 +967,78 @@ onUnmounted(() => {
   width: var(--rail-cell);
   height: 62px;
 }
-/* Token Monitor v0.111.0 edgeDock/dock.css，窄栏按可用宽度收小图标。 */
+/* 宽度由当前停靠边和账户数量决定。窄栏的图标与标记共同以徽章为参照。 */
 .rail button {
-  height: var(--rail-cell);
-  flex-shrink: 0;
-  flex-direction: column;
-  gap: 7px;
-  border-radius: 12px;
+  flex-flow:column;
+  flex-shrink:0;
+  height:var(--rail-cell);
+  gap:7px;
+  border-radius:12px;
+}
+.rail button:enabled:hover { background:transparent; }
+.rail button:focus-visible {
+  outline:1px dotted var(--accent);
+  outline-offset:-1px;
+  border-radius:10px;
 }
 .rail .emblem {
-  width: min(42px, 100%);
-  aspect-ratio: 1;
-  position: relative;
-  flex: none;
+  position:relative;
+  flex:none;
+  width:100%;
+  max-width:42px;
+  aspect-ratio:1;
 }
 .rail .rings {
-  display: block;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
+  display:block;
+  overflow:visible;
+  inline-size:100%;
+  block-size:100%;
 }
 .rail .logo {
-  position: absolute;
-  inset: 0;
-  margin: auto;
-  width: min(17px, 42%);
-  height: min(17px, 42%);
-  object-fit: contain;
-  /* TRAE 常规彩色图标的衬底也会被滤镜染色，细环只保留图案。 */
-  background: transparent;
-  border-radius: 0;
-  padding: 0;
-  filter: brightness(0) invert(12%);
+  --mark:min(17px,42%);
+  position:absolute;
+  inset:0;
+  margin:auto;
+  block-size:var(--mark);
+  inline-size:var(--mark);
+  object-fit:contain;
+  /* 彩色底板会与图案一起变色。这里只对透明图形做明暗反转。 */
+  background:transparent;
+  border-radius:0;
+  padding:0;
+  filter:brightness(0) invert(var(--rail-ink,12%));
 }
-:root[data-theme='dark'] .rail .logo {
-  filter: brightness(0) invert(92%);
+:root[data-theme=dark] .rail { --rail-ink:92%; }
+.rail:not(.changing) button:is(:hover,:focus-visible) :deep(:is(.ring-progress,.rings > .track)) {
+  filter:drop-shadow(0 0 3px color-mix(in srgb,currentColor 55%,transparent));
 }
-.rail button:hover:not(:disabled) {
-  background: transparent;
-}
-.rail:not(.changing) button:is(:hover, :focus-visible) :deep(.ring-progress),
-.rail:not(.changing) button:is(:hover, :focus-visible) :deep(.rings > .track) {
-  filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 55%, transparent));
-}
-.rail .stale .emblem::after {
-  content: '';
-  position: absolute;
-  top: 1px;
-  right: 0;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--warn);
-}
-.rail .stale b {
-  color: var(--muted);
-}
-.rail .low b {
-  color: var(--warn);
-}
-.rail .empty-quota b {
-  color: var(--red);
-}
-.rail button:focus-visible {
-  outline: 1px dotted var(--accent);
-  outline-offset: -1px;
-  border-radius: 10px;
-}
+
 .rail b {
-  font: 650 12px/1 'Segoe UI', sans-serif;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.01em;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-inline-size:100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  font:650 12px/1 'Segoe UI',sans-serif;
+  font-variant-numeric:tabular-nums;
+  letter-spacing:-.01em;
+}
+.rail .stale b { color:var(--muted); }
+.rail .low b { color:var(--warn); }
+.rail .empty-quota b { color:var(--red); }
+.rail .stale .emblem::after {
+  position:absolute;
+  content:'';
+  inset:1px 0 auto auto;
+  width:5px;
+  height:5px;
+  border-radius:50%;
+  background:var(--warn);
 }
 .rail .emblem span {
-  position: absolute;
-  bottom: -2px;
-  left: 0;
-  right: 0;
-  font-size: 8px;
-  font-weight: 600;
-  line-height: 1;
+  position:absolute;
+  inset:auto 0 -2px;
+  font-size:8px;
+  line-height:1;
+  font-weight:600;
 }
 /* 转向时底板按同一坐标系裁剪，去掉旧滚动容器的横向或纵向裁切。 */
 /* 采用应用最终动效偏好，提前准备合成图层，避免第一次转向时才上传图标。 */

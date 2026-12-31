@@ -246,9 +246,6 @@
 #homePanel .checkin-schedule .segments { display: flex; height: 26px; gap: 2px; }
 #homePanel .checkin-schedule .segments button { height: 100%; padding: 0; font-size: .625rem; }
 #homePanel .checkin-schedule .selected { background: rgba(var(--accent-rgb), .15); }
-/* 原版仍会同步 Electron 专用控件，保留其 DOM，仅展示本机可用的设置。 */
-#windowSettingsDetails :is(#display-page-edgeDock, #display-page-floatingBubble, #display-page-tray)
-  > :is(.display-settings-hero, .display-settings-cards):not(.meter-surface) { display: none; }
 #windowSettingsDetails:has(#meterRingEnabled:checked) #display-tab-edgeDock .display-settings-tile-dot,
 #windowSettingsDetails:has(#meterBallEnabled:checked) #display-tab-floatingBubble .display-settings-tile-dot {
   background: var(--success);

@@ -225,20 +225,35 @@ fn position_details(
     Some(DetailsPlacement::Ready(true))
 }
 
-// 移植 Edge Dock 的 edgeDockCorridorBounds。输入均为屏幕物理坐标，
-// 上下停靠时交换两个轴，保护实际间隙，不把整片桌面当成卡片。
+// 坐标均为屏幕物理像素。卡片内直接命中，外部只允许在两窗相向的边之间穿行。
 fn in_corridor(rail: [i32; 4], card: [i32; 4], point: [i32; 2], slack: i32) -> bool {
-    let [x, y, w, h] = card;
-    let [a, b, r, s] = rail;
-    let [px, py] = point;
-    let between = |p: i32, lo: i32, hi: i32| p >= lo - slack && p <= hi + slack;
-    if px >= x && px < x + w && py >= y && py < y + h {
+    let [x, y, w, h] = card.map(i64::from);
+    let [rx, ry, rw, rh] = rail.map(i64::from);
+    let [px, py] = point.map(i64::from);
+    if (x..x + w).contains(&px) && (y..y + h).contains(&py) {
         return true;
     }
-    if x + w <= a || a + r <= x {
-        between(py, y, y + h) && between(px, (x + w).min(a + r), x.max(a))
+
+    let gap = i64::from(slack);
+    let horizontal = x + w <= rx || rx + rw <= x;
+    let (along, across, near, far, start, end) = if horizontal {
+        (px, py, (x + w).min(rx + rw), x.max(rx), y, y + h)
     } else {
-        between(px, x, x + w) && between(py, (y + h).min(b + s), y.max(b))
+        (py, px, (y + h).min(ry + rh), y.max(ry), x, x + w)
+    };
+    (near - gap..=far + gap).contains(&along) && (start - gap..=end + gap).contains(&across)
+}
+
+#[test]
+fn corridor_includes_the_gap_but_not_the_rails_whole_axis() {
+    let card = [-820, -300, 252, 160];
+    let rail = [-556, -540, 90, 840];
+    // 150% 缩放下的 6 个逻辑像素。两侧边界含端点，不能扩大到整个细环。
+    for point in [[-577, -309], [-547, -131], [-820, -300], [-569, -141]] {
+        assert!(in_corridor(rail, card, point, 9), "{point:?}");
+    }
+    for point in [[-546, -200], [-562, -310], [-562, -130], [-821, -299]] {
+        assert!(!in_corridor(rail, card, point, 9), "{point:?}");
     }
 }
 

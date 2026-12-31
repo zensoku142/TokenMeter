@@ -1,5 +1,3 @@
-// 移植 Token Monitor v0.111.0 tokenRatePresentation.js，MIT 许可见 third_party/token-monitor。
-// Rust 已按会话和模型完成计时差分。这里只合并同一有效期内各模型的最新样本。
 export interface RatePoint {
   provider: string
   model: string
@@ -13,16 +11,19 @@ export interface RatePoint {
 export const activeMs = 8000
 const clearMs = 180000
 
+// 每个工具与模型只贡献最后一次有效采样。相同时间重发时，以第一次收到的读数为准。
 function latestPoints(points: RatePoint[], now: number) {
-  const models = new Map<string, RatePoint>()
-  for (const p of points) {
-    if (![p.at, p.timedDurationMs, p.timedTokens, p.timedOutputTokens].every(Number.isFinite) ||
-      p.at > now || p.at + clearMs <= now || p.timedDurationMs <= 0 ||
-      p.timedOutputTokens <= 0 || p.timedTokens < p.timedOutputTokens) continue
-    const key = p.provider + ':' + p.model
-    if ((models.get(key)?.at ?? -Infinity) < p.at) models.set(key, p)
+  const newest = new Map<string, RatePoint>()
+  for (const point of points) {
+    const { at, timedDurationMs: ms, timedOutputTokens: output, timedTokens: total } = point
+    if (!Number.isFinite(at) || at > now || at + clearMs <= now) continue
+    if (!Number.isFinite(ms) || !Number.isFinite(output) || !Number.isFinite(total)) continue
+    if (ms <= 0 || output <= 0 || output > total) continue
+    const id = point.provider + ':' + point.model
+    const saved = newest.get(id)
+    if (!saved || saved.at < at) newest.set(id, point)
   }
-  return [...models.values()].sort((a, b) => b.at - a.at)
+  return Array.from(newest.values()).sort((a, b) => b.at - a.at)
 }
 
 export function rateSample(points: RatePoint[], now: number) {
@@ -31,33 +32,53 @@ export function rateSample(points: RatePoint[], now: number) {
 
 function reading(valid: RatePoint[], now: number) {
   if (!valid.length) return null
-  const live = valid.filter(p => p.recent && now < p.at + activeMs)
-  const idle = live.length === 0
-  const parts = idle ? [valid[0]] : live
-  const delta = { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 }
-  for (const part of parts) {
-    delta.timedTokens += part.timedTokens
-    delta.timedOutputTokens += part.timedOutputTokens
-    delta.timedDurationMs += part.timedDurationMs
+  // 同一时间段内按实际计时加权。全部空闲时只展示最近的单笔，沿用它的过期时间。
+  const parts: RatePoint[] = []
+  for (const entry of valid) {
+    if (now >= entry.at + activeMs) break
+    if (entry.recent) parts.push(entry)
+  }
+  const idle = parts.length === 0
+  if (idle) parts.push(valid[0])
+
+  let milliseconds = 0
+  let tokens = 0
+  let generated = 0
+  for (const { timedDurationMs, timedTokens, timedOutputTokens } of parts) {
+    milliseconds += timedDurationMs
+    tokens += timedTokens
+    generated += timedOutputTokens
   }
   return {
-    speed: delta.timedOutputTokens * 1000 / delta.timedDurationMs,
-    burn: delta.timedTokens * 60000 / delta.timedDurationMs,
+    speed: generated * 1000 / milliseconds,
+    burn: tokens * 60000 / milliseconds,
     sampledAt: parts[0].at,
-    expiresAt: idle ? parts[0].at + clearMs : parts[parts.length - 1].at + activeMs,
+    expiresAt: parts.at(-1)!.at + (idle ? clearMs : activeMs),
     idle,
     parts,
   }
 }
 
-// 每个点都对应一次真实增量。没有第二个读数时不补一条虚构的起始线。
+// 取最近五分钟里最后 60 次有效采样，按原始上报顺序绘图。
+// 从尾部向前收集，历史再长也无需为已淘汰的点分配数组。
 export function liveTokenRateChart(samples: { at: number; speed: number }[], now: number) {
-  const visible = samples.filter(s => s.at >= now - 300000 && s.at <= now).slice(-60)
-  const peak = Math.max(1, ...visible.map(s => s.speed))
-  return visible.map((sample, index) => ({
-    x: visible.length > 1 ? index / (visible.length - 1) * 144 : 144,
-    y: 58 - sample.speed / peak * 48,
-  }))
+  const speeds: number[] = []
+  const since = now - 5 * 60_000
+  let peak = 1
+  for (let i = samples.length - 1; i >= 0 && speeds.length < 60; i--) {
+    const { at, speed } = samples[i]
+    if (at >= since && at <= now) {
+      speeds.push(speed)
+      peak = Math.max(peak, speed)
+    }
+  }
+  const last = speeds.length - 1
+  return Array.from({ length: speeds.length }, (_, i) => {
+    // 只有一个点时锚定右端，不能在左端补零。
+    const position = last ? i / last : 1
+    const level = speeds[last - i] / peak
+    return { x: position * 144, y: 58 - level * 48 }
+  })
 }
 
 type RateValue = { at: number; speed: number; burn: number }

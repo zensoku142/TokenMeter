@@ -8,34 +8,44 @@ export const readingOptions: Record<DesktopReading, string> = {
   primary: '默认读数', weekly: '每周额度', lowest: '最低剩余', balance: '余额或积分',
 }
 
-// 移植 Token Monitor v0.111.0 trayLayout.js 的 selectWindow 和 formatSelectionHeadline。
-// 固定当前账户。指定周期不可用时不借其他周期或其他账户的数字。
+const subscriptions = new Set(['codex', 'claude', 'cursor', 'antigravity', ...creditProviders])
+
+function selectQuota(windows: Reading['windows'], weekly: boolean, now: number) {
+  let lowest: Reading['windows'][number] | undefined
+  for (const item of windows) {
+    if (item.reset && item.reset * 1000 <= now) continue
+    if (weekly) {
+      // 明确标为 7d 的主窗口优先，同周期的模型窗口只在没有主窗口时参与比较。
+      if (item.title === '7d') return item
+      if (item.minutes !== 10080 && !item.title.endsWith('7d')) continue
+    }
+    if (!lowest || item.remaining < lowest.remaining) lowest = item
+  }
+  return lowest
+}
+
 export function desktopReading(mode: DesktopReading, provider: string, data: Reading | undefined, now: number) {
   const windows = data?.windows ?? []
-  const subscription = ['codex', 'claude', 'cursor', 'antigravity', ...creditProviders].includes(provider)
+  if (mode === 'weekly' || mode === 'lowest') {
+    const quota = selectQuota(windows, mode === 'weekly', now)
+    if (!quota) return { value: '--', label: t(readingOptions[mode]), windows: [] }
+    return { value: quotaPercent(quota.remaining), label: quotaName(quota.title), windows: [quota] }
+  }
+
   if (mode === 'balance') {
     const credits = data?.metrics.Credits
-    const value = data?.balance != null
-      ? amount({ ...data, windows: [] }, true, provider)
-      : credits != null && !data?.unlimited ? compact(credits) : '--'
-    return { value, label: t(credits != null || data?.currency === 'credits' ? '积分' : '余额'), windows: [] }
+    const label = t(data?.currency === 'credits' || credits != null ? '积分' : '余额')
+    // 余额模式的短读数不能让首个订阅周期覆盖余额。零余额也要如实展示。
+    if (data?.balance != null) return { value: amount({ ...data, windows: [] }, true, provider), label, windows: [] }
+    return { value: credits == null || data?.unlimited ? '--' : compact(credits), label, windows: [] }
   }
-  if (mode === 'primary') {
-    const value = subscription
-      ? amount(data, true, provider).replace('—', '--')
-      : money(currentMetrics(data, overviewDay(new Date(now))).today_cost, data?.currency)
-    const label = subscription ? (windows.length ? quotaName(windows[0].title) : t('默认读数')) : t('今日使用')
-    return { value, label, windows }
+
+  if (subscriptions.has(provider)) {
+    const label = windows.length ? quotaName(windows[0].title) : t(readingOptions.primary)
+    return { value: amount(data, true, provider).replace('—', '--'), label, windows }
   }
-  const eligible = windows.filter(w => (!w.reset || w.reset * 1000 > now) &&
-    (mode === 'lowest' || w.minutes === 10080 || w.title.endsWith('7d')))
-  const chosen = (mode === 'weekly' && eligible.find(w => w.title === '7d')) ||
-    eligible.sort((a, b) => a.remaining - b.remaining)[0]
-  return {
-    value: chosen ? quotaPercent(chosen.remaining) : '--',
-    label: chosen ? quotaName(chosen.title) : t(readingOptions[mode]),
-    windows: chosen ? [chosen] : [],
-  }
+  const { today_cost } = currentMetrics(data, overviewDay(new Date(now)))
+  return { value: money(today_cost, data?.currency), label: t('今日使用'), windows }
 }
 
 // Windows 托盘没有可见的标题区域。图标只画简短读数，悬停提示保留完整单位。

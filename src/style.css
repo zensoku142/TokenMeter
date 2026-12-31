@@ -197,16 +197,12 @@ body,
 [data-preset='classic'] .switch:checked::before {
   background: var(--bg);
 }
-/* Token Monitor v0.111.0 applyAppearanceSettings。玻璃强度控制染色，
-   原有分主题的背景不透明度保留为底层，深度影响轮廓、控件与阴影。 */
+/* 原生窗口的材质在 WebView 下方。强度决定面板染色，深度只影响卡片的内外阴影。 */
 :root[data-material='glass'] {
-  --strength: calc(var(--glass_strength, 35) * .01);
-  --depth: calc(var(--glass_depth, 0) * .01);
-  --line-alpha: calc(.10 + var(--depth) * .09);
-  --strong-alpha: calc(.18 + var(--depth) * .14);
-  --control-alpha: calc(.03 + var(--depth) * .045);
-  --face: rgb(var(--surface-tint) / var(--strength));
-  --window-glass: linear-gradient(var(--face), var(--face)), var(--rail);
+  --strength: calc(var(--glass_strength, 35) / 100);
+  --depth: calc(var(--glass_depth, 0) / 100);
+  --glass-tint: rgb(var(--surface-tint) / var(--strength));
+  --window-glass: linear-gradient(var(--glass-tint), var(--glass-tint)), var(--rail);
 }
 /* 云母由系统直接提供不透明底色，重复叠加面板底色会遮掉壁纸取色。 */
 :root:is([data-backdrop='mica'], [data-backdrop='mica-alt']) {

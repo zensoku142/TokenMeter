@@ -29,15 +29,11 @@ async function openAppSettings() {
   }
 }
 
-// Token Monitor v0.111.0 dashboard.js 中的周期切换规则，保留最后一个入口。
 function togglePeriod(key: DashboardPeriod) {
-  // 同一帧连续操作时 props 尚未重新渲染，在队列中按顺序计算每次修改。
-  emit('change', current => {
-    const selected = new Set(current.periods)
-    if (selected.has(key) && selected.size === 1) return {}
-    if (selected.has(key)) selected.delete(key)
-    else selected.add(key)
-    return { periods: dashboardChoices.filter(p => selected.has(p)) }
+  // 每次根据当前的预览重算，快速点击也不能移除最后一个可见时段。
+  emit('change', ({ periods }) => {
+    const next = dashboardChoices.filter(id => periods.includes(id) !== (key === id))
+    return next.length ? { periods: next } : {}
   })
 }
 function toggleCard(key: string) {
@@ -152,96 +148,102 @@ function select(field: 'ribbon' | 'window' | 'backdrop' | 'flow_mode', event: Ev
 </template>
 
 <style scoped>
-/* 移植 Token Monitor v0.111.0 dashboard.css 与 styles.css。MIT 见 third_party/token-monitor。 */
 .dash-settings-trigger {
-  anchor-name: --dashboard-settings;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  color: var(--text);
-  background: var(--control);
+  anchor-name:--dashboard-settings;
+  inline-size:28px;
+  block-size:28px;
+  padding:0;
+  color:var(--text);
+  background:var(--control);
 }
-svg { width: 14px; height: 14px; }
+svg { inline-size:14px; block-size:14px; }
 .dash-settings {
-  position: fixed;
-  inset: 48px 12px auto auto;
-  top: max(8px, calc(anchor(--dashboard-settings bottom, 40px) + 8px));
-  right: max(8px, anchor(--dashboard-settings right, 12px));
-  margin: 0;
-  width: min(320px, calc(100vw - 16px));
-  max-height: calc(100vh - 60px);
-  overflow: auto;
-  padding: 14px;
-  color: var(--text);
-  background: color-mix(in srgb, var(--popup) 88%, transparent);
-  backdrop-filter: blur(18px);
-  border: 1px solid var(--stroke);
-  border-radius: 8px;
-  box-shadow: 0 12px 32px var(--shadow), 0 3px 8px #0001;
-  font-size: calc(11px * var(--ui-scale));
-  line-height: 1.5;
+  --space:10px;
+  --rule:1px solid var(--line);
+  position:fixed;
+  /* 不支持锚点定位的 WebView 沿用标题栏下方的固定边距。 */
+  inset:48px 12px auto auto;
+  top:max(8px,calc(anchor(--dashboard-settings bottom,40px) + 8px));
+  right:max(8px,anchor(--dashboard-settings right,12px));
+  margin:0;
+  padding:14px;
+  width:320px;
+  max-width:calc(100vw - 16px);
+  max-height:calc(100vh - 60px);
+  overflow:auto;
+  border:1px solid var(--stroke);
+  border-radius:8px;
+  box-shadow:0 12px 32px var(--shadow),0 3px 8px #0001;
+  backdrop-filter:blur(18px);
+  background:color-mix(in srgb,var(--popup) 88%,transparent);
+  color:var(--text);
+  line-height:1.5;
+  font-size:var(--report-label);
 }
-.dash-settings:is(:popover-open, .\:popover-open) { display: grid; gap: 10px; }
-.dash-settings h2 { font-size: calc(14px * var(--ui-scale)); margin: 0; }
-.reset { width: 24px; height: 24px; padding: 0; color: var(--muted); }
-.dash-settings-group + .dash-settings-group {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
+.dash-settings:is(:popover-open,.\:popover-open) { display:grid; gap:var(--space); }
+.dash-settings :is(h2,h3,[role=alert]) { margin:0; }
+.dash-settings h2 { font-size:calc(14px * var(--ui-scale)); }
+.reset { width:24px; height:24px; padding:0; }
+.reset, .open-settings, h3, small, summary svg { color:var(--muted); }
+h3, .period-tab-chip { font-size:var(--report-tiny); }
+h3 { font-weight:500; letter-spacing:.12em; }
+small { font-size:var(--report-caption); }
+.dash-settings-group:not(:first-child) {
+  padding-block-start:var(--space);
+  margin-block-start:var(--space);
 }
-h3 { color: var(--muted); font-size: calc(10px * var(--ui-scale)); letter-spacing: .12em; margin: 0; font-weight: 500; }
+.dash-settings-group + section, :is(label,details) + :is(label,details) {
+  border-block-start:var(--rule);
+}
 label, summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 32px;
-  padding-block: 5px;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  justify-content:space-between;
+  padding-block:5px;
+  min-height:32px;
 }
-label + label, details, details + label { border-top: 1px solid var(--line); }
-summary { cursor: pointer; list-style: none; }
-summary::-webkit-details-marker { display: none; }
-summary svg { color: var(--muted); }
-details[open] svg { transform: rotate(90deg); }
-details label { margin-left: 8px; }
-small { font-size: calc(10.5px * var(--ui-scale)); color: var(--muted); }
-input.switch { width: 34px; height: 20px; margin: 0; }
-.switch::before { width: 14px; height: 14px; background: var(--muted); }
-.switch:checked { background: var(--text); border-color: var(--text); }
-.switch:checked::before { transform: translateX(14px); background: var(--bg); }
+summary { list-style:none; cursor:pointer; }
+summary::-webkit-details-marker { display:none; }
+details[open] svg { transform:rotate(90deg); }
+details label { margin-inline-start:8px; }
+input.switch { margin:0; block-size:20px; inline-size:34px; }
+.switch::before {
+  inline-size:14px;
+  block-size:14px;
+  background:var(--muted);
+}
+.switch:checked { border-color:var(--text); background:var(--text); }
+.switch:checked::before { background:var(--bg); transform:translateX(14px); }
+select, .period-tab-list, .period-tab-chip { border:var(--rule); }
 select {
-  max-width: 65%;
-  height: 29px;
-  padding-inline: 6px;
-  background: var(--control);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  cursor: pointer;
+  max-inline-size:65%;
+  padding-inline:6px;
+  height:29px;
+  cursor:pointer;
+  background:var(--control);
+  border-radius:7px;
 }
-option { background: var(--popup); }
+option, .save-error { background:var(--popup); }
 .period-tab-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  width: fit-content;
-  max-width: 100%;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  width:fit-content;
+  max-inline-size:100%;
+  display:flex;
+  flex-flow:row wrap;
+  padding:3px;
+  gap:3px;
+  border-radius:10px;
 }
 .period-tab-chip {
-  min-width: 30px;
-  height: 24px;
-  padding-inline: 5px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--control);
-  font-size: calc(10px * var(--ui-scale));
+  height:24px;
+  min-inline-size:30px;
+  padding-inline:5px;
+  border-radius:999px;
 }
-.period-tab-chip[aria-pressed="false"] { color: var(--muted); background: transparent; }
-.period-tab-chip[aria-pressed="true"] { background: var(--selection); border-color: var(--stroke); }
-.period-tab-chip:disabled { cursor: default; opacity: .85; }
-.open-settings { color: var(--muted); height: 26px; }
-[role='alert'] { color: var(--red); margin: 0; }
-.save-error { position: fixed; top: 50px; right: 20px; background: var(--popup); padding: 8px; z-index: 2; }
+.period-tab-chip[aria-pressed=false] { background:transparent; color:var(--muted); }
+.period-tab-chip[aria-pressed=true] { border-color:var(--stroke); background:var(--selection); }
+.period-tab-chip:disabled { opacity:.85; cursor:default; }
+.open-settings { block-size:26px; }
+[role=alert] { color:var(--red); margin:0; }
+.save-error { position:fixed; inset:50px 20px auto auto; z-index:2; padding:8px; }
 </style>
