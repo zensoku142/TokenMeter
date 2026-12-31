@@ -11,6 +11,8 @@ import { configureRates, formatCompactCurrencyFromUsd, formatCompactTokens, form
 import { decodeThemeCode, encodeThemeCode, palettes, themeCssVarEntries } from '../src/presentation/palette'
 import { interfaceLocale } from '../src/presentation/language'
 import { amounts, dailyHistory, periodTotals, validDay } from '../src/dashboard/periods'
+import { projectActivity } from '../src/dashboard/activity'
+import { historyRows } from '../src/dashboard/series'
 
 test('日历按真实日期和零用量中断连续记录，缺失活动与实测零分开', () => {
   expect(validDay('2024-02-29')).toBe(true)
@@ -37,6 +39,35 @@ test('周期费用在汇总以后取六位，别名只合并平台，不改模�
   expect(total).toMatchObject({ totalTokens:20, costUsd:0.000001, unpricedTokens:20, unclassifiedTokens:6,
     clients:{antigravity:20}, models:{'antigravity-cli':20}, capabilities:{tokenComponents:false} })
   expect(Object.keys(total.clients)).toEqual(['antigravity'])
+})
+
+test('工具别名在周期和分时使用同一口径，切换到模型维度仍按原名筛选', () => {
+  const date = '2024-02-29'
+  const providers = ['antigravity', 'antigravity-cli', 'codex']
+  const readings = providers.map((name, i) => ({
+    at: i, minute: i * 5, model: name, read: 5, miss: 15, output: 200 + i, duration: 1000,
+  }))
+  for (let mask = 0; mask < 8; mask++) {
+    const names = providers.filter((_, i) => mask & (1 << i))
+    const rows = Object.fromEntries(names.map(name => [name, [readings[providers.indexOf(name)]]]))
+    const parts = Object.fromEntries(names.map(name => [name, { ...amounts(), tokens: 220 + providers.indexOf(name) }]))
+    const day = { ...amounts(), date, perClient: parts, perModel: parts, tokenComponentsAvailable: true,
+      activeTimeMs: null, messages: null, tokens: Object.values(parts).reduce((sum, item) => sum + item.tokens, 0) }
+    const totals = periodTotals([day], { start: date, end: date })
+    const legacy = projectActivity({ [date]: rows }, 5, 'client', new Set(['antigravity-cli']))
+    expect(legacy.days.get(date)?.total).toBe(mask & 2 ? 221 : 0)
+    for (const [axis, table] of [['client', totals.clients], ['model', totals.models]] as const) {
+      const [trend] = historyRows([{ ...day, intensity: 0, tokenIntensity: 0, costIntensity: 0 }], axis)
+      expect(Object.fromEntries(Object.entries(trend.series).map(([key, item]) => [key, item.tokens]))).toEqual(table)
+      for (const key of Object.keys(table)) for (const interval of [1, 5, 60]) {
+        const result = projectActivity({ [date]: rows }, interval, axis, new Set([key]))
+        const actual = result.days.get(date)!
+        expect(actual.total).toBe(table[key])
+        expect(actual.points.reduce((sum, point) => sum + point.total, 0)).toBe(table[key])
+        expect(result.models.reduce((sum, model) => sum + model.output, 0)).toBe(table[key] - result.models.length * 20)
+      }
+    }
+  }
 })
 
 test('小窗和仪表盘的金额、单位进位与界面语言保持兼容', () => {

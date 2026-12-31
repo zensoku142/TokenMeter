@@ -150,30 +150,16 @@ pub(super) fn build_panel(state: &Scanner) -> Snapshot {
         partial_activity,
         ..Default::default()
     };
-    let prices = &state.collected.prices;
-    for (provider, source) in &state.collected.sources {
-        for g in &source.groups {
-            let charge = pricing::charge(
-                prices,
-                provider,
-                &g.model,
-                &g.day,
-                &g.stats,
-                g.standard_cost,
-            );
-            update_cell(&mut summary.days, &g.day, provider, |(parts, cost)| {
-                parts.add(true, &g.stats);
+    daily_amounts(
+        state,
+        &mut summary.days,
+        |day, provider, _, totals, charge, cache_known| {
+            update_group(day, provider, |(parts, cost)| {
+                parts.add(cache_known, totals);
                 cost.merge(charge);
             });
-        }
-    }
-    for (_, row, _, day) in Filter::default().matching(state) {
-        let totals = Totals::priced(row, prices, &day);
-        update_cell(&mut summary.days, &day, &row.provider, |(parts, cost)| {
-            parts.add(row.provider != "zcode", &totals);
-            cost.merge(totals.charge);
-        });
-    }
+        },
+    );
     Snapshot {
         issues: state.errors,
         revalidate: false,

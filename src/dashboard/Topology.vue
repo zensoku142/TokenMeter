@@ -8,6 +8,7 @@ import { brands } from '../presentation/brandColors'
 import { trace, useTopology, projectPaint, type Station } from './topology'
 import SessionMark from './SessionMark.vue'
 import ContextMeter from './ContextMeter.vue'
+import DeviceRate from './DeviceRate.vue'
 import ChartTip from './ChartTip.vue'
 import { contextValue } from './sessions'
 
@@ -65,6 +66,18 @@ function clear(){
   hovered.value=''
   marker.value=undefined
   anchor.value=undefined
+}
+// WebKit 滚动后会在静止指针下补发进入和移动事件。坐标真正变化后才开启新一行的提示。
+let pointerX=NaN,pointerY=NaN
+function hover(node:Station,e:PointerEvent){
+  if(e.clientX===pointerX&&e.clientY===pointerY)return
+  pointerX=e.clientX
+  pointerY=e.clientY
+  if(marker.value!==e.currentTarget)show(node,e)
+}
+function leave(e:PointerEvent){
+  if(e.clientX!==pointerX||e.clientY!==pointerY)pointerX=pointerY=NaN
+  clear()
 }
 function show(node:Station,e:Event){
   clear()
@@ -185,7 +198,7 @@ onDeactivated(()=>{
               'is-split':phases.get(n.key)===null,'multi':n.colors&&n.colors.length>1}]"
             :data-topo-kind="col.kind" :data-topo-id="n.key" :data-key="col.kind+':'+n.key"
             :data-flow-phase="phases.get(n.key)??0" :data-related="focus?.ids.has(n.key)||undefined"
-            @click="open(n)" @pointerenter="show(n,$event)" @pointerleave="clear" @focus="show(n,$event)" @blur="clear">
+            @click="open(n)" @pointermove="hover(n,$event)" @pointerleave="leave" @focus="show(n,$event)" @blur="clear">
             <i v-if="col.kind==='hub'||n.connected" class="topo-port inlet" :data-port="(col.kind==='hub'?'hub-in:':'end:')+n.key"></i>
             <span class="topo-node-main">
               <span class="topo-node-ident">
@@ -202,7 +215,7 @@ onDeactivated(()=>{
                 <span v-for="id of tools(n).slice(0,3)" :key="id" class="row-icon" v-bind="brandMark(id)"/>
                 <span v-if="tools(n).length>3">+{{ tools(n).length-3 }}</span>
               </span>
-              <span v-else-if="n.speed" class="topo-node-sub-text"><span class="topo-live-rate">{{ n.note }}</span></span>
+              <DeviceRate v-else-if="n.local" :project="n.meta"/>
               <span v-else class="topo-session-meta">
                 <span class="topo-node-sub-text">{{ n.note }}</span><template v-if="n.session?.owner.reasoningEffort"> · <span class="dash-session-effort">{{ n.session.owner.reasoningEffort }}</span></template><span v-if="n.session&&!n.session.review&&groupHint(n.session)"> · {{ groupHint(n.session) }}</span>
               </span>

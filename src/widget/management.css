@@ -18,7 +18,7 @@
   font: .6875rem/1.45 var(--ui-font, 'Segoe UI', sans-serif);
   color: var(--text);
 }
-.meter-page[data-theme="dark"] :is(.codex, .openai, .cursor, .nayuto, .mimo, .qoder).logo {
+.meter-page[data-theme="dark"] :is(.codex, .openai, .cursor, .mimo, .qoder).logo {
   filter: brightness(0) invert(.9);
 }
 .meter-page .meter-empty {

@@ -34,6 +34,10 @@ pub fn init(db: &Connection) -> Result<()> {
 
 pub fn clear(tx: &Transaction, start: &str, end: &str) -> Result<()> {
     init(tx)?;
+    // 旧版已承诺不再上传的日期继续排除。首次仅清本机前保留旧范围，后续本机操作不改变同步内容。
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS legacy_sync_exclusions AS SELECT start,end FROM history_exclusions",
+    )?;
     tx.execute("DELETE FROM dashboard_preview", [])?;
     // 与面板历史原子清除。即使首次扫描尚未发生，随后重扫或恢复日志也不能回填。
     tx.execute(

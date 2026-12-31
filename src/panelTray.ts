@@ -19,7 +19,7 @@ export function usePanelTray() {
     return { value, stale, low, tooltip }
   })
   watchEffect(() => {
-    const titles = ['打开 TokenMeter', '显示/隐藏', '刷新', '设置', '退出', '细环排序', '仪表盘'].map(t)
+    const titles = ['打开 TokenMeter', '显示/隐藏', '刷新', '设置', '退出', '额度条排序', '仪表盘'].map(t)
     void invoke('localize_tray', { titles }).catch(notify)
   })
   // 只在可见文本、状态或预设变化时更新原生图标，计时器触发不重复绘制。

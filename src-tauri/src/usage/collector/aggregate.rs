@@ -7,28 +7,32 @@ fn active_times(
     spans: HashMap<Arc<str>, Vec<(i64, i64)>>,
     days: &mut BTreeMap<String, (usize, Option<u64>)>,
 ) {
+    // 同一轮汇总的同一个本地日共用次日边界。按日期取值，夏令时切换日不能直接加 24 小时。
+    let mut calendar = report::calendar::Calendar::default();
+    let mut ends = HashMap::new();
     let mut add = |mut begin: i64, end: i64| {
         while begin < end {
-            let Some(time) = Local.timestamp_millis_opt(begin).single() else {
+            let Some((time, day)) = calendar.at(begin) else {
                 break;
             };
             let date = time.date_naive();
-            let Some(tomorrow) = date.succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0)) else {
-                break;
-            };
-            let boundary = Local.from_local_datetime(&tomorrow).earliest().or_else(|| {
+            let boundary = ends.entry(date).or_insert_with(|| {
+                let tomorrow = date.succ_opt()?.and_hms_opt(0, 0, 0)?;
                 Local
-                    .from_local_datetime(&(tomorrow + chrono::Duration::hours(1)))
+                    .from_local_datetime(&tomorrow)
                     .earliest()
+                    .or_else(|| {
+                        Local
+                            .from_local_datetime(&(tomorrow + chrono::Duration::hours(1)))
+                            .earliest()
+                    })
+                    .map(|v| v.timestamp_millis())
             });
-            let Some(next) = boundary
-                .map(|v| v.timestamp_millis())
-                .filter(|&n| n > begin)
-            else {
+            let Some(next) = boundary.filter(|&n| n > begin) else {
                 break;
             };
             let stop = next.min(end);
-            if let Some((_, ms)) = days.get_mut(&date.to_string()) {
+            if let Some((_, ms)) = days.get_mut(day.as_ref()) {
                 *ms.get_or_insert(0) += (stop - begin) as u64;
             }
             begin = stop;

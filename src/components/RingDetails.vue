@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronDown, Link, Ticket, TicketCheck } from '@lucide/vue'
 import RingRecent from './RingRecent.vue'
+import RingIcon from './RingIcon.vue'
 import { useAccountSpeed } from '../accountSpeed'
 import type { RatePoint } from '../tokenRate'
 import { invoke } from '@tauri-apps/api/core'
@@ -16,7 +17,6 @@ import {
   applySurface,
   dark,
   error,
-  icon,
   nativeMaterial,
   providers,
   notices,
@@ -34,6 +34,7 @@ import {
   quotaName,
   tone,
   resetCountdown,
+  ringLevel,
   ringTint,
   tokens,
 } from '../metrics'
@@ -57,6 +58,25 @@ const localProvider = computed(() => {
 const displayName = computed(() => item.value?.name.replace(/^([^@\s])[^@\s]*@/, '$1***@'))
 const snapshot = computed(() => status(item.value))
 const data = computed(() => snapshot.value?.data)
+const level = computed(() => item.value && prefs.value.ring_auto_fold && prefs.value.ring_fold_quota
+  ? ringLevel(item.value.id, data.value) : undefined)
+const resetting = ref(false)
+const resetMessage = ref('')
+watch([item, () => data.value?.at], () => { resetMessage.value = '' })
+async function resetLevel() {
+  const account = item.value
+  const at = data.value?.at
+  if (!account || !at || resetting.value) return
+  resetting.value = true
+  try {
+    await invoke('reset_ring_balance', { id: account.id, revision: account.revision, at })
+    if (item.value === account && data.value?.at === at) resetMessage.value = '已重置'
+  } catch {
+    if (item.value === account && data.value?.at === at) resetMessage.value = '保存失败，请重试'
+  } finally {
+    resetting.value = false
+  }
+}
 const news = ref(false)
 const postError = ref(false)
 const showNews = computed(() => item.value?.provider === 'codex' && prefs.value.reset_news)
@@ -389,7 +409,7 @@ onUnmounted(() => {
     <div ref="viewport" class="details-scroll">
       <section v-if="item" class="details-body" ref="body">
         <div class="row heading">
-          <img :src="icon(item.provider)" alt="" class="logo" :class="item.provider" />
+          <RingIcon :account="item" />
           <strong class="clip" :title="t(providers[item.provider])">
             {{ t(providers[item.provider]) }}
           </strong>
@@ -470,6 +490,16 @@ onUnmounted(() => {
             }}</span>
             <b>{{ amount(data, false, item.provider).replace('—', '--') }}</b>
           </div>
+          <div v-if="level" class="between water-reference">
+            <small>{{ t(level.custom ? '自定义上限' : !level.official ? '满水位参考'
+              : item.provider === 'workbuddy' ? '套餐基础积分总量' : '积分总量') }}
+              {{ level.full > 0 ? money(level.full, data.currency) : '—' }}
+            </small>
+            <button v-if="!level.official && !level.custom" class="link" :title="t('将当前余额设为满水位')"
+              :disabled="resetting || !!issue || snapshot?.loading || !(data.balance && data.balance > 0)"
+              @click.stop="resetLevel">{{ t('重置水位') }}</button>
+          </div>
+          <small v-if="level && resetMessage" role="status">{{ t(resetMessage) }}</small>
         </div>
         <div
           v-if="points"
@@ -696,6 +726,8 @@ onUnmounted(() => {
   white-space: normal;
   text-align: right;
 }
+.water-reference { flex-wrap: wrap; gap: 4px; }
+.water-reference button { padding: 0; height: 22px; font-size: 11px; }
 .trend, .reset-news, .hover-card :deep(.recent) {
   padding-top: 9px;
   background: var(--divider) no-repeat top / 100% 1px;

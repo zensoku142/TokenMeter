@@ -1,5 +1,6 @@
 // WebView、Windows 磨砂层和点击区域共用相对坐标，避免 DPI 取整后错位。
 export type Edge = 'left' | 'right' | 'top' | 'bottom' | ''
+export type RailActivity = 'running' | 'waiting' | 'idle' | 'unknown'
 export type RingTarget = { id: string; top: number; centerX?: number }
 type WorkArea = { position: { x: number; y: number }; size: { width: number; height: number } }
 export function horizontalRail(edge: Edge) {

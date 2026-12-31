@@ -1,5 +1,6 @@
 import { activitySeries } from '../activity'
 import type { ActivityRow } from '../types'
+import { clientId } from './periods'
 
 export type ActivityDays = Record<string, Record<string, ActivityRow[]>>
 type Series = ReturnType<typeof activitySeries>
@@ -12,7 +13,7 @@ export function projectActivity(data: ActivityDays, interval: number, axis: stri
     const rows = Object.entries(providers).flatMap(([provider, items]) => {
       if (!selection.size) return items
       if (axis === 'model') return items.filter(row => selection.has(row.model))
-      return selection.has(provider) ? items : []
+      return selection.has(provider) || selection.has(clientId(provider)) ? items : []
     })
     const series = activitySeries(rows, interval)
     days.set(day, series)

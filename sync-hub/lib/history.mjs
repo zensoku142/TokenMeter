@@ -1,4 +1,4 @@
-import { dictionary, entries, add, historyClient, number, count, validDay, utcDay, dayOffset } from './values.mjs'
+import { dictionary, entries, add, historyClient, number, count, record, validDay, utcDay, dayOffset } from './values.mjs'
 
 // 日明细只保留滑动窗口，日历与月汇总仍可包含更早的时间。
 export function historyInput(raw, available) {
@@ -30,18 +30,20 @@ function missing(row) {
   return count(row?.unpricedTokens, Math.max(0, number(row?.tokens)))
 }
 
-function unknown(row) {
-  const tokens = Math.max(0, number(row.tokens))
-  if (!Object.hasOwn(row, 'unclassifiedTokens')) return row.tokenComponentsAvailable === true ? 0 : tokens
-  return Math.max(0, Math.min(tokens, number(row.unclassifiedTokens)))
-}
-
 const components = ['cacheReadTokens', 'cacheWriteTokens', 'outputTokens']
+const dated = row => typeof row?.date === 'string' && validDay(row.date.slice(0, 10))
 
 function accumulate(group, row, daily, detail = false) {
   group.tokens += number(row.tokens)
   group.cost += number(row.cost)
-  if ('messages' in group) group.messages += number(row.messages)
+  if (daily || detail) {
+    if ('messages' in group) group.messages += number(row.messages)
+  } else {
+    // 新设备直接报月消息数，旧设备只报各工具小计。合并前逐设备择一，显式零也有效。
+    const messages = number(row.messages, NaN)
+    add(group, 'messages', Number.isFinite(messages) ? messages :
+      entries(row.perClient).reduce((sum, [, part]) => sum + number(part?.messages), 0))
+  }
   if ('activeTimeMs' in group) group.activeTimeMs += number(row.activeTimeMs)
   const unpaid = missing(row)
   if (unpaid) add(group, 'unpricedTokens', unpaid)
@@ -50,16 +52,22 @@ function accumulate(group, row, daily, detail = false) {
       const n = number(row[field])
       if (!detail || n > 0) add(group, field, n)
     }
-    add(group, 'unclassifiedTokens', unknown(row))
+    // v0.115 的每一层独立声明分量。工具和模型不能从日总数推断已知的普通输入。
+    const tokens = Math.max(0, number(row.tokens))
+    const unknown = Object.hasOwn(row, 'unclassifiedTokens') ? number(row.unclassifiedTokens)
+      : row.tokenComponentsAvailable === true ? 0 : tokens
+    add(group, 'unclassifiedTokens', Math.max(0, Math.min(tokens, unknown)))
     if (!detail && row.tokenComponentsAvailable !== true) group.tokenComponentsAvailable = false
   }
   if (detail) return
   for (const [id, values] of entries(row.perClient)) {
+    if (!record(values)) continue
     const key = historyClient(id) || id
     const part = group.perClient[key] ??= { tokens: 0, cost: 0, messages: 0 }
     accumulate(part, values, daily, true)
   }
   for (const [id, values] of entries(row.perModel)) {
+    if (!record(values)) continue
     const part = group.perModel[id] ??= { tokens: 0, cost: 0 }
     accumulate(part, values, daily, true)
   }
@@ -70,9 +78,11 @@ function combine(sources, field) {
   const rows = new Map()
   for (const source of sources) {
     for (const item of source[field]) {
-      const id = field === 'dailyTotals' ? String(item?.date || '').slice(0, 10) : item[key]
-      if (!id && field === 'dailyTotals') continue
+      const value = item?.[key]
+      if (typeof value !== 'string' || !value) continue
+      const id = field === 'dailyTotals' ? value.slice(0, 10) : value
       if (!rows.has(id)) {
+        if (field === 'daily' && !dated(item) || field === 'monthly' && !validDay(id + '-01')) continue
         const base = { [key]: id, tokens: 0, cost: 0, activeTimeMs: 0 }
         if (field !== 'dailyTotals') Object.assign(base, { perClient: dictionary(), perModel: dictionary() })
         if (field === 'daily') Object.assign(base, { messages: 0, tokenComponentsAvailable: true })
@@ -95,7 +105,8 @@ function summary(daily, monthly, calendar, today) {
     info.totalTokens += row.tokens
     info.totalCost += row.cost
     if (missing(row)) add(info, 'unpricedTokens', missing(row))
-    for (const tool of Object.values(row.perClient)) info.messages += tool.messages
+    info.messages += row.messages
+    delete row.messages // 旧协议只在 summary 里返回跨工具的消息总数。
   }
   for (const row of monthly.length ? monthly : daily) info.activeTimeMs += row.activeTimeMs
   const models = dictionary()
@@ -133,7 +144,7 @@ function summary(daily, monthly, calendar, today) {
   return info
 }
 
-export function historyOf(devices, now) {
+export function historyOf(devices, now, cache) {
   const sources = []
   let latest = ''
   for (const device of devices) {
@@ -156,13 +167,17 @@ export function historyOf(devices, now) {
     if (key > latest && key >= utcDay(now - 43200000) && key <= utcDay(now + 50400000)) latest = key
   }
   const today = latest || new Date(now).toLocaleDateString('sv-SE')
+  // 缓存只属于一次设备快照。每次先按设备窗口解析今天，跨日和时钟回拨都要重算。
+  if (cache?.today === today) return cache.history
   const start = dayOffset(today, -369)
   const daily = combine(sources, 'daily').filter(d => d.date.slice(0, 10) >= start && d.date.slice(0, 10) <= today)
   const monthly = combine(sources, 'monthly')
-  const complete = sources.length && sources.every(h => h.summary.activeDaysComplete === true && h.dailyTotals)
+  // 损坏的历史日历不能声称覆盖全部活跃日。仍可显示有依据的日明细。
+  const complete = sources.length && sources.every(h => h.summary.activeDaysComplete === true && h.dailyTotals?.every(dated))
   const result = { daily, monthly }
   if (complete) result.dailyTotals = combine(sources, 'dailyTotals')
   result.summary = summary(daily, monthly, result.dailyTotals, today)
+  if (cache) Object.assign(cache, { today, history: result, fields: undefined })
   return result
 }
 
@@ -170,6 +185,8 @@ export function historyOf(devices, now) {
 // 逐段更新，长历史不需要在内存里再拼一份完整的字符串。
 export function revision(value) {
   let a = 2166136261, b = 2654435769
+  // 只在本次计算中复用重复的 JSON 字段名，限制外部模型和项目名带来的额外内存。
+  const names = new Map()
   function append(part) {
     for (let i = 0; i < part.length; i++) {
       const unit = part.charCodeAt(i)
@@ -178,6 +195,7 @@ export function revision(value) {
     }
   }
   function emit(data) {
+    if (Number.isFinite(data)) return append(String(data))
     if (!data || typeof data !== 'object') return append(JSON.stringify(data) ?? 'null')
     const list = Array.isArray(data)
     append(list ? '[' : '{')
@@ -186,7 +204,14 @@ export function revision(value) {
     for (const key of keys) {
       if (!list && data[key] === undefined) continue
       if (comma) append(',')
-      if (!list) append(JSON.stringify(key) + ':')
+      if (!list) {
+        let field = names.get(key)
+        if (!field) {
+          field = JSON.stringify(key) + ':'
+          if (names.size < 128) names.set(key, field)
+        }
+        append(field)
+      }
       emit(data[key])
       comma = true
     }
@@ -196,20 +221,32 @@ export function revision(value) {
   return [a, b].map(word => (word >>> 0).toString(16).padStart(8, '0')).join('')
 }
 
-export function historyFields(devices, now) {
-  const history = historyOf(devices, now)
+export function historyFields(devices, now, cache) {
+  const history = historyOf(devices, now, cache)
+  if (cache?.fields) return cache.fields
   const recent = (rows, width) => rows.slice(-width).map(item => {
     const { date, month, tokens, cost, activeTimeMs, unpricedTokens } = item
     return { date, month, tokens, cost, activeTimeMs, ...(unpricedTokens ? { unpricedTokens: missing(item) } : {}) }
   })
+  const deviceRevision = item => {
+    if (!Object.hasOwn(item, 'history')) return 'missing'
+    if (item.history === null) return 'unavailable'
+    const previous = cache?.revisions.get(item)
+    if (previous) return previous
+    const id = revision(historyInput(item.history))
+    cache?.revisions.set(item, id)
+    return id
+  }
   const identity = devices.map(item => ({
     deviceId: String(item.deviceId || item.id || '').trim(),
     historyAvailable: Object.hasOwn(item, 'historyAvailable') ? item.historyAvailable === true : 'missing',
-    history: !Object.hasOwn(item, 'history') ? 'missing' : item.history === null ? 'unavailable' : revision(historyInput(item.history)),
+    history: deviceRevision(item),
   })).filter(item => item.deviceId).sort((x, y) => x.deviceId.localeCompare(y.deviceId))
-  return {
+  const fields = {
     historyPreview: { daily: recent(history.daily, 30), monthly: recent(history.monthly, 12), summary: history.summary },
     historyRevision: revision(history),
     deviceHistoryRevision: revision(identity),
   }
+  if (cache) cache.fields = fields
+  return fields
 }

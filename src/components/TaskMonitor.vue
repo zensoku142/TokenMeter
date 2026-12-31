@@ -285,7 +285,7 @@ defineExpose({ reload })
       </label>
       <template v-if="isCodex && (interactive || (options.enabled && options.approval))">
         <label class="tm-ui-row settings-item master">
-          {{ t('在顶部细环审批命令') }}
+          {{ t('在顶部额度条审批命令') }}
           <input
             type="checkbox"
             class="tm-ui-checkbox settings-switch"

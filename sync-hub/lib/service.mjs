@@ -42,7 +42,9 @@ export function service(file, delay) {
   let state = db.state
   const pending = new PageUploads()
   const uploads = new Uploads()
-  const stats = () => statistics(state, pageVersions(state))
+  const revisions = new WeakMap()
+  let historyCache = { revisions }
+  const stats = () => statistics(state, pageVersions(state), Date.now(), historyCache)
   const stream = new LiveStats(stats, delay)
 
   // 每个写请求在读完正文后同步执行。存储提交失败时不改变读者能看到的快照和事件版本。
@@ -58,6 +60,8 @@ export function service(file, delay) {
       }
     }
     db.save(next, state)
+    // 写入成功才换代。同秒替换和删除同样生效，未改动设备的历史版本按对象身份复用。
+    if (next.devices !== state.devices) historyCache = { revisions }
     state = next
     if (reason === 'ingest') stream.queue()
     else stream.publish(reason)
@@ -137,7 +141,7 @@ export function service(file, delay) {
     stream, stats, ingest, remove, titles,
     count: () => Object.keys(state.devices).length,
     devices: sessions => ({ devices: deviceList(state, sessions) }),
-    history: () => historyOf(Object.values(state.devices), Date.now()),
+    history: () => historyOf(Object.values(state.devices), Date.now(), historyCache),
     getPage: (id, query, projects) => getPage(state, id, query, projects),
     putPage(id, input, projects) {
       const result = projects ? pending.acceptProjects(state, id, input) : pending.acceptRanges(state, id, input)

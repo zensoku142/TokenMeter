@@ -114,6 +114,7 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
     window.addEventListener('fixture-ring-ready', () => emit('ring-ready', null))
     window.addEventListener('fixture-ring-closed', () => emit('ring-closed', null))
     window.addEventListener('fixture-ring-shown', (e) => emit('ring-shown', (e as CustomEvent).detail))
+    window.addEventListener('fixture-activity', (e) => emit('ring-activity', (e as CustomEvent).detail))
     window.addEventListener('fixture-rate', (e) => emit('dashboard-rate', (e as CustomEvent).detail))
     window.addEventListener('fixture-pet-active', (e) => emit('pet_active', (e as CustomEvent).detail))
     window.addEventListener('fixture-toggle-float', () => emit('toggle_float', null))
@@ -167,6 +168,14 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
       Object.assign(prefs, (e as CustomEvent).detail)
       emit('configuration', structuredClone(config))
     })
+    window.addEventListener('fixture-ring-profiles', () => {
+      prefs.multi = true
+      for (const [i, name] of ['个人', '工作'].entries()) {
+        const id = 'buddy-' + i
+        accounts.push(Object.assign({ id, name, provider: 'workbuddy', pinned: true, fields: {}, revision: id }, { profile: !!i }))
+      }
+      emit('configuration', structuredClone(config))
+    })
     window.addEventListener('fixture-checkin', (e) => {
       const { id, ...receipt } = (e as CustomEvent).detail
       const period = Math.floor((Date.now() + (id === 'qoder' ? -2 : 8) * 3600000) / 86400000)
@@ -187,7 +196,7 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
       emit('panel-visibility', (e as CustomEvent).detail),
     )
     window.addEventListener('fixture-all', () => {
-      for (const id of ['openai', 'mimo', 'nayuto', 'workbuddy', 'trae', 'qoder'])
+      for (const id of ['openai', 'mimo', 'workbuddy', 'trae', 'qoder'])
         accounts.push({ ...accounts[0], id, provider: id, revision: id })
       for (const a of accounts) {
         const id = a.id
@@ -207,6 +216,7 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
           Object.assign(item, {
             currency: 'credits',
             balance: 865,
+            balance_level: { full: 1000, official: true },
             metrics: { plan_base: 865, plan_base_total: 1000, benefit: 0, benefit_total: 0 },
           })
         if (id === 'trae')
@@ -221,10 +231,11 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
             balance: 300,
             metrics: { plan_base: 200, plan_base_total: 300, extra: 100, extra_total: 100 },
           })
-        if (id === 'mimo' || id === 'nayuto' || id === 'deepseek')
+        if (id === 'mimo' || id === 'deepseek')
           Object.assign(item, {
-            currency: id === 'nayuto' ? 'USD' : 'CNY',
+            currency: 'CNY',
             balance: 128.64,
+            balance_level: { full: 300, official: false },
             metrics: {
               today_cost: 3.94,
               today_tokens: 280000,
@@ -300,6 +311,16 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
               }
             case 'ring_corridor':
               return (window as any).inGap || false
+            case 'watch_ring_activity':
+              Object.assign(window, { ringSources: args.providers })
+              return
+            case 'reset_ring_balance': {
+              const snapshot = snapshots[args.id]
+              if (snapshot.revision !== args.revision || snapshot.data.at !== args.at) throw 'STALE_DATA'
+              Object.assign(snapshot.data,{balance_level:{full:snapshot.data.balance,official:false}})
+              emit('reading',[args.id,structuredClone(snapshot)])
+              return
+            }
             case 'ring_recent_sessions':
               return {
                 sessions: !prefs.ring_recent ? [] : [32500,9740,2200].map((total,i)=>({
@@ -399,9 +420,10 @@ async function launch(page: Page, floating = false, empty = false, tasksAvailabl
               return { days: daily, unit: '', stale: false }
             case 'rendered':
               return false
+            case 'clearable_history_days':
             case 'clear_history':
-              sessionStorage.setItem('cleared', JSON.stringify(args))
-              return
+              sessionStorage.setItem('history-command', cmd)
+              throw 'History deletion is disabled'
             case 'data_location':
               return { current: 'C:/example/data', error: '' }
             case 'pet_state':
@@ -719,7 +741,80 @@ test('七个设置入口都在原窗口整页切换，返回菜单后恢复原�
   expect(issues).toEqual([])
 })
 
-test('多设备同步校验地址与密钥，编辑不回显密钥，移除远端记录须另行选择', async ({ page }, info) => {
+test('设置搜索直达窗口页签和管理页，返回保留结果，Esc 先清空', async ({ page }, info) => {
+  const issues = await launch(page, false, false, true)
+  await waitPanelLayout(page)
+  await page.keyboard.press('Control+,')
+  const search = page.getByRole('searchbox', { name: '搜索设置' })
+  const hits = page.locator('.settings-result')
+  await expect(search).toBeFocused()
+  await expect(page.locator('[data-settings-section=window]')).toContainText('任务监控')
+  await page.screenshot({ path: info.outputPath('menu.png'), animations: 'disabled' })
+  await search.fill('细环')
+  await expect(hits).toHaveCount(2)
+  await expect(hits.first()).toContainText('悬浮额度条')
+  await page.screenshot({ path: info.outputPath('rings.png'), animations: 'disabled' })
+  await search.press('Enter')
+  await expect(page.getByRole('tab', { name: '悬浮额度条' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('#display-page-edgeDock')).toContainText('查看各账户剩余额度')
+  await expect(page.locator('#meterRingEnabled')).not.toBeChecked()
+  await page.screenshot({ path: info.outputPath('quota-bar.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await expect(hits.first()).toBeFocused()
+  await expect(search).toHaveValue('细环')
+  await hits.last().click()
+  await expect(page.locator('.meter-page')).toHaveAttribute('data-page', 'rings')
+  await page.keyboard.press('Escape')
+  await expect(hits.last()).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(search).toHaveValue('')
+  await expect(search).toBeFocused()
+  await search.fill('气泡')
+  await search.press('Enter')
+  await expect(page.getByRole('tab', { name: '悬浮球' })).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Escape')
+  for (const [term, target] of [['多账号', 'multi'], ['通知', 'collection'], ['hooks', 'tasks']]) {
+    await search.fill(term)
+    await search.press('Enter')
+    await expect(page.locator('.meter-page')).toHaveAttribute('data-page', target)
+    await page.keyboard.press('Escape')
+    await expect(search).toHaveValue(term)
+  }
+  await search.fill('自动签到')
+  await expect(hits).toContainText('先连接积分账户')
+  await search.fill('不存在的设置')
+  await expect(page.locator('.settings-results')).toContainText('没有相符的项目')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#homePanel')).toBeVisible()
+  expect(issues).toEqual([])
+})
+
+test('窄窗设置搜索等待分包挂载并定位，普通入口不沿用上次搜索', async ({ page }) => {
+  const issues = await launch(page)
+  await waitPanelLayout(page)
+  await page.setViewportSize({ width: 320, height: 340 })
+  await page.keyboard.press('Control+,')
+  const search = page.locator('#settingsSearch')
+  await search.fill('任务监控')
+  await expect(page.locator('.settings-result')).toHaveCount(0)
+  for (const [term, selector] of [['日志目录', '.roots[open] button'], ['速率', '#showLiveTokenRateInput'], ['汇率', '[data-reset-setting=currency]']]) {
+    await search.fill(term)
+    await search.press('Enter')
+    await expect(page.locator(selector)).toBeInViewport()
+    await page.keyboard.press('Escape')
+  }
+  await search.fill('托盘')
+  await search.press('Enter')
+  await expect(page.locator('#display-tab-tray')).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await page.locator('[data-settings-section=window]').click()
+  await expect(page.locator('#display-tab-main')).toHaveAttribute('aria-selected', 'true')
+  expect(issues).toEqual([])
+})
+
+test('多设备同步校验地址与密钥，编辑不回显密钥，断开仅影响本机', async ({ page }, info) => {
   const errors = await launch(page)
   await waitPanelLayout(page)
   await page.keyboard.press('Control+,')
@@ -750,12 +845,11 @@ test('多设备同步校验地址与密钥，编辑不回显密钥，移除远�
   await expect(connect).toBeDisabled()
   await form.getByText('取消').click()
   await form.getByText('断开同步').click()
-  const remove = form.getByLabel(/同时删除/)
-  await expect(remove).not.toBeChecked()
-  await remove.check()
+  await expect(form.getByLabel(/同时删除/)).toHaveCount(0)
+  await expect(form.getByText('仅断开本机连接，Hub 上的统计会保留。')).toBeVisible()
   await form.getByText('确认断开').click()
   await expect(connect).toBeVisible()
-  expect(await page.evaluate(() => (window as any).removedRemote)).toBe(true)
+  expect(await page.evaluate(() => (window as any).removedRemote)).toBe(false)
   expect(errors).toEqual([])
 })
 
@@ -1089,7 +1183,7 @@ test('旧平台顺序沿用到额度账户，重新排序后主页与列表一�
 test('细环排序可用箭头和手柄，保留快捷入口且不改变主面板顺序', async ({ page }, info) => {
   const issues = await launch(page)
   await openPanelPage(page, 'rings')
-  await page.getByText('细环快捷入口').click()
+  await page.getByText('额度条快捷入口').click()
   await page.getByRole('checkbox', { name: 'MiMo 显示' }).check()
   await page.getByRole('checkbox', { name: 'OpenAI API 显示' }).check()
   const orderOnHome = homeOrder(page)
@@ -1101,7 +1195,7 @@ test('细环排序可用箭头和手柄，保留快捷入口且不改变主面�
     window.dispatchEvent(new CustomEvent('fixture-navigate', { detail: 'ring-order' })),
   )
   const order = page.locator('.meter-page .ring-order')
-  await expect(page.locator('#meter-title')).toHaveText('细环排序')
+  await expect(page.locator('#meter-title')).toHaveText('额度条排序')
   await expect(page.locator('dialog[open]')).toHaveCount(0)
   const rows = order.locator('[data-entry]')
   await expect(rows).toHaveCount(7)
@@ -1820,10 +1914,10 @@ test('逐个平台只展示本账户额度、余额或积分，不渲染第二�
   const issues = await launch(page)
   await page.evaluate(() => window.dispatchEvent(new Event('fixture-all')))
   await showAllAccounts(page)
-  await expect(page.locator('#homeLimits .home-limit-account')).toHaveCount(11)
+  await expect(page.locator('#homeLimits .home-limit-account')).toHaveCount(10)
   for (const [provider, value] of [
     ['codex','82%'], ['claude','64%'], ['cursor','64%'], ['antigravity','82%'],
-    ['deepseek','¥128.64'], ['mimo','¥128.64'], ['nayuto','$128.64'], ['openai','$15.60'],
+    ['deepseek','¥128.64'], ['mimo','¥128.64'], ['openai','$15.60'],
     ['workbuddy','865'], ['trae','1,234.56'], ['qoder','300'],
   ]) {
     await navigate(page, provider)
@@ -2296,7 +2390,7 @@ test('刷新与提醒在同一页滚动，系统页仍独立切换标签并重�
   await expect.poll(() => content.evaluate((el) => el.scrollTop)).toBe(0)
   expect(issues).toEqual([])
 })
-test('日摘要保留开关和按日期清除仍可用，不再打开旧统计弹窗', async ({ page }, info) => {
+test('日摘要保留开关仍可用，历史清除入口和日期查询均已停用', async ({ page }, info) => {
   const issues = await launch(page)
   await openPanelPage(page, 'system')
   const toggle = page.getByLabel('保留 Codex 本机日摘要')
@@ -2308,37 +2402,15 @@ test('日摘要保留开关和按日期清除仍可用，不再打开旧统计�
   await page.reload()
   await openPanelPage(page, 'system')
   await expect(toggle).not.toBeChecked()
-  await expect(page.getByRole('button', {name:'清除数据'})).toBeVisible()
+  await expect(page.getByRole('button', {name:'清除数据'})).toHaveCount(0)
+  await expect(page.getByText('确认清除', { exact: true })).toHaveCount(0)
+  await expect(page.locator('.clear-history, .history-calendar, .meter-page input[type=date]')).toHaveCount(0)
+  expect(await page.evaluate(() => sessionStorage.getItem('history-command'))).toBeNull()
   await expect(page.getByRole('button', {name:'Codex 日摘要'})).toHaveCount(0)
   expect(issues).toEqual([])
 })
 
 
-test('usage history requires a valid inclusive range and explicit confirmation', async ({ page }) => {
-  const issues = await launch(page)
-  await openPanelPage(page, 'system')
-  const start = page.locator('.meter-page').getByLabel('开始日期')
-  const end = page.locator('.meter-page').getByLabel('结束日期')
-  const clear = page.getByRole('button', { name: '清除数据' })
-  await expect(clear).toBeDisabled()
-  await start.fill('2024-02-29')
-  await end.fill('2024-02-28')
-  await expect(clear).toBeDisabled()
-  await end.fill('2024-02-29')
-  await clear.click()
-  await expect(page.getByText('下次同步时，Hub 也将移除这些日期的本机统计。')).toBeVisible()
-  await expect(start).toBeDisabled()
-  await page.getByRole('button', { name: '取消', exact: true }).click()
-  expect(await page.evaluate(() => sessionStorage.getItem('cleared'))).toBeNull()
-  await end.fill('2024-03-01')
-  await clear.click()
-  await page.getByRole('button', { name: '确认清除' }).click()
-  await expect(clear).toBeDisabled()
-  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('cleared')!))).toEqual({
-    start: '2024-02-29', end: '2024-03-01',
-  })
-  expect(issues).toEqual([])
-})
 test('Codex task extension works without an account and keeps notification preferences', async ({
   page,
 }, info) => {
@@ -2389,7 +2461,7 @@ test('Codex task extension works without an account and keeps notification prefe
   await expect(monitor).toBeChecked()
   await expect(approval).not.toBeChecked()
   await approval.check()
-  const interactive = page.getByLabel('在顶部细环审批命令', { exact: true })
+  const interactive = page.getByLabel('在顶部额度条审批命令', { exact: true })
   await expect(interactive).not.toBeChecked()
   await interactive.check()
   await expect(trust).toHaveText('正在检查')
@@ -2488,7 +2560,7 @@ test('多平台任务来源按平台安装、保存开关和过滤任务', async
   await enabled.check()
   await approval.check()
   await expect(completion).not.toBeChecked()
-  await expect(page.getByText('在顶部细环审批命令', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('在顶部额度条审批命令', { exact: true })).toHaveCount(0)
   await pickValue(page, '任务平台', 'cursor')
   await expect(install).toBeEnabled()
   await expect(enabled).toBeDisabled()
@@ -3250,6 +3322,7 @@ test('贴边图标随停靠方向排列，减少动态效果时立即展开，�
     await send('dock',edge)
     const rail = page.locator('.rail.'+edge)
     await expect(rail).toHaveClass(/folded/)
+    await expect(rail.locator('.rail-bot canvas')).toHaveCount(5)
     const logos = await rail.locator('.logo').evaluateAll(items => items.map(el=>{
       const {x,y,width,height}=el.getBoundingClientRect()
       return [x+width/2,y+height/2]
@@ -3270,6 +3343,150 @@ test('贴边图标随停靠方向排列，减少动态效果时立即展开，�
   await expect(page.locator('.rail')).not.toHaveClass(/folded|bottom/)
   await expect(page.locator('.rail b').first()).toHaveCSS('opacity','1')
   expect(issues).toEqual([])
+})
+
+test('细环角色按平台活动更新，收起时余额显示水位，展开看数字', async ({page},info) => {
+  const errors = await launch(page,true)
+  await expect(page.locator('.ball')).toBeVisible()
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await page.route(/\/RailBot\.vue(?:\?.*)?$/, async route => {
+    await delayed
+    await route.continue()
+  })
+  const send = (type:string,detail?:unknown) => page.evaluate(({type,detail}) =>
+    window.dispatchEvent(new CustomEvent('fixture-'+type,{detail})),{type,detail})
+  await page.setViewportSize({ width:58,height:782 })
+  await send('all')
+  await send('prefs',{floating:'light_ring',ring_auto_fold:true,ring_fold_quota:true,reduce_motion:'off'})
+  const bot = (id:string) => page.locator('.rail-bot.'+id)
+  const water = (id:string) => page.locator('.emblem').filter({has:bot(id)}).locator('.balance-water')
+  const sources = () => page.evaluate(()=>(window as any).ringSources)
+  await expect.poll(sources).toEqual(['claude','codex','deepseek','workbuddy'])
+  try {
+    await expect(page.locator('.rail img.logo.codex')).toBeVisible()
+  } finally {
+    release()
+  }
+  await expect(bot('codex').locator('canvas')).toHaveCount(1)
+  await expect(bot('deepseek')).toHaveAttribute('data-state','unknown')
+  await send('activity',{codex:'running',claude:'waiting',workbuddy:'idle'})
+  await expect(bot('codex').locator('.typing')).toBeVisible()
+  const actor = bot('codex').locator('canvas')
+  const offset = () => actor.evaluate(el => getComputedStyle(el).translate)
+  const initial = await offset()
+  await expect.poll(offset).not.toBe(initial)
+  await expect(bot('workbuddy').locator('canvas')).toHaveCSS('animation-name','none')
+  await expect(bot('claude')).toContainText('!')
+  await expect(bot('workbuddy')).toContainText('z')
+  await expect(water('deepseek')).toHaveCSS('opacity','1')
+  await expect(water('workbuddy')).toHaveClass(/credits/)
+  await expect(water('workbuddy').locator('svg')).toHaveCSS('transform',/matrix\(1, 0, 0, 1, 0, 4.59/)
+  await expect(page.locator('.rail .float-items > button > b').first()).toHaveCSS('opacity','0')
+  const pixels = () => bot('codex').locator('canvas').evaluate((el:HTMLCanvasElement) => el.toDataURL())
+  const frame = await pixels()
+  await expect.poll(pixels).not.toBe(frame)
+  await page.screenshot({path:info.outputPath('bots.png'),omitBackground:true})
+  await page.mouse.move(42,391)
+  await expect(page.locator('.rail .float-items > button > b').first()).toHaveCSS('opacity','1')
+  await expect(water('deepseek')).toHaveCSS('opacity','0')
+  await page.screenshot({path:info.outputPath('open.png'),omitBackground:true})
+  await page.mouse.move(0,0)
+  await send('prefs',{reduce_motion:'on',theme:'light'})
+  await expect(page.locator('.rail.folded')).toBeVisible()
+  await expect(actor).toHaveCSS('animation-name','none')
+  await expect(bot('codex').locator('canvas')).toHaveCount(1)
+  const still = await pixels()
+  await page.waitForTimeout(360)
+  expect(await pixels()).toBe(still)
+  await page.screenshot({path:info.outputPath('light.png'),omitBackground:true})
+  await send('reading',['workbuddy',{revision:'workbuddy',data:{
+    at:Date.now()/1000,windows:[],currency:'credits',balance:1100,balance_level:{full:1000,official:true},
+    metrics:{plan_base:990,plan_base_total:1000,benefit:110,benefit_total:200},
+  }}])
+  await expect(water('workbuddy').locator('svg')).toHaveCSS('transform',/matrix\(1, 0, 0, 1, 0, -2.72/)
+  await expect(page.locator('.rail button').filter({has:bot('workbuddy')}).locator('> b')).toHaveText('1,100')
+  await send('prefs',{ring_levels:{workbuddy:{currency:'credits',maximum:2200,hour:8}}})
+  await expect(water('workbuddy').locator('svg')).toHaveCSS('transform','matrix(1, 0, 0, 1, 0, 17)')
+  await send('prefs',{disabled_clients:['codex','dsh']})
+  await expect.poll(sources).toEqual(['claude','workbuddy'])
+  await expect(bot('codex')).toHaveAttribute('data-state','unknown')
+  await send('expanded',true)
+  await expect.poll(sources).toEqual([])
+  await send('expanded',false)
+  await expect.poll(sources).toEqual(['claude','workbuddy'])
+  await send('prefs',{ring_fold_quota:false})
+  await expect(water('deepseek')).toHaveCount(0)
+  await page.screenshot({path:info.outputPath('icons.png'),omitBackground:true})
+  await send('prefs',{ring_auto_fold:false})
+  await expect.poll(sources).toEqual([])
+  await expect(page.locator('.rail-bot')).toHaveCount(0)
+  await expect(page.locator('img.logo.codex')).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+test('细环详情只对参考水位提供手动重置，平台总量不可修改',async({page},info)=>{
+  const errors=await launch(page,true)
+  await page.setViewportSize({width:detailsWidth,height:460})
+  await page.goto('/?fixture=water#ring-details')
+  await page.waitForFunction(()=>!!(window as any).ringReady)
+  const send = (type:string,detail?:unknown) => page.evaluate(({type,detail}) =>
+    window.dispatchEvent(new CustomEvent('fixture-'+type,{detail})),{type,detail})
+  await send('all')
+  await send('prefs',{floating:'light_ring',ring_auto_fold:true,ring_fold_quota:true,reduce_motion:'on'})
+  await send('hover',{id:'deepseek',top:60})
+  const reference=page.locator('.water-reference')
+  const reset=reference.getByRole('button',{name:'重置水位'})
+  await expect(reference).toContainText('¥300.00')
+  await page.screenshot({path:info.outputPath('level.png'),omitBackground:true})
+  await reset.click()
+  await expect(reference).toContainText('¥128.64')
+  await expect(page.locator('.hover-card')).not.toHaveClass(/pinned/)
+  await send('hover',{id:'workbuddy',top:60})
+  await expect(reference).toContainText('套餐基础积分总量')
+  await expect(reference).toContainText('1,000')
+  await expect(reset).toHaveCount(0)
+  await send('prefs',{ring_levels:{workbuddy:{currency:'credits',hour:8,maximum:1200}}})
+  await expect(reference).toContainText('自定义上限')
+  await expect(reference).toContainText('1,200')
+  await expect(reset).toHaveCount(0)
+  await send('prefs',{ring_levels:{workbuddy:{currency:'USD',hour:8,maximum:35}}})
+  await expect(reference).toContainText('套餐基础积分总量')
+  expect(errors).toEqual([])
+})
+
+test('细环水位可按账户选择动态基准或自定义上限，零和负数不能保存',async({page},info)=>{
+  const errors = await launch(page)
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('fixture-all'))
+    window.dispatchEvent(new CustomEvent('fixture-prefs',{detail:{
+      floating:'light_ring',ring_auto_fold:true,ring_fold_quota:true,
+    }}))
+  })
+  await openPanelPage(page,'rings')
+  const label = 'DeepSeek 水位上限'
+  const target = page.getByRole('combobox',{name:label})
+  const saved=()=>page.evaluate(()=>JSON.parse(sessionStorage.getItem('saved-prefs') || '{}').ring_levels)
+  await expect(target).toContainText('08:00')
+  await pickValue(page,label,'7')
+  await expect.poll(saved).toMatchObject({deepseek:{hour:7}})
+  await pickValue(page,label,'custom')
+  const input=page.getByLabel('DeepSeek 自定义上限')
+  const confirm=page.getByRole('button',{name:'保存上限'})
+  for (const n of ['0','-1','']) {
+    await input.fill(n)
+    await expect(confirm).toBeDisabled()
+  }
+  await input.fill('200.25')
+  await confirm.click()
+  await expect.poll(saved).toMatchObject({deepseek:{hour:7,maximum:200.25,currency:'CNY'}})
+  await expect(page.getByRole('combobox',{name:'WorkBuddy 水位上限'})).toContainText('套餐基础积分总量')
+  await expect(page.getByText('签到奖励计入余额，不增加套餐上限。')).toBeVisible()
+  await target.scrollIntoViewIfNeeded()
+  await page.screenshot({path:info.outputPath('levels.png')})
+  await pickValue(page,label,'0')
+  await expect.poll(saved).toEqual({deepseek:{hour:0,currency:'CNY'}})
+  expect(errors).toEqual([])
 })
 
 test('floating views', async ({ page }, info) => {
@@ -3403,12 +3620,136 @@ test('贴边细环与 Edge Dock 的间距一致，窄栏保留金额和账户配
   expect(issues).toEqual([])
 })
 
+test('细环图标可选角色或原图，上传后跨窗口保留，损坏文件不覆盖', async ({page},info)=>{
+  const errors = await launch(page)
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('fixture-prefs',{detail:{
+    floating:'light_ring',ring_auto_fold:true,ring_fold_quota:true,
+  }})))
+  await openPanelPage(page,'rings')
+  const picker = page.getByRole('group',{name:'Codex 额度条图标'})
+  const edit = page.getByRole('button',{name:'Codex 更换图标'})
+  const saved = () => page.evaluate(()=>JSON.parse(sessionStorage.getItem('saved-prefs') || '{}').ring_icons)
+  await edit.click()
+  await expect(picker.locator('canvas')).toHaveCount(7)
+  await expect.poll(()=>picker.locator('canvas').evaluateAll(nodes=>nodes.every(node=>{
+    const canvas=node as HTMLCanvasElement
+    return canvas.getContext('2d')!.getImageData(0,0,canvas.width,canvas.height).data.some((v,i)=>i%4===3&&v>0)
+  }))).toBe(true)
+  await expect(picker.getByLabel('Codex · Q 版')).toHaveAttribute('aria-pressed','true')
+  await picker.getByLabel('平台原图').click()
+  await expect.poll(saved).toEqual({codex:'logo'})
+  await picker.getByLabel('DeepSeek · Q 版').click()
+  await expect.poll(saved).toEqual({codex:'deepseek'})
+  await page.screenshot({path:info.outputPath('choose-icon.png')})
+  const upload = async (buffer:Buffer)=>{
+    const chooser=page.waitForEvent('filechooser')
+    await picker.getByRole('button',{name:'上传图标'}).click()
+    await (await chooser).setFiles({name:'profile.png',mimeType:'image/png',buffer})
+  }
+  const sample = await page.evaluate(()=>{
+    const canvas = document.createElement('canvas')
+    canvas.width=360
+    canvas.height=180
+    const ctx=canvas.getContext('2d')!
+    ctx.fillStyle='#f03358'
+    ctx.fillRect(60,0,240,180)
+    return canvas.toDataURL().split(',')[1]
+  })
+  await upload(Buffer.from(sample,'base64'))
+  const preview = page.locator('.emblem img.uploaded-icon')
+  await expect(preview).toHaveCount(1)
+  expect(await preview.evaluate(async (image:HTMLImageElement)=>{
+    await image.decode()
+    return [image.naturalWidth,image.naturalHeight]
+  })).toEqual([72,36])
+  const first = await saved()
+  expect(first.codex).toMatch(/^data:image\/png;base64,iVBORw0KGgo/)
+  await upload(Buffer.from('invalid'))
+  await expect(picker.getByRole('alert')).toContainText('图片无效')
+  expect(await saved()).toEqual(first)
+  await page.evaluate(()=>sessionStorage.setItem('fail-appearance','1'))
+  await picker.getByLabel('平台原图').click()
+  await expect(picker.getByRole('alert')).toHaveText('保存失败，请重试')
+  expect(await saved()).toEqual(first)
+  await page.evaluate(()=>sessionStorage.removeItem('fail-appearance'))
+  await page.locator('.meter-page').getByRole('button',{name:'额度条排序'}).click()
+  await expect(page.locator('[data-entry="codex"] img')).toHaveAttribute('src',first.codex)
+  await page.goto('/#floating')
+  await page.reload()
+  await expect(preview).toHaveCSS('filter','none')
+  await expect(preview).toHaveAttribute('src',first.codex)
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('fixture-activity',{detail:{codex:'running'}})))
+  await expect(page.locator('.rail-bot.codex .typing')).toBeVisible()
+  await expect(page.locator('.rail-bot.codex img')).toHaveAttribute('src',first.codex)
+  await expect(page.locator('.rail-bot.claude canvas')).toBeVisible()
+  await page.goto('/?fixture=icon#ring-details')
+  await page.waitForFunction(()=>!!(window as any).ringReady)
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('fixture-hover',{detail:{id:'codex',top:60}})))
+  await expect(page.locator('.heading img.uploaded-icon')).toHaveAttribute('src',first.codex)
+  await page.goto('/')
+  await expect(page.locator('#homePanel')).toBeVisible()
+  await openPanelPage(page,'rings')
+  await edit.click()
+  await picker.getByRole('button',{name:'恢复默认值'}).click()
+  await expect.poll(saved).toEqual({})
+  await expect(picker.getByLabel('Codex · Q 版')).toHaveAttribute('aria-pressed','true')
+  expect(errors).toEqual([])
+})
+
+test('同平台两个账户互不覆盖图标，单独恢复默认', async ({page})=>{
+  const errors=await launch(page)
+  await page.evaluate(()=>window.dispatchEvent(new Event('fixture-ring-profiles')))
+  await openPanelPage(page,'rings')
+  const saved = () => page.evaluate(()=>JSON.parse(sessionStorage.getItem('saved-prefs') || '{}').ring_icons)
+  await page.getByRole('button',{name:'个人 更换图标'}).click()
+  await page.getByLabel('DeepSeek · Q 版').click()
+  await page.getByRole('button',{name:'工作 更换图标'}).click()
+  await page.getByLabel('Cursor · Q 版').click()
+  await expect.poll(saved).toEqual({'buddy-0':'deepseek','buddy-1':'cursor'})
+  await page.getByRole('button',{name:'恢复默认值'}).click()
+  await expect.poll(saved).toEqual({'buddy-0':'deepseek'})
+  expect(errors).toEqual([])
+})
+
+test('余额水面在满格和部分余额时持续流动，空余额及减少动态效果时停止',async({page},info)=>{
+  const errors=await launch(page,true)
+  await page.setViewportSize({width:58,height:422})
+  await expect(page.locator('.ball')).toBeVisible()
+  const send = (type:string,detail:unknown)=>page.evaluate(({type,detail})=>
+    window.dispatchEvent(new CustomEvent('fixture-'+type,{detail})),{type,detail})
+  const balance = (amount:number)=>send('reading',['deepseek',{revision:'deepseek',data:{
+    balance:amount,balance_level:{full:30,official:false},at:Date.now()/1000,windows:[],metrics:{},currency:'CNY',
+  }}])
+  await send('prefs',{floating:'light_ring',ring_auto_fold:true,ring_fold_quota:true,reduce_motion:'off'})
+  await balance(30)
+  const wave = page.locator('.balance-water .front-wave')
+  const offset=()=>wave.evaluate(el=>getComputedStyle(el).transform)
+  await expect(wave).toHaveCSS('animation-name',/water-flow/)
+  const initial=await offset()
+  await expect.poll(offset).not.toBe(initial)
+  await page.screenshot({path:info.outputPath('full-level.png'),omitBackground:true})
+  await balance(15)
+  await expect(page.locator('.balance-water svg')).toHaveCSS('transform','matrix(1, 0, 0, 1, 0, 17)')
+  const half=await offset()
+  await expect.poll(offset).not.toBe(half)
+  await balance(0)
+  await expect(wave).toHaveCSS('animation-name','none')
+  await balance(20)
+  await send('prefs',{reduce_motion:'on'})
+  await expect(wave).toHaveCSS('animation-name','none')
+  await send('prefs',{reduce_motion:'off'})
+  await expect(wave).toHaveCSS('animation-name',/water-flow/)
+  await page.mouse.move(44,211)
+  await expect(wave).toHaveCSS('animation-name','none')
+  expect(errors).toEqual([])
+})
+
 test('细环调色盘按账户保存自定义颜色，支持色板、HEX 和切回预设', async ({ page }, info) => {
   const issues = await launch(page)
   await openSettingsSection(page, 'window')
   await page.locator('#display-tab-edgeDock').click()
   await page.locator('#meterRingEnabled').check()
-  await page.getByRole('button', { name: '细环颜色与排序' }).click()
+  await page.getByRole('button', { name: '额度条图标、颜色与排序' }).click()
   const codex = page.getByRole('group', { name: 'Codex 圆环颜色' })
   const deepseek = page.getByRole('group', { name: 'DeepSeek 圆环颜色' })
   const custom = codex.getByRole('button', { name: '圆环自定义颜色' })
@@ -3461,7 +3802,7 @@ test('细环设置可调整停靠、宽度、进度条和单个账户的颜色�
   await ring.getByLabel('圆环颜色跟随主题').uncheck()
   await ring.locator('input[type=color]').fill('#778899')
   await page.screenshot({ path: info.outputPath('ring-settings.png') })
-  await ring.getByRole('button', { name: '细环颜色与排序' }).click()
+  await ring.getByRole('button', { name: '额度条图标、颜色与排序' }).click()
   const settings = page.locator('.meter-page .settings-page')
   const colors = settings.getByRole('group', { name: 'Codex 圆环颜色' })
   await colors.getByRole('button', { name: '按额度' }).click()
@@ -3477,12 +3818,12 @@ test('细环设置可调整停靠、宽度、进度条和单个账户的颜色�
   await page.keyboard.press('Control+k')
   await page.getByRole('checkbox', { name: 'Cursor 显示' }).uncheck()
   await page.keyboard.press('Escape')
-  await ring.getByRole('button', { name: '细环颜色与排序' }).click()
+  await ring.getByRole('button', { name: '额度条图标、颜色与排序' }).click()
   await expect(settings.getByRole('group', { name: 'Cursor 圆环颜色' })).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('ring-accounts.png') })
-  await settings.getByRole('button', { name: '细环排序' }).click()
+  await settings.getByRole('button', { name: '额度条排序' }).click()
   const order = page.locator('.meter-page .ring-order')
-  await expect(page.locator('#meter-title')).toHaveText('细环排序')
+  await expect(page.locator('#meter-title')).toHaveText('额度条排序')
   await expect(page.locator('dialog[open]')).toHaveCount(0)
   await expect(settings).toBeHidden()
   await expect(order.locator('[data-entry]')).toHaveCount(4)
@@ -3491,8 +3832,8 @@ test('细环设置可调整停靠、宽度、进度条和单个账户的颜色�
   await expect(order.locator('[data-entry]').nth(2)).toHaveAttribute('data-entry', 'deepseek')
   await page.keyboard.press('Escape')
   await expect(order).toHaveCount(0)
-  await expect(page.locator('#meter-title')).toHaveText('细环颜色与排序')
-  await expect(settings.getByRole('button', { name: '细环排序' })).toBeFocused()
+  await expect(page.locator('#meter-title')).toHaveText('额度条图标、颜色与排序')
+  await expect(settings.getByRole('button', { name: '额度条排序' })).toBeFocused()
   expect(await page.evaluate(() => !!(window as any).collapsed)).toBe(false)
   await expect(settings.getByLabel('Cursor 显示')).toHaveCount(0)
   await colors.getByRole('button', { name: '默认' }).click()

@@ -79,6 +79,192 @@ fn write_log(path: &Path, records: &[Value]) {
 }
 
 #[test]
+fn parallel_first_scan_matches_one_file_at_a_time_with_duplicate_archives() {
+    for provider in ["codex", "claude"] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = if provider == "codex" {
+            "sessions"
+        } else {
+            "projects"
+        };
+        let roots = BTreeMap::from([(provider.to_owned(), dir.path().to_owned())]);
+        let mut serial = Snapshot::default();
+        let mut paths = Vec::new();
+        // 每份小于串行阈值，合起来超过 1 MiB。相同事件分布在不同文件，不能按完成顺序取舍。
+        for i in (0..10).rev() {
+            let id = format!("s{}", i % 6);
+            let path = dir.path().join(folder).join(format!("{i}.jsonl"));
+            let at = "2026-12-20T12:00:01Z";
+            let usage = json!({"input_tokens":80,"output_tokens":20,"total_tokens":100});
+            let row = if provider == "codex" {
+                json!({"type":"token_count","timestamp":at,"payload":{"info":{"total_token_usage":usage}}})
+            } else {
+                json!({"type":"assistant","timestamp":at,"message":{"id":id,"model":"sonnet","usage":usage}})
+            };
+            write_log(
+                &path,
+                &[
+                    json!({"type":"session_meta","payload":{"id":id}}),
+                    json!({"type":"turn_context","timestamp":at,"payload":{"model":"gpt-5.4"},"padding":"x".repeat(120_000)}),
+                    row,
+                ],
+            );
+            paths.push(path);
+            serial.refresh(&roots, "local".into(), &|| true).unwrap();
+        }
+        let result = |s: &SourceData| {
+            s.groups
+                .iter()
+                .map(|g| {
+                    (
+                        g.session.clone(),
+                        g.day.clone(),
+                        g.stats.total,
+                        g.stats.calls,
+                        g.standard_cost,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = result(&serial.sources[provider]);
+        assert_eq!(expected.iter().map(|v| v.2).sum::<u64>(), 600);
+        for _ in 0..3 {
+            let parallel = scan(provider, dir.path());
+            assert_eq!(result(&parallel), expected);
+            assert_eq!(parallel.activity, serial.sources[provider].activity);
+        }
+        let stamps = inventory(provider, &folders(provider, dir.path())).unwrap();
+        fs::remove_file(&paths[3]).unwrap();
+        assert!(load(
+            provider,
+            folders(provider, dir.path()),
+            stamps,
+            None,
+            &|| true
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn codex_invalid_counter_cannot_reset_the_next_increment() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions/sample.jsonl");
+    let event = |n| {
+        json!({"type":"token_count","timestamp":"2026-12-20T12:00:00Z",
+        "payload":{"info":{"total_token_usage":{"input_tokens":n,"output_tokens":2,"total_tokens":n+2}}}})
+    };
+    let mut rows = vec![event(100)];
+    for name in [
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "cached_input_tokens",
+        "reasoning_output_tokens",
+    ] {
+        for bad in [
+            json!(-1),
+            json!(1.25),
+            json!(1u64 << 53),
+            json!(true),
+            json!("12"),
+            Value::Null,
+        ] {
+            let mut row = event(130);
+            row["payload"]["info"]["total_token_usage"][name] = bad;
+            rows.push(row);
+        }
+    }
+    rows.push(event(150));
+    write_log(&path, &rows);
+    let source = scan("codex", dir.path());
+    let g = &source.groups[0].stats;
+    assert_eq!((g.calls, g.input, g.output, g.total), (2, 150, 2, 152));
+}
+
+#[test]
+fn claude_cache_fragments_are_independent_of_partition_order_and_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("projects");
+    let part = |usage| {
+        json!({"type":"assistant","requestId":"r","timestamp":"2026-12-20T12:00:01Z",
+        "message":{"id":"m","model":"claude-sonnet-4-5","usage":usage}})
+    };
+    for net in [0, 50] {
+        let fragments = [
+            part(json!({"input_tokens":120,"output_tokens":1})),
+            part(json!({"input_tokens":net,"cache_read_input_tokens":30,"output_tokens":2})),
+            part(json!({"cache_creation_input_tokens":40,"output_tokens":10})),
+        ];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let rows = order.map(|i| fragments[i].clone());
+            for split in 0..=3 {
+                write_log(&root.join("a.jsonl"), &rows[..split]);
+                write_log(&root.join("b.jsonl"), &rows[split..]);
+                write_log(&root.join("replay.jsonl"), &rows);
+                let source = scan("claude", dir.path());
+                assert_eq!(source.groups.len(), 1);
+                let t = &source.groups[0].stats;
+                assert_eq!(
+                    (t.calls, t.input, t.read, t.write, t.output, t.total),
+                    (1, net + 70, 30, 40, 10, net + 80),
+                    "{order:?} split {split}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn active_spans_split_at_local_midnight_and_merge_only_through_three_minutes() {
+    for key in ["2024-03-01", "2026-01-01", "2026-03-08", "2026-11-01"] {
+        let date = key.parse::<chrono::NaiveDate>().unwrap();
+        let midnight = date
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_local_timezone(Local)
+            .earliest()
+            .unwrap();
+        let at = midnight.timestamp_millis();
+        let row = |at, span| Reading {
+            at,
+            span,
+            tokens: Tokens {
+                input: 1,
+                ..Default::default()
+            },
+            cost: Some(0.),
+            ..Default::default()
+        };
+        for gap in [-10_000, 0, 179_999, 180_000, 180_001] {
+            let a = row(at - 60_000, 90_000);
+            let b = row(at + 30_000 + gap, 5_000);
+            let today = match gap {
+                ..=-5_000 => 30_000,
+                180_001.. => 35_000,
+                n => 35_000 + n as u64,
+            };
+            for rows in [[&a, &b], [&b, &a]] {
+                let mut data = SourceData::default();
+                rollup("codex", rows.into_iter(), &mut data, &|| true).unwrap();
+                assert_eq!(
+                    data.activity[&date.pred_opt().unwrap().to_string()],
+                    (1, Some(60_000))
+                );
+                assert_eq!(data.activity[key], (1, Some(today)));
+            }
+        }
+    }
+}
+
+#[test]
 fn codex_uses_one_copy_and_observes_concurrent_growth_at_the_next_refresh() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -244,6 +430,14 @@ fn dsh_waits_for_a_seed_boundary_and_keeps_explicit_retries() {
         ),
         (2, 190, Some(10), 3000)
     );
+    let bytes = zstd::encode_all(File::open(&file).unwrap(), 1).unwrap();
+    fs::remove_file(&file).unwrap();
+    for ext in ["jsonl.zst", "jsonl.zstd"] {
+        fs::write(file.with_extension(ext), &bytes).unwrap();
+        let replay = scan("dsh", dir.path());
+        assert_eq!(replay.groups.len(), 1);
+        assert_eq!(replay.groups[0].stats.total, group.stats.total);
+    }
 }
 
 #[test]
@@ -370,6 +564,27 @@ fn priority_is_per_request_and_an_explicit_standard_turn_clears_it() {
     let source = scan("codex", dir.path());
     assert_eq!(source.groups[0].stats.total, 200);
     assert!((source.groups[0].standard_cost.unwrap() - 3. * 0.0004325).abs() < 1e-12);
+}
+
+#[test]
+fn large_codex_rewrite_then_growth_replaces_the_cached_prefix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sessions/sample.jsonl");
+    let roots = BTreeMap::from([("codex".into(), tmp.path().to_owned())]);
+    let mut state = Snapshot::default();
+    let pad = json!({"type":"note","value":"x".repeat(36000)});
+    for (n, suffix) in [(100, 0), (110, 1), (110, 2), (120, 3)] {
+        let event = serde_json::from_str(&crate::usage::tests::codex(1, n)).unwrap();
+        let mut lines = vec![pad.clone(), event, pad.clone()];
+        lines.resize(lines.len() + suffix, json!({}));
+        write_log(&path, &lines);
+        for _ in 0..2 {
+            let rest = state.refresh(&roots, "local".into(), &|| true).unwrap();
+            assert!(rest.is_empty());
+            let groups = &state.sources["codex"].groups;
+            assert_eq!((groups.len(), groups[0].stats.total), (1, n));
+        }
+    }
 }
 
 #[test]

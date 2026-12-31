@@ -10,7 +10,7 @@ mod files;
 mod sqlite_snapshot;
 use aggregate::{model_label, rollup};
 use files::inventory;
-pub(super) use files::{boundary, folders};
+pub(super) use files::{boundary, folders, zcode_db_dir};
 
 use std::collections::HashSet;
 
@@ -18,12 +18,32 @@ mod antigravity;
 mod buddy;
 mod claude;
 mod codex;
+pub(super) use codex::detail_count;
 mod dsh;
 mod gemini;
 mod opencode;
 #[cfg(test)]
 mod tests;
 mod zcode;
+
+pub(super) fn compressed(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext == "zstd" || ext == "zst")
+}
+
+// 清单、汇总和会话索引必须认可同一组文件。任意 .zst 文件不能当成会话日志。
+pub(super) fn jsonl_stem(path: &Path) -> Option<&str> {
+    let plain = if compressed(path) {
+        Path::new(path.file_stem()?)
+    } else {
+        path
+    };
+    plain
+        .file_name()?
+        .to_str()?
+        .strip_suffix(".jsonl")
+        .filter(|id| !id.is_empty())
+}
 
 fn transcript(
     path: &Path,
@@ -35,21 +55,29 @@ fn transcript(
     if info.len() < size {
         return Err(INVALID);
     }
-    let input = handle.take(size);
-    if path
-        .extension()
-        .is_some_and(|ext| ext == "zstd" || ext == "zst")
-    {
+    read_log(path, handle.take(size), |reader| {
+        json_lines(reader, current, accept)
+    })
+}
+
+// 调用方限定扫描时的文件长度，两种读取器共享同一解压上限；压缩文件不按解压后的游标续读。
+pub(super) fn read_log(
+    path: &Path,
+    mut input: impl Read,
+    parse: impl FnOnce(&mut dyn Read) -> Result<()>,
+) -> Result<()> {
+    if compressed(path) {
         let mut decoded = zstd::stream::read::Decoder::new(input)
             .map_err(|_| INVALID)?
             .take(1024 * 1024 * 1024 + 1);
-        json_lines(&mut decoded, current, accept)?;
+        // 只有完整解码到 EOF 才补分隔符。归档末行允许没有换行，截断帧仍报错。
+        parse(&mut decoded.by_ref().chain(&b"\n"[..]))?;
         if decoded.limit() == 0 {
             return Err(INVALID);
         }
         return Ok(());
     }
-    json_lines(input, current, accept)
+    parse(&mut input)
 }
 
 type Stamps = BTreeMap<PathBuf, (u64, SystemTime)>;
@@ -90,6 +118,7 @@ struct Reading {
     cost: Option<f64>,
     origin: Arc<str>,
     hourly: u64,
+    split_input: bool,
     fast: bool,
     supplement: bool,
     identity: Option<[u8; 32]>,
@@ -228,30 +257,34 @@ pub(super) struct Group {
     pub samples: usize,
 }
 
-#[cfg(windows)]
 impl SourceData {
+    // 发布时已按本地日期排序，报表和测速共用同一段闭区间。空结束日期表示不设上限。
+    pub(super) fn group_range(&self, start: &str, end: &str) -> std::ops::Range<usize> {
+        let first = self.groups.partition_point(|g| g.day.as_str() < start);
+        let stop = if end.is_empty() {
+            self.groups.len()
+        } else {
+            self.groups.partition_point(|g| g.day.as_str() <= end)
+        };
+        first.min(stop)..stop
+    }
+
+    #[cfg(windows)]
     // 测速不覆盖仪表盘、分页和导出仍在使用的已发布快照。
     pub(super) fn rate_window(
         &self,
         client: &str,
         today: &str,
-        current: &dyn Fn() -> bool,
-    ) -> Result<Vec<Group>> {
+        current: &(dyn Fn() -> bool + Sync),
+    ) -> Result<std::borrow::Cow<'_, [Group]>> {
+        use std::borrow::Cow;
         let stamps = inventory(client, &self.roots)?;
         if stamps == self.stamps {
-            return Ok(self
-                .groups
-                .iter()
-                .filter(|g| g.day == today)
-                .cloned()
-                .collect());
+            return Ok(Cow::Borrowed(&self.groups[self.group_range(today, today)]));
         }
-        let refreshed = load(client, self.roots.clone(), stamps, Some(self), current)?;
-        Ok(refreshed
-            .groups
-            .into_iter()
-            .filter(|g| g.day == today)
-            .collect())
+        let mut refreshed = load(client, self.roots.clone(), stamps, Some(self), current)?;
+        let range = refreshed.group_range(today, today);
+        Ok(Cow::Owned(refreshed.groups.drain(range).collect()))
     }
 }
 
@@ -322,8 +355,7 @@ impl Snapshot {
             }
             Ok(())
         };
-        // Codex 的全量解析最慢。只额外开一路与其余工具串行队列重叠，每个来源单独检查清单并回退。
-        // 小机器和单来源不增加并发。
+        // Codex 与其他来源可以同时采集，各自独立校验和回退。文件级并行度为两路预留空间。
         std::thread::scope(|scope| {
             let parallel = jobs.len() > 1
                 && jobs[0].0 == "codex"
@@ -355,21 +387,24 @@ pub(super) fn test_source(groups: Vec<Group>) -> Arc<SourceData> {
     })
 }
 
+fn reader_limit() -> usize {
+    (std::thread::available_parallelism().map_or(1, usize::from) / 2).clamp(1, 4)
+}
+
 fn load(
     client: &str,
     roots: Vec<PathBuf>,
     stamps: Stamps,
     old: Option<&SourceData>,
-    current: &dyn Fn() -> bool,
+    current: &(dyn Fn() -> bool + Sync),
 ) -> Result<SourceData> {
     let mut source = SourceData {
         roots,
         stamps,
-        cache: Cache::new(),
-        groups: Vec::new(),
-        activity: BTreeMap::new(),
+        ..Default::default()
     };
     let mut files = Cache::new();
+    let mut pending = Vec::new();
     let mirrors = sqlite_snapshot::copy_databases(client, &source.roots, &source.stamps)?;
     let old = old.filter(|s| s.roots == source.roots);
     for (path, &stamp) in &source.stamps {
@@ -407,13 +442,40 @@ fn load(
             "gemini" => gemini::read(path, stamp, current)?,
             "dsh" => dsh::read(path, stamp, current)?,
             "workbuddy" => buddy::read(path, stamp, current)?,
-            "claude" => claude::read(path, stamp, current)?,
-            "codex" => codex::read(path, stamp, prior, current)?,
+            "claude" | "codex" => {
+                pending.push((path, stamp, prior, Err(INVALID)));
+                continue;
+            }
             _ => return Err(INVALID),
         };
         files.insert(path.clone(), Arc::new(parsed));
     }
 
+    // 小批次不额外启动线程。解析彼此独立的日志后，仍按路径统一处理归档重放和分片。
+    if !pending.is_empty() {
+        let bytes = pending
+            .iter()
+            .map(|(_, stamp, _, _)| stamp.0)
+            .fold(0, u64::saturating_add);
+        let limit = if bytes < 1024 * 1024 || pending.len() == 1 {
+            1
+        } else {
+            reader_limit()
+        };
+        read_logs(&mut pending, limit, |(path, stamp, prior, result)| {
+            *result = if !current() {
+                Err("采集已取消")
+            } else if client == "codex" {
+                codex::read(path, *stamp, *prior, current)
+            } else {
+                claude::read(path, *stamp, current)
+            }
+            .map(Arc::new);
+        });
+        for (path, _, _, result) in pending {
+            files.insert(path.clone(), result?);
+        }
+    }
     if client == "codex" {
         codex::summarize(&mut files, &mut source, current)?;
     } else if client == "opencode" {

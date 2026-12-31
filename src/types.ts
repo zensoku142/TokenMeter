@@ -36,10 +36,12 @@ export interface Preferences extends Appearance {
   ring_follow_theme: boolean
   ring_color: string
   ring_colors?: Record<string, string>
+  ring_icons?: Record<string, string>
   ring_segmented?: boolean
   ring_recent?: boolean
   ring_auto_fold?: boolean
   ring_fold_quota?: boolean
+  ring_levels?: Record<string, { hour: number; currency: string; maximum?: number | null }>
   ring_width: number
   floating: 'ball' | 'light_ring' | 'hidden'
   ball_reading?: DesktopReading
@@ -131,6 +133,7 @@ export interface Reading {
   unlimited: boolean
   windows: Quota[]
   balance?: number | null
+  balance_level?: { full: number; official: boolean }
   currency: string
   metrics: Record<string, number>
   warning: string

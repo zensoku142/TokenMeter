@@ -42,6 +42,115 @@ pub(super) fn sample(home: &Path, n: u32, count: u32) -> PathBuf {
 }
 
 #[test]
+fn codex_counter_rollback_without_last_usage_only_changes_the_baseline() {
+    let usage = |n| {
+        json!({"input_tokens":80*n, "output_tokens":20*n,
+        "cached_input_tokens":20*n, "total_tokens":100*n})
+    };
+    for smaller in [1, 2, 3] {
+        for measured in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::create_dir(dir.path().join("sessions")).unwrap();
+            let mut log = File::create(dir.path().join("sessions/sample.jsonl")).unwrap();
+            writeln!(
+                log,
+                "{}",
+                json!({"type":"session_meta","payload":{"id":"sample"}})
+            )
+            .unwrap();
+            for (i, n) in [10, smaller, smaller + 1].into_iter().enumerate() {
+                let mut info = json!({"total_token_usage":usage(n)});
+                if n == smaller && measured {
+                    info["last_token_usage"] = usage(1);
+                }
+                let row = json!({"type":"event_msg","timestamp":format!("2026-12-11T04:01:0{i}Z"),
+                    "payload":{"type":"token_count","info":info}});
+                writeln!(log, "{row}").unwrap();
+            }
+            drop(log);
+            let mut state = Scanner::default();
+            let roots = BTreeMap::from([("codex".into(), dir.path().to_owned())]);
+            scan_roots(&mut state, roots.clone(), true, Instant::now(), &|| true).unwrap();
+            let report = state.query(&Filter {
+                record_page: Some(0),
+                ..Default::default()
+            });
+            let calls = 2 + usize::from(measured);
+            assert_eq!(report.totals.calls, calls);
+            assert_eq!(report.detail_calls, Some(calls));
+            assert_eq!(report.totals.total, 1000 + (calls as u64 - 1) * 100);
+            assert_eq!(
+                report.records.iter().map(|r| r.total).sum::<u64>(),
+                report.totals.total
+            );
+            let mut detail = Scanner::default();
+            for native in [false, true, true, false] {
+                detail.scan_details(&roots, native);
+                let expected = if native || measured {
+                    report.totals.total
+                } else {
+                    1100 + 100 * smaller
+                };
+                assert_eq!(
+                    detail.rows.iter().map(|row| row.total).sum::<u64>(),
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn last_only_codex_readings_advance_the_first_and_later_grouped_baselines() {
+    for prefix in [0, 1, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let mut file = File::create(sessions.join("sample.jsonl")).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"session_meta","payload":{"id":"sample"}})
+        )
+        .unwrap();
+        let usage = |n| json!({"input_tokens":n*80,"cache_read_input_tokens":n*20,"output_tokens":n*20,"total_tokens":n*100});
+        for (i, info) in [
+            json!({"total_token_usage":usage(prefix)}),
+            json!({"last_token_usage":usage(2)}),
+            json!({"total_token_usage":usage(prefix+3)}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = json!({"type":"event_msg","timestamp":format!("2026-12-11T04:01:0{i}Z"),
+                "payload":{"type":"token_count","info":info}});
+            writeln!(file, "{row}").unwrap();
+        }
+        drop(file);
+        let mut state = Scanner::default();
+        let roots = BTreeMap::from([("codex".into(), dir.path().to_owned())]);
+        scan_roots(&mut state, roots, true, Instant::now(), &|| true).unwrap();
+        let filter = Filter {
+            provider: "codex".into(),
+            session_key: collector::session_key("codex", "sample"),
+            end: "2026-12-13".into(),
+            record_page: Some(0),
+            ..Default::default()
+        };
+        let report = state.query(&filter);
+        assert_eq!(report.totals.total, (prefix + 3) * 100);
+        assert_eq!(report.records[0].total, 100);
+        assert_eq!(report.records[1].read, 40);
+        assert!(!report.collectors.contains_key("detail"));
+        let stamp = state.last_scan;
+        let (session, totals) = session::prepare(&mut state, &filter, stamp).unwrap();
+        let page = json!(session.page(&filter, totals, None).unwrap());
+        assert_eq!(page["partial"], false);
+        assert_eq!(page["records"][1]["read"], 40);
+    }
+}
+
+#[test]
 fn native_offline_catalog_covers_model_families() {
     let dir = tempfile::tempdir().unwrap();
     let models = [
@@ -672,7 +781,9 @@ fn native_database_clients_share_calibrated_windows_and_keep_originals_untouched
         CREATE TABLE model_usage(id TEXT PRIMARY KEY,session_id TEXT,model_id TEXT,provider_id TEXT,started_at INTEGER,completed_at INTEGER,duration_ms INTEGER,input_tokens INTEGER,output_tokens INTEGER,reasoning_tokens INTEGER,cache_read_input_tokens INTEGER,cache_creation_input_tokens INTEGER,computed_total_tokens INTEGER,status TEXT,agent TEXT,mode TEXT,turn_id TEXT);
         INSERT INTO model_usage VALUES('m','s','gpt-5.4','openai',1796896800000,1796896802000,2000,140,20,5,40,0,160,'completed','agent','mode','turn');
     ").unwrap();
-    rusqlite::Connection::open(ag.join("30000000-0000-0000-0000-000000000001.db")).unwrap().execute_batch("
+    let name = "30000000-0000-0000-0000-000000000001.db";
+    let mut path = ag.join(name);
+    rusqlite::Connection::open(&path).unwrap().execute_batch("
         PRAGMA journal_mode=WAL;
         CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,metadata BLOB);
         CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB,size INTEGER);
@@ -719,6 +830,29 @@ fn native_database_clients_share_calibrated_windows_and_keep_originals_untouched
     )
     .unwrap();
     assert_eq!(scan(&mut scanner).totals.total, 366);
+    // 逐笔读取器过去漏掉 insiders。移动同一份合成库，不能残留旧行或与汇总不一致。
+    for client in [
+        "antigravity-ide",
+        "antigravity-insiders",
+        "antigravity-cli",
+        "antigravity-acp",
+        "antigravity",
+    ] {
+        let folder = root.join(client).join("conversations");
+        fs::create_dir_all(&folder).unwrap();
+        fs::rename(&path, folder.join(name)).unwrap();
+        path = folder.join(name);
+        assert_eq!(scan(&mut scanner).tools["antigravity"].total, 21);
+        let page = scanner.query(&Filter {
+            provider: "antigravity".into(),
+            record_page: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(page.records.len(), 1);
+        assert_eq!(page.records[0].total, 21);
+        assert!(!page.collectors.contains_key("detail"));
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    }
     scan_roots(&mut scanner, BTreeMap::new(), true, Instant::now(), &|| {
         true
     })

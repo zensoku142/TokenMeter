@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="194" height="40" viewBox="0 0 194 40" role="img" aria-label="下载 Windows x64 安装包">
+  <rect x=".5" y=".5" width="193" height="39" rx="10" fill="#245bf5" stroke="#5283ff"/>
+  <g fill="#fff">
+    <path transform="translate(14 10) scale(.83)" d="M2 4.8 10.4 3.6V11H2zm9.6-1.4L22 2v9H11.6zM2 12.2h8.4v7.4L2 18.4zm9.6 0H22v9l-10.4-1.4z"/>
+    <text x="92" y="25" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="600">Windows x64</text>
+  </g>
+  <path stroke="#fff" opacity=".35" d="M151 10v20"/>
+  <path d="M172 12v11m-5-5 5 5 5-5m-12 6v3h14v-3" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

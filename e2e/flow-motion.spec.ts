@@ -97,6 +97,36 @@ function idle(page: Page) {
   })
 }
 
+test('推送速率时只改本机文字，重放、空批次和乱序不重新测量项目节点', async ({ page }) => {
+  await open(page, true)
+  await expect(page.locator('.topo-node--hub.is-active').first()).toBeVisible()
+  const result = await page.evaluate(async () => {
+    const host = window as any
+    const machine = document.querySelector('.topo-node--device')!
+    const hubs = [...document.querySelectorAll<HTMLElement>('.topo-node--hub')]
+    const project = () => machine.querySelector('.topo-node-sub-text')?.textContent
+    const initial = project()
+    const titles: (string | null | undefined)[] = []
+    let reads = 0
+    // 只统计项目节点的位置读取，画布自己的定时绘制不属于布局变化。
+    for (const el of hubs) {
+      const rect = el.getBoundingClientRect.bind(el)
+      el.getBoundingClientRect = () => { reads++; return rect() }
+    }
+    const now = Date.now()
+    for (const [age, output] of [[2000,120],[2000,300],[3000,500],[1000,230],[0,0],[0,190]]) {
+      host.send('dashboard-rate', output ? [{ provider: 'codex', model: 'gpt-5.4', at: now-age,
+        timedTokens: 1000, timedOutputTokens: output, timedDurationMs: 10000, recent: true }] : [])
+      await new Promise(requestAnimationFrame)
+      titles.push(project())
+    }
+    return { initial, titles, reads }
+  })
+  expect(result.initial).toBeTruthy()
+  expect(result.titles).toEqual(['12 tok/s','12 tok/s','12 tok/s','23 tok/s',result.initial,'19 tok/s'])
+  expect(result.reads).toBe(0)
+})
+
 test('active and waiting sessions animate both hops and stop when completed', async ({ page }, info) => {
   await open(page)
   await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')
@@ -177,6 +207,10 @@ test('staggered flow updates rails on scroll and keeps the hover path scoped', a
   const endpoints = page.locator('.topo-node--endpoint.is-active')
   await expect(endpoints.first()).toBeVisible()
   expect(await endpoints.evaluateAll(nodes => new Set(nodes.map(n => n.getAttribute('data-flow-phase'))).size)).toBeGreaterThan(1)
+  await endpoints.first().evaluate(el => el.addEventListener('pointermove', event => {
+    const { clientX, clientY } = event as PointerEvent
+    ;(window as any).flowPointer = { clientX, clientY }
+  }))
   await endpoints.first().hover()
   await expect(stage).toHaveAttribute('data-focus', 'true')
   await expect(page.locator('.topo-edge[data-related=true]')).toHaveCount(2)
@@ -186,6 +220,13 @@ test('staggered flow updates rails on scroll and keeps the hover path scoped', a
   await scroll.evaluate(el => { el.scrollTop = el.scrollHeight })
   await expect(first).toHaveClass(/is-offscreen/)
   await expect(page.locator('#dashTooltip')).not.toBeVisible()
+  // WebKit 可能在滚动之后补发同坐标的进入、移动事件。静止时不能把提示切换到另一条会话。
+  const pointer = await page.evaluate(() => (window as any).flowPointer)
+  expect(pointer).toBeTruthy()
+  for (const type of ['pointerenter', 'pointermove']) await endpoints.last().dispatchEvent(type, pointer)
+  await expect(stage).not.toHaveAttribute('data-focus', 'true')
+  await endpoints.last().hover()
+  await expect(page.locator('#dashTooltip')).toBeVisible()
   await page.mouse.move(4, 4)
   await expect(stage).not.toHaveAttribute('data-focus', 'true')
   await scroll.evaluate(el => { el.scrollTop = 0 })

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t, weekday } from '../i18n'
+import ClearHistory from './ClearHistory.vue'
 import Extensions from './Extensions.vue'
 import RingAccounts from './RingAccounts.vue'
 import iconsLicense from '../../assets/providers/LICENSE.lobe-icons?raw'
@@ -7,13 +8,14 @@ import iconsNotes from '../../assets/providers/README.md?raw'
 import petNotes from '../../pet_host/THIRD_PARTY_NOTICES.md?raw'
 import appLicense from '../../LICENSE?raw'
 import themeLicense from '../../third_party/token-monitor/LICENSE?raw'
+import botLicense from '../../third_party/agent-hud/LICENSE?raw'
 import popoverLicense from '../../node_modules/@oddbird/popover-polyfill/LICENSE?raw'
 import { onMounted, ref, computed } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import { nativeDialog } from '../widget/management'
 import { useAccountVisibility } from '../widget/bridge'
-import { Plus, Trash2 } from '@lucide/vue'
+import { Plus } from '@lucide/vue'
 import { accounts, config, dayKey, error, icon, name, notify, prefs, providers, save } from '../state'
 import type { Preferences, Account } from '../types'
 
@@ -60,26 +62,6 @@ async function connectCC() {
     notify(error(String(e)))
   } finally {
     connecting.value = false
-  }
-}
-const clearStart = ref('')
-const clearEnd = ref('')
-const clearValid = computed(
-  () => clearStart.value && clearEnd.value && clearStart.value <= clearEnd.value && clearEnd.value <= dayKey(),
-)
-const confirming = ref(false)
-const clearing = ref(false)
-async function clearHistory() {
-  if (!confirming.value || !clearValid.value || clearing.value) return
-  clearing.value = true
-  try {
-    await invoke('clear_history', { start: clearStart.value, end: clearEnd.value })
-    clearStart.value = clearEnd.value = ''
-    notify(t('已清除所选日期的用量记录'))
-  } catch {
-    notify(t('清除失败，请重试'))
-  } finally {
-    clearing.value = confirming.value = false
   }
 }
 const fromDate = ref(dayKey())
@@ -336,27 +318,9 @@ const { shown, setPinned } = useAccountVisibility()
             </label>
             <small>{{ t('关闭后暂停更新，保留已保存的摘要。仅保留可识别的会话用量，不含原文。') }}</small>
             <small>{{ t('开启时，仪表盘还会在本机缓存一份按工具和日期汇总的用量与费用，加快重启后的首次显示。不含工作区和会话名称。') }}</small>
-            <small>{{ t('额度实测保留近 14 天。清除包含账户面板记录、Codex 额度实测和所有目录的日摘要，不影响平台账单、预估或原始日志。') }}</small>
-            <label class="tm-ui-row settings-item">{{ t('开始日期') }}
-              <input class="tm-ui-input" type="date" v-model="clearStart" :max="dayKey()" :disabled="confirming" />
-            </label>
-            <label class="tm-ui-row settings-item">{{ t('结束日期') }}
-              <input class="tm-ui-input" type="date" v-model="clearEnd" :min="clearStart" :max="dayKey()" :disabled="confirming" />
-            </label>
-            <small v-if="clearEnd && clearStart > clearEnd">{{ t('开始日期不能晚于结束日期。') }}</small>
-            <template v-if="confirming">
-              <small>{{ t('将永久清除以上记录（含首尾两天），这些日期不会重新写入历史。') }}</small>
-              <small>{{ t('下次同步时，Hub 也将移除这些日期的本机统计。') }}</small>
-              <div class="row end">
-                <button class="tm-ui-button" :disabled="clearing" @click="confirming = false">{{ t('取消') }}</button>
-                <button class="primary danger" :disabled="clearing" @click="clearHistory">{{ t('确认清除') }}</button>
-              </div>
-            </template>
-            <div v-else class="row end">
-              <button class="tm-ui-button" :disabled="!clearValid" @click="confirming = true">
-                <Trash2 />{{ t('清除数据') }}
-              </button>
-            </div>
+            <small>{{ t('额度实测保留近 14 天。') }}</small>
+            <!-- 暂停清除功能，重新开放前需同时复核本机日期范围和 Hub 保留规则。 -->
+            <ClearHistory v-if="false" />
           </section>
           <section class="settings-page-card" v-if="location">
             <h2 class="settings-group-header">{{ t('应用数据目录') }}</h2>
@@ -375,7 +339,7 @@ const { shown, setPinned } = useAccountVisibility()
           <Extensions :pets="false" />
           <details class="settings-page-card">
             <summary class="main-view-link">{{ t('来源与许可') }}</summary>
-            <pre>{{ [appLicense, 'Token Monitor v0.111.0', themeLicense, '@oddbird/popover-polyfill', popoverLicense, iconsNotes, iconsLicense, petNotes].join('\n') }}</pre>
+            <pre>{{ [appLicense, 'Token Monitor v0.111.0', themeLicense, 'Agent HUD · jazzenchen/agent-hud-open @ 81c20e4', botLicense, '@oddbird/popover-polyfill', popoverLicense, iconsNotes, iconsLicense, petNotes].join('\n') }}</pre>
           </details>
         </template>
       </div>

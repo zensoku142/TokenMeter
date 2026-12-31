@@ -2,7 +2,8 @@
 import { nextTick, onMounted, ref } from 'vue'
 import { ArrowDown, ArrowUp, GripVertical } from '@lucide/vue'
 import { t } from '../i18n'
-import { icon, message, name, providers, railItems, reorderEntries } from '../state'
+import { message, name, providers, railItems, reorderEntries } from '../state'
+import RingIcon from './RingIcon.vue'
 import { startReorder } from '../reorder'
 import type { Account } from '../types'
 
@@ -21,9 +22,9 @@ async function shift(event: Event, item: Account, offset: number) {
 </script>
 
 <template>
-  <section class="ring-order" :aria-label="t('细环排序')">
+  <section class="ring-order" :aria-label="t('额度条排序')">
     <div class="between">
-      <p class="settings-note">{{ t('拖动左侧手柄或点击箭头，仅调整细环顺序。') }}</p>
+      <p class="settings-note">{{ t('拖动左侧手柄或点击箭头，仅调整额度条上的显示顺序。') }}</p>
       <button ref="done" class="tm-ui-button" @click="$emit('close')">{{ t('完成') }}</button>
     </div>
     <small v-if="message" class="notice" role="status">{{ message }}</small>
@@ -44,7 +45,7 @@ async function shift(event: Event, item: Account, offset: number) {
           <GripVertical />
         </span>
         <small class="index">{{ index + 1 }}</small>
-        <img class="logo" :class="a.provider" :src="icon(a.provider)" alt="" />
+        <RingIcon :account="a" />
         <b class="clip space" :title="name(a)">
           {{ t(providers[a.provider]) }}<small v-if="a.name"> · {{ a.name }}</small>
         </b>

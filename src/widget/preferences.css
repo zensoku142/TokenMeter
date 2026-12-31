@@ -23,20 +23,34 @@
   background: rgba(var(--panel-rgb),.35);
   overflow: hidden;
 }
-.settings-panel > :first-child { border-radius: 12px 12px 0 0; }
-.settings-panel:not([data-page]) > .settings-group:not(:first-child,:last-child) {
+.settings-panel:not([data-page]) > :is(.settings-general-group,.settings-tools-group) {
+  border-radius: 12px 12px 0 0;
+  margin-top: 10px;
+}
+.settings-panel:not([data-page]) > .settings-appearance-group { border-radius: 0 0 12px 12px; }
+.settings-panel:not([data-page]) > .settings-group:not(.settings-general-group,.settings-tools-group) {
   border-top: none;
   box-shadow: inset 0 1px rgba(var(--line-rgb),.07);
 }
 .settings-section-toggle {
-  display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 10px;
-  text-align: left; min-height: 40px; padding: 9px 11px; width: 100%; color: var(--muted);
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 4px 10px;
+  text-align: left; min-height: 40px; padding: 10px 12px; width: 100%; color: var(--muted);
 }
+.settings-hint {
+  grid-column: 1 / -1; padding-left: 23px; color: var(--readable-muted);
+  font-size: .625rem; line-height: 1.45; overflow-wrap: anywhere;
+}
+.settings-finder { min-width: 0; }
+#settingsSearch { width: 100%; height: 34px; padding: 6px 10px 6px 26px; border-radius: 10px; }
+.settings-results { margin-top: 8px; }
+.settings-result { border-radius: 8px; }
+.settings-result + .settings-result { border-top: 1px solid var(--row-divider); }
+.settings-section-toggle:is(:hover,:focus-visible) .settings-section-icon { background: var(--accent); }
 .settings-section-toggle:focus-visible { outline-offset: -2px; }
 .settings-section-toggle:hover, .main-view-link:hover, .main-view-back:hover,
 .settings-reset-button:hover, .tool-header-action:hover { background-color: rgba(var(--overlay-rgb),.08); color: var(--text); }
 .settings-section-heading, .settings-section-meta { display: flex; align-items: center; min-width: 0; }
-.settings-section-heading { gap: 8px; font-weight: 600; color: var(--text); }
+.settings-section-heading { gap: 8px; font-size: .75rem; font-weight: 600; color: var(--text); }
 .settings-section-heading > :last-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .settings-section-meta { gap: 5px; justify-content: flex-end; }
 .settings-section-summary {
@@ -276,13 +290,17 @@
   border-color: rgba(var(--accent-rgb),.55); background: rgba(var(--accent-rgb),.08);
 }
 .display-settings-thumb i { position: absolute; opacity: .68; background: var(--text); }
-.display-settings-tile[aria-selected=true] i { opacity: 1; background: var(--accent); }
+.display-settings-tile[aria-selected=true] i { opacity: 1; color: var(--accent); background-color: var(--accent); }
 .display-settings-thumb-main i { width: 18px; height: 10px; top: 6px; left: 7px; border-radius: 2px; }
-.display-settings-thumb-edge i { width: 4px; height: 14px; top: 5px; right: 0; border-radius: 2px 0 0 2px; }
-.display-settings-thumb-bubble i { width: 13px; height: 5px; top: 50%; left: 50%; transform: translate(-50%,-50%); border-radius: 4px; }
+.display-settings-thumb-edge i {
+  width: 6px; height: 18px; top: 1px; right: 1px; color: var(--text);
+  background-image: radial-gradient(circle,transparent 1px,rgb(var(--panel-rgb)) 1.5px 2.3px,transparent 2.6px);
+  background-size: 6px 6px; border-radius: 3px;
+}
+.display-settings-thumb-bubble i { width: 9px; height: 9px; top: 50%; left: 50%; transform: translate(-50%,-50%); border-radius: 50%; }
 .display-settings-thumb-tray i { width: 11px; height: 2px; left: 18.5px; bottom: .5px; border-radius: 1px; }
-.display-settings-hero { display: flex; justify-content: space-between; }
-.display-settings-hero-text { flex: 1; display: grid; gap: 2px; }
+.display-settings-hero { display: flex; justify-content: space-between; gap: 10px; }
+.display-settings-hero-text { flex: 1; display: grid; gap: 3px; }
 .display-settings-hero-title { font-size: .78125rem; font-weight: 600; line-height: 1.3; }
 .settings-panel p.settings-note, .display-settings-hero-sub { font-size: .625rem; line-height: 1.45; color: var(--muted); margin: 0; }
 .display-settings-hero-switch { display: flex; height: 30px; margin-top: 2px; align-items: center; }

@@ -215,7 +215,9 @@ struct Source {
     project: String,
     project_key: Arc<str>,
     model: String,
-    previous: [u64; 4],
+    // 独立读取器的第四项是总量，原生计数的第四项是推理输出。模式切换必须重读文件。
+    grouped_codex: bool,
+    previous: Option<[u64; 4]>,
     events: HashMap<String, Arc<Row>>,
     changes: Changes,
     timing: Timing,
@@ -269,9 +271,10 @@ fn session_tag(session: &str) -> u64 {
 }
 
 impl Source {
-    fn for_file(path: &Path) -> Self {
+    fn for_file(path: &Path, grouped_codex: bool) -> Self {
         Self {
             session: path.to_string_lossy().into_owned(),
+            grouped_codex,
             ..Default::default()
         }
     }
@@ -358,42 +361,51 @@ impl Source {
                     inspection.context(info, at, &self.session_key, &self.project_key, &self.model);
                 }
                 let total = &info["total_token_usage"];
-                if !total.is_object() {
-                    return Some(());
-                }
-                let fields = [
-                    "input_tokens",
-                    "output_tokens",
-                    "cached_input_tokens",
-                    "total_tokens",
-                ];
-                let current = counts(total, fields)?;
-                total["total_tokens"].as_u64()?;
-                if current == self.previous {
-                    return Some(());
-                }
-                row.at = stamp?;
-                let last = &info["last_token_usage"];
-                // 续聊首条可能带入整段历史。优先采用完整的单次用量，再按累计值差分。
-                let delta = if current[3] < self.previous[3] {
-                    current
+                let (actual, tag) = if self.grouped_codex {
+                    if !total.is_object() && !info["last_token_usage"].is_object() {
+                        return Some(());
+                    }
+                    row.at = stamp?;
+                    let Some(reading) = collector::detail_count(&mut self.previous, info) else {
+                        return Some(());
+                    };
+                    reading
                 } else {
-                    std::array::from_fn(|i| current[i].saturating_sub(self.previous[i]))
+                    // 仅独立旧读取器使用 total_tokens 差分。累计回退沿用新一段首笔的约定。
+                    if !total.is_object() {
+                        return Some(());
+                    }
+                    let fields = [
+                        "input_tokens",
+                        "output_tokens",
+                        "cached_input_tokens",
+                        "total_tokens",
+                    ];
+                    let current = counts(total, fields)?;
+                    total["total_tokens"].as_u64()?;
+                    let previous = self.previous.unwrap_or_default();
+                    if current == previous {
+                        return Some(());
+                    }
+                    row.at = stamp?;
+                    let last = &info["last_token_usage"];
+                    let actual = counts(last, fields)
+                        .filter(|_| fields.iter().all(|k| last.get(*k).is_some()))
+                        .unwrap_or_else(|| {
+                            if current[3] < previous[3] {
+                                current
+                            } else {
+                                std::array::from_fn(|i| current[i].saturating_sub(previous[i]))
+                            }
+                        });
+                    self.previous = Some(current);
+                    (actual, current[3])
                 };
-                let actual = counts(last, fields)
-                    .filter(|_| fields.iter().all(|k| last.get(*k).is_some()))
-                    .unwrap_or(delta);
                 [row.input, row.output, row.read, row.total] = actual;
-                self.previous = current;
                 row.model = self.model.clone();
                 row.project = self.project.clone();
                 self.timing.finish(&mut row);
-                format!(
-                    "{}:{}:{}",
-                    self.session,
-                    text(&record["timestamp"]),
-                    current[3]
-                )
+                format!("{}:{}:{tag}", self.session, text(&record["timestamp"]))
             }
             "claude" => {
                 let msg = &record["message"];
@@ -518,6 +530,9 @@ impl Source {
         if self.signature.as_ref() == Some(signature) {
             return Ok(());
         }
+        if collector::compressed(path) {
+            return self.read_snapshot(provider, path, file, size);
+        }
         if path.extension().is_some_and(|s| s == "json") {
             const LIMIT: u64 = 16 * 1024 * 1024;
             if size > LIMIT {
@@ -538,24 +553,39 @@ impl Source {
             }
             return Ok(());
         }
-        // 复用同一只读句柄检查旧边界、记录新边界并读取本次快照，避免把稍后的追加提前计入。
-        if let Some(old) = &self.signature {
-            if old.created != signature.created
-                || size <= old.size
-                || self.boundary.is_none_or(|digest| {
-                    collector::boundary(&mut file, old.size).ok() != Some(digest)
-                })
-            {
-                *self = Self::for_file(path);
-            }
+        let prior = self
+            .signature
+            .as_ref()
+            .filter(|old| old.created == signature.created)
+            .and_then(|old| Some((old.size, self.boundary?)));
+        let (digest, appended) = collector::boundary(&mut file, size, prior).map_err(|_| ())?;
+        if self.signature.is_some() && !appended {
+            *self = Self::for_file(path, self.grouped_codex);
         }
         self.lagging_entry = lagging_entry;
-        self.boundary = collector::boundary(&mut file, size).ok();
+        self.boundary = Some(digest);
         file.seek(SeekFrom::Start(self.offset)).map_err(|_| ())?;
         self.read_lines(
             provider,
             BufReader::with_capacity(65536, file.take(size - self.offset)),
         )
+    }
+
+    fn read_snapshot(
+        &mut self,
+        provider: &str,
+        path: &Path,
+        file: File,
+        size: u64,
+    ) -> Result<(), ()> {
+        collector::read_log(path, file.take(size), |input| {
+            self.read_lines(
+                provider,
+                BufReader::with_capacity(size.clamp(1, 65536) as usize, input),
+            )
+            .map_err(|_| "日志不可读")
+        })
+        .map_err(|_| ())
     }
 
     fn read_lines(&mut self, provider: &str, mut reader: impl BufRead) -> Result<(), ()> {
@@ -618,6 +648,35 @@ impl Source {
     }
 }
 
+// 每个任务独占自己的结果槽，按原清单顺序交付。主线程也消费队列，线程不足时仍能读完。
+fn read_logs<T: Send>(items: &mut [T], limit: usize, parse: impl Fn(&mut T) + Sync) {
+    if items.len() < 2 || limit < 2 {
+        return items.iter_mut().for_each(parse);
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(limit)
+        .min(items.len());
+    let jobs = std::sync::Mutex::new(items.iter_mut());
+    let read = || loop {
+        let Some(item) = jobs.lock().unwrap().next() else {
+            break;
+        };
+        parse(item);
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, read)
+                .is_err()
+            {
+                break;
+            }
+        }
+        read();
+    });
+}
+
 #[derive(Default)]
 pub struct Scanner {
     pending_session: Option<report::recent::Selection>,
@@ -640,6 +699,8 @@ pub struct Scanner {
     choices: std::sync::OnceLock<BTreeMap<String, report::Choices>>,
     pages: Option<report::RecordPages>,
     daily: Option<report::DailyUsage>,
+    #[cfg(windows)]
+    ring: BTreeMap<String, report::recent::Cached>,
     errors: usize,
     last_scan: i64,
     scanned_roots: BTreeMap<String, PathBuf>,
@@ -670,19 +731,25 @@ impl Scanner {
         self.snapshot_id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.pages = None;
         self.daily = None;
+        #[cfg(windows)]
+        self.ring.clear();
         self.session = None;
         self.session_indices.clear();
         self.choices.take();
     }
 
     pub fn scan(&mut self, roots: &BTreeMap<String, PathBuf>) {
+        self.scan_details(roots, false);
+    }
+
+    fn scan_details(&mut self, roots: &BTreeMap<String, PathBuf>, grouped_codex: bool) {
         let different_roots = self.scanned_roots != *roots;
-        if self.scan_files(roots) || different_roots {
+        if self.scan_files(roots, grouped_codex) || different_roots {
             self.invalidate_queries();
         }
     }
 
-    fn scan_files(&mut self, roots: &BTreeMap<String, PathBuf>) -> bool {
+    fn scan_files(&mut self, roots: &BTreeMap<String, PathBuf>, grouped_codex: bool) -> bool {
         let mut changed = self.errors != 0;
         self.full_scan = false;
         let mut next = HashMap::with_capacity(self.files.len());
@@ -694,23 +761,12 @@ impl Scanner {
             if !root.is_dir() {
                 continue;
             }
-            let folders: Vec<_> = match provider.as_str() {
-                "codex" => vec![root.join("sessions"), root.join("archived_sessions")],
-                "claude" | "workbuddy" => vec![root.join("projects")],
-                "zcode" => vec![if root.join("cli/db/db.sqlite").is_file() {
-                    root.join("cli/db/db.sqlite")
-                } else {
-                    root.join("db/db.sqlite")
-                }],
-                "gemini" => vec![root.join("tmp")],
-                "antigravity" => [
-                    "antigravity",
-                    "antigravity-ide",
-                    "antigravity-cli",
-                    "antigravity-acp",
-                ]
-                .map(|c| root.join(c).join("conversations"))
-                .to_vec(),
+            let folders = match provider.as_str() {
+                "codex" | "claude" | "workbuddy" | "gemini" | "antigravity" => {
+                    collector::folders(provider, root)
+                }
+                // 逐笔读取只支持当前生效的 ZCode 主库，不遍历项目日志。
+                "zcode" => vec![collector::zcode_db_dir(root).join("db.sqlite")],
                 _ => continue,
             };
             for dir in folders {
@@ -735,6 +791,9 @@ impl Scanner {
                     let valid = match provider.as_str() {
                         "zcode" => extension == "sqlite",
                         "antigravity" => extension == "db",
+                        "codex" | "claude" => {
+                            extension == "jsonl" || collector::jsonl_stem(path).is_some()
+                        }
                         "gemini" => {
                             path.strip_prefix(&dir)
                                 .ok()
@@ -775,6 +834,9 @@ impl Scanner {
                     };
                     let key = (provider.clone(), path.to_owned());
                     let mut source = self.files.remove(&key).unwrap_or_default();
+                    if provider == "codex" && source.grouped_codex != grouped_codex {
+                        source.signature = None;
+                    }
                     // 只对曾观察到目录滞后或仍有残行的文件补查属性，静止的历史日志只需一次目录枚举。
                     let pending = extension == "jsonl"
                         && (source.lagging_entry || source.offset < signature.size);
@@ -792,7 +854,7 @@ impl Scanner {
                                 fresh_codex.push((key, signature, None));
                                 continue;
                             }
-                            source = Source::for_file(path);
+                            source = Source::for_file(path, false);
                         }
                         if source.read_file(provider, path, &mut signature).is_err() {
                             rebuild |= had_events;
@@ -827,33 +889,16 @@ impl Scanner {
         if !fresh_codex.is_empty() {
             // 会话之间计时独立。先读大文件，文件内仍按原顺序处理，最后统一去重。
             fresh_codex.sort_unstable_by_key(|(_, sig, _)| std::cmp::Reverse(sig.size));
-            let workers = std::thread::available_parallelism()
-                .map_or(1, usize::from)
-                .min(6)
-                .min(fresh_codex.len());
-            let jobs = std::sync::Mutex::new(fresh_codex.iter_mut());
-            let read = || loop {
-                let Some(((provider, path), signature, result)) = jobs.lock().unwrap().next()
-                else {
-                    break;
-                };
-                let mut source = Source::for_file(path);
-                if source.read_file(provider, path, signature).is_ok() {
-                    *result = Some(source);
-                }
-            };
-            std::thread::scope(|scope| {
-                for _ in 1..workers {
-                    // 当前线程也消费队列，系统无法再建线程时仍会读完所有文件。
-                    if std::thread::Builder::new()
-                        .spawn_scoped(scope, read)
-                        .is_err()
-                    {
-                        break;
+            read_logs(
+                &mut fresh_codex,
+                6,
+                |((provider, path), signature, result)| {
+                    let mut source = Source::for_file(path, grouped_codex);
+                    if source.read_file(provider, path, signature).is_ok() {
+                        *result = Some(source);
                     }
-                }
-                read();
-            });
+                },
+            );
             for (key, signature, result) in fresh_codex {
                 let Some(mut source) = result else {
                     self.errors += 1;

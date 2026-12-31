@@ -81,10 +81,8 @@ pub(super) fn build(state: &Scanner, recent: Option<recent::Selection>) -> Snaps
     let mut calendar = Calendar::default();
     for (provider, source) in &state.collected.sources {
         for g in &source.groups {
-            let t = &g.stats;
             let mut parts = Parts::default();
-            parts.add(true, t);
-            let cost = pricing::charge(prices, provider, &g.model, &g.day, t, g.standard_cost);
+            parts.add(true, &g.stats);
             groups.push(Group {
                 day: g.day.clone(),
                 provider: provider.clone(),
@@ -93,7 +91,7 @@ pub(super) fn build(state: &Scanner, recent: Option<recent::Selection>) -> Snaps
                 model: display_model(&g.model),
                 usage: Bucket {
                     parts,
-                    cost,
+                    cost: g.charge(prices, provider),
                     at: calendar.activity_at(g),
                 },
             });
@@ -281,6 +279,8 @@ struct SessionStatus {
     archived: Option<bool>,
     turn_ended: Option<bool>,
     waiting_for_input: bool,
+    #[serde(skip)]
+    last_work_ms: Option<i64>,
     reasoning_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_model: Option<String>,
@@ -357,6 +357,20 @@ fn session_status(data: &[u8], thread: &str, status: &mut SessionStatus) -> bool
                 }
                 if at > 0 {
                     status.last_activity_ms = Some(at);
+                    // 长轮次起始记录可能已不在文件尾。仅用明确的工作事件补充细环状态。
+                    if matches!(
+                        (row.kind.as_str(), p.kind.as_str()),
+                        (
+                            "response_item",
+                            "reasoning"
+                                | "function_call"
+                                | "function_call_output"
+                                | "custom_tool_call"
+                                | "custom_tool_call_output"
+                        ) | ("event_msg", "agent_reasoning" | "exec_command_begin")
+                    ) {
+                        status.last_work_ms = Some(at);
+                    }
                 }
             }
         }
@@ -427,6 +441,32 @@ fn session_status(data: &[u8], thread: &str, status: &mut SessionStatus) -> bool
     }
     status.waiting_for_input = status.turn_ended != Some(true) && !pending.is_empty();
     true
+}
+
+#[cfg(windows)]
+pub(in crate::usage) fn ring_codex_turn(data: &[u8], relative: &Path) -> Option<(i64, bool, bool)> {
+    // 桌面端也写入 <thread_id>_<session_id>.jsonl。事件归属用前一个 ID，
+    // 只在细环解析时去掉已验证的会话后缀，不改变用量统计的文件键或实际读取路径。
+    let normalized;
+    let relative = if let Some((base, session)) = relative.file_stem()?.to_str()?.split_once('_') {
+        if relative.extension()? != "jsonl"
+            || uuid::Uuid::parse_str(session).ok()?.to_string() != session
+        {
+            return None;
+        }
+        normalized = relative.with_file_name(format!("{base}.jsonl"));
+        &normalized
+    } else {
+        relative
+    };
+    let mut status = SessionStatus::default();
+    if !session_status(data, session_file(relative)?, &mut status) {
+        return None;
+    }
+    match status.turn_ended {
+        Some(ended) => Some((status.last_activity_ms?, !ended, status.waiting_for_input)),
+        None => Some((status.last_work_ms?, true, status.waiting_for_input)),
+    }
 }
 
 // Codex 活动目录常按日期分层，归档和部分客户端也会直接平铺。只接受标准日志名。

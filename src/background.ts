@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 // Token Monitor v0.111.0 backgroundImage.js 的体积、缩放和副本限制。
 // WebView 文件选择器只给当前选中的 File，不交给后端用户路径或通用文件权限。
-export async function resizeBackground(file: File) {
+export async function resizeImage(file: File, maxSide = 2000) {
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || !file.size || file.size > 12 * 1024 * 1024)
     throw new Error()
   const url = URL.createObjectURL(file)
@@ -20,7 +20,7 @@ export async function resizeBackground(file: File) {
     const { naturalWidth: width, naturalHeight: height } = image
     if (!width || !height || width * height > 32000000) throw new Error()
     await image.decode()
-    const scale = Math.min(1, 2000 / Math.max(width, height))
+    const scale = Math.min(1, maxSide / Math.max(width, height))
     canvas.width = Math.max(1, Math.round(width * scale))
     canvas.height = Math.max(1, Math.round(height * scale))
     const ctx = canvas.getContext('2d')

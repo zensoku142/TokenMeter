@@ -432,11 +432,27 @@ impl Cursor {
 }
 
 #[derive(Default)]
-pub(super) struct Scanner {
+pub(crate) struct Scanner {
     files: HashMap<PathBuf, Cursor>,
     last_scan: Option<i64>,
 }
 impl Scanner {
+    // 复用已有的增量解压和轮次判断。细环只取时间和状态，不返回会话信息。
+    pub(crate) fn ring_turns(
+        &mut self,
+        home: &Path,
+    ) -> impl Iterator<Item = (i64, bool, bool)> + '_ {
+        self.scan(home);
+        self.files.values().filter_map(|cursor| {
+            let task = &cursor.task;
+            (task.state != Status::Stale && !task.turn.is_empty()).then_some((
+                task.updated * 1000,
+                task.state.active(),
+                task.state == Status::Approval,
+            ))
+        })
+    }
+
     pub(super) fn scan(&mut self, home: &Path) -> Vec<LocalTask> {
         let now = Local::now().timestamp_millis();
         let since = self.last_scan.replace(now);

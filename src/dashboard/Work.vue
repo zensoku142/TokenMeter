@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { brandMark } from '../presentation/marks'
 import { computed, ref } from 'vue'
-import { useView } from './view'
+import { useView, type Session } from './view'
 import { brands, clientColor } from '../presentation/brandColors'
 import { projectPaint } from './topology'
 import { attributed } from './sessions'
@@ -18,7 +18,8 @@ const hosts=computed(()=>devices.value.map(d=>{
   const usage=d.periods[period.value]
   const total=stats.value?.periods[period.value].totalTokens||0
   const platform=d.platform==='darwin'?'macOS':d.platform==='win32'?'Windows':d.platform
-  const active=Object.values(usage.sessions).sort((a,b)=>b.lastUsedAt.localeCompare(a.lastUsedAt))[0]
+  const active=Object.values(usage.sessions).reduce<Session|undefined>((last,s)=>
+    !last||s.lastUsedAt.localeCompare(last.lastUsedAt)>0?s:last,undefined)
   return {...d,note:active?.projectLabel||platform,share:total?usage.totalTokens/total:0}
 }))
 function switchDevice(id:string){

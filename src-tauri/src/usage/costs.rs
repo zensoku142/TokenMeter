@@ -178,7 +178,7 @@ fn csv(rows: &[Cost]) -> Result<String, String> {
         }
         let provider = match r.provider.as_str() {
             "codex" | "claude" | "gemini" | "antigravity" | "zcode" | "deepseek" | "mimo"
-            | "nayuto" | "opencode" | "dsh" => &r.provider,
+            | "opencode" | "dsh" => &r.provider,
             _ => "其他",
         };
         let source = match r.origin {

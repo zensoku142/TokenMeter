@@ -3,7 +3,6 @@ export const brands: Record<string, { name: string; color: string }> = {
   'claude': { name: 'Claude', color: '#cc7c5e' },
   'codex': { name: 'Codex', color: '#49a3b0' },
   'openai': { name: 'OpenAI API', color: '#49a3b0' },
-  'nayuto': { name: 'NayutoAI', color: '#73bdf5' },
   'opencode': { name: 'OpenCode', color: '#000000' },
   'hermes': { name: 'Hermes Agent', color: '#d4af37' },
   'openclaw': { name: 'OpenClaw', color: '#ff4d4d' },
@@ -98,4 +97,12 @@ export function modelBrand(name: string) {
 // Gemini CLI 用工具专色。模型和额度仍遵循用户保存的 Gemini 配色。
 export function clientColor(id: string, custom?: Record<string,string>) {
   return id === 'gemini' ? '#1e1e2e' : custom?.[id] || brands[id]?.color || brands.default.color
+}
+
+export function visibleColor(color:string){
+  if(!/^#[a-f\d]{6}$/i.test(color))return color
+  const n=parseInt(color.slice(1),16)
+  const rgb=[n>>16,n>>8&255,n&255]
+  if(rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722>=42)return color
+  return 'rgb('+rgb.map(v=>Math.round(v*.38+127.1)).join(', ')+')'
 }

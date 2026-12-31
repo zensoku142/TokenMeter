@@ -41,14 +41,8 @@ fn observations(source: &collector::SourceData) -> Observations<'_> {
     let verified = source
         .stamps
         .keys()
-        .filter_map(|path| {
-            let stem = match path.extension()?.to_str()? {
-                "jsonl" => path.file_stem()?.to_str()?,
-                "zst" | "zstd" => Path::new(path.file_stem()?).file_stem()?.to_str()?,
-                _ => return None,
-            };
-            Some(collector::session_key("codex", stem))
-        })
+        .filter_map(|path| collector::jsonl_stem(path))
+        .map(|stem| collector::session_key("codex", stem))
         .collect::<std::collections::HashSet<_>>();
     for g in &source.groups {
         if g.session.is_empty() || !verified.contains(&g.session) {

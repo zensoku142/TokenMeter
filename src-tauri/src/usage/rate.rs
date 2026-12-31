@@ -21,6 +21,9 @@ type Roots = BTreeMap<String, PathBuf>;
 type Key = (String, String);
 type Counters = HashMap<Key, Counter>;
 
+#[path = "ring_activity.rs"]
+mod ring_activity;
+
 #[derive(Clone, Copy, Default)]
 struct Counter {
     at: i64,
@@ -211,6 +214,7 @@ struct Watching {
     windows: BTreeMap<&'static str, bool>,
     worker: Option<Worker>,
     latest: Vec<Sample>,
+    ring: Arc<Vec<String>>,
 }
 
 struct Worker {
@@ -230,6 +234,9 @@ impl Watching {
             self.windows.insert(label, rate);
         } else {
             self.windows.remove(label);
+            if label == "floating" {
+                self.ring = Arc::default();
+            }
         }
         let timed = self.windows.values().any(|&enabled| enabled);
         if !timed {
@@ -264,6 +271,33 @@ impl Watching {
 pub fn stop(app: &AppHandle, label: &'static str) {
     if let Ok(mut state) = app.state::<Service>().0.lock() {
         state.set(label, None, false);
+    }
+}
+
+// 细环复用文件变动通知，不开启测速、任务扩展或完整仪表盘扫描。
+#[tauri::command]
+pub fn watch_ring_activity(
+    app: AppHandle,
+    store: tauri::State<crate::settings::Shared>,
+    mut providers: Vec<String>,
+) {
+    let config = store.config.lock().unwrap();
+    let roots = config.prefs.usage_roots();
+    providers.retain(|p| matches!(p.as_str(), "codex" | "claude" | "workbuddy" | "deepseek"));
+    let service = app.state::<Service>();
+    let mut state = service.0.lock().unwrap();
+    let enabled = config.prefs.ring_auto_fold
+        && config.prefs.floating == "light_ring"
+        && !providers.is_empty();
+    state.ring = Arc::new(providers);
+    let start = state.set("floating", enabled.then_some(&roots), false);
+    if let Some(worker) = &state.worker {
+        let _ = worker.wake.try_send(());
+    }
+    drop(state);
+    drop(config);
+    if let Some((active, wake)) = start {
+        start_worker(&app, roots, active, wake);
     }
 }
 
@@ -340,6 +374,9 @@ fn publish(app: &AppHandle, active: &Weak<AtomicBool>, batch: Option<&[Sample]>,
     let windows = state.windows.clone();
     drop(state);
     for (label, velocity) in windows {
+        if label == "floating" {
+            continue;
+        }
         if let Some(data) = batch.filter(|_| velocity) {
             let _ = app.emit_to(label, "dashboard-rate", data);
         }
@@ -385,6 +422,8 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
     let mut fallback = Scanner::default();
     let mut last_check = std::time::Instant::now();
     let mut timing = false;
+    let service = app.state::<Service>();
+    let mut ring = ring_activity::Tracker::default();
     while current() {
         let today = Local::now().date_naive().to_string();
         let enabled = needs_rate();
@@ -407,7 +446,7 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
                         continue;
                     }
                     if let Some(source) = state.collected.sources.get(*provider) {
-                        *baseline = counters(source.groups.iter().filter(|g| g.day == day));
+                        *baseline = counters(source.groups[source.group_range(&day, &day)].iter());
                         initial.extend(changes(
                             provider,
                             &Counters::new(),
@@ -438,6 +477,8 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
         }
         let mut updates = Vec::new();
         let mut logs_changed = false;
+        let selected = service.0.lock().unwrap().ring.clone();
+        let first = ring.select(&selected);
         let retry = last_check.elapsed() >= Duration::from_secs(30);
         if retry {
             last_check = std::time::Instant::now();
@@ -453,6 +494,9 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
                     *watch = Watch::new(path);
                     changed |= watch.is_some();
                 }
+            }
+            if first || changed {
+                ring.observe(provider, root);
             }
             if !changed {
                 continue;
@@ -514,6 +558,12 @@ fn observe(app: &AppHandle, roots: Roots, active: Weak<AtomicBool>, wake: Receiv
                 .max()
             {
                 *since = at;
+            }
+        }
+        if let Some(states) = ring.changes(first) {
+            let state = service.0.lock().unwrap();
+            if current() && Arc::ptr_eq(&state.ring, &selected) {
+                let _ = app.emit_to("floating", "ring-activity", states);
             }
         }
         // 没有计时的输出和任务结束也会改变拓扑。只发失效通知，不用速率差分回填用量。

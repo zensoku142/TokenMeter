@@ -77,6 +77,10 @@ internal sealed partial class PetWindow : Window, IController
                      string? fixedCharacter = null, long slot = 0)
     {
         this.dataDirectory = dataDirectory;
+        // 标准多开目录只隔离布局和偏好。精灵图已采用临时文件原子发布，可跨进程复用。
+        var shared = slot > 0 && new DirectoryInfo(dataDirectory).Parent is
+            { Name: "instances", Parent: { Name: "vpet" } root } ? root.FullName : dataDirectory;
+        GraphCore.CachePath = Path.Combine(shared, "cache");
         this.demo = demo;
         this.smoke = smoke;
         this.captureDirectory = captureDirectory;
@@ -173,7 +177,6 @@ internal sealed partial class PetWindow : Window, IController
     {
         try
         {
-            GraphCore.CachePath = Path.Combine(dataDirectory, "cache");
             // 250px 足够常驻显示；直接使用原版内核的分辨率缓存，不修改原始动画素材。
             graph = await LoadCharacterGraph(character);
             if (character == "whale") whaleGraph = graph;

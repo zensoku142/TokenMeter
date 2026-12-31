@@ -2,14 +2,7 @@
 use super::*;
 
 fn session_file(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    let Some(stem) = name
-        .strip_suffix(".zstd")
-        .unwrap_or(name)
-        .strip_suffix(".jsonl")
-    else {
+    let Some(stem) = jsonl_stem(path) else {
         return false;
     };
     stem == "session"

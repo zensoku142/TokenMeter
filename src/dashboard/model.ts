@@ -1,7 +1,7 @@
 import { dashboardChoices, dashboardRange, overviewDay, type DashboardPeriod } from '../overview'
 import type { DashboardState, Quota } from '../types'
 import { t } from '../i18n'
-import { amounts, dailyHistory, periodTotals, validDay, type Day } from './periods'
+import { amounts, clientId, dailyHistory, periodTotals, validDay, type Day } from './periods'
 
 type Counts = Record<string, number>
 type Range = { start: string; end: string }
@@ -107,7 +107,7 @@ function add(bucket: Amounts, g: Group) {
 
 function addUsage(row: Rollup, g: Group) {
   add(row, g)
-  add(row.perClient[g.provider] ??= amounts(), g)
+  add(row.perClient[clientId(g.provider)] ??= amounts(), g)
   if (g.model) add(row.perModel[g.model] ??= amounts(), g)
 }
 
@@ -144,9 +144,8 @@ function mergeUsage(target: Rollup, source: RemoteDay) {
       Math.max(0, (from.tokens ?? 0) - (from.cacheReadTokens ?? 0) - (from.cacheWriteTokens ?? 0) - (from.outputTokens ?? 0)))
   }
   accumulate(target, source)
-  for (const name of ['perClient', 'perModel'] as const) {
-    for (const [key, value] of Object.entries(source[name])) accumulate(target[name][key] ??= amounts(), value)
-  }
+  for (const [key, value] of Object.entries(source.perClient)) accumulate(target.perClient[clientId(key)] ??= amounts(), value)
+  for (const [key, value] of Object.entries(source.perModel)) accumulate(target.perModel[key] ??= amounts(), value)
 }
 
 // Hub 日表已经按设备去重。每次从本机原始日表重建，不改写上一轮结果或本机历史。
@@ -199,10 +198,11 @@ function addPeriodDetails(periods: Record<string, Period>, ranges: Record<string
       targets = windows.filter(({ range }) => day >= range.start && day <= range.end)
     }
     const total = tokens(g)
-    const key = g.session && g.provider + ':' + g.session
+    const provider = clientId(g.provider)
+    const key = g.session && provider + ':' + g.session
     const at = key && Number.isSafeInteger(g.at) && g.at > 0 && g.at <= now ? new Date(g.at).toISOString() : ''
     for (const { period, clientModels, active } of targets) {
-      increment(clientModels[g.provider] ??= Object.create(null), g.model, total)
+      increment(clientModels[provider] ??= Object.create(null), g.model, total)
       if (g.project) {
         const project = period.projects[g.project] ??= {
           label: g.project, tokens: 0, costUsd: 0, unpricedTokens: 0, clients: Object.create(null), models: Object.create(null),
@@ -210,7 +210,7 @@ function addPeriodDetails(periods: Record<string, Period>, ranges: Record<string
         project.tokens += total
         project.costUsd += g.priced_usd
         project.unpricedTokens += g.unpriced_tokens
-        increment(project.clients, g.provider, total)
+        increment(project.clients, provider, total)
         increment(project.models, g.model, total)
       }
       if (!key) continue
@@ -218,7 +218,7 @@ function addPeriodDetails(periods: Record<string, Period>, ranges: Record<string
       if (!session) {
         const live = source.live[g.session]
         session = period.sessions[key] = {
-          client: g.provider, sessionId: g.session, title: source.titles[g.session] || g.session.slice(0, 12),
+          client: provider, sessionId: g.session, title: source.titles[g.session] || g.session.slice(0, 12),
           ...live, projectLabel: g.project, models: Object.create(null), latestModel: g.model,
           totalTokens: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0,
           costUsd: 0, unpricedTokens: 0, lastUsedAt: '',

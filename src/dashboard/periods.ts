@@ -62,10 +62,13 @@ export function amounts() {
     unclassifiedTokens: 0 }
 }
 
+// 旧设备使用 CLI 名。只合并工具标识，不能改写同名的模型。
+export const clientId = (name: string) => name === 'antigravity-cli' ? 'antigravity' : name
+
 function addRows(target: Map<string, Usage>, values: Record<string, Usage>, client: boolean) {
   for (const [name, value] of Object.entries(values)) {
     if (!name) continue
-    const key = client && name === 'antigravity-cli' ? 'antigravity' : name
+    const key = client ? clientId(name) : name
     let total = target.get(key)
     if (!total) {
       total = amounts()

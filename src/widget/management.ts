@@ -1,11 +1,14 @@
 import { shallowRef } from 'vue'
-import { accounts, providers, tasksAvailable } from '../state'
+import { accounts, prefs, providers, tasksAvailable } from '../state'
 
 export const pageTitles = {
   platforms: '额度账户', add: '选择平台', connections: '编辑账户', multi: '多账户',
-  pets: '桌宠', rings: '细环颜色与排序', system: '系统与数据',
+  pets: '桌宠', system: '系统与数据',
+  get rings() {
+    return prefs.value.ring_auto_fold && prefs.value.ring_fold_quota ? '额度条图标、颜色、排序与水位' : '额度条图标、颜色与排序'
+  },
   collection: '刷新与提醒', sync: '多设备同步',
-  sessions: '当前任务', tasks: '任务监控', 'ring-order': '细环排序',
+  sessions: '当前任务', tasks: '任务监控', 'ring-order': '额度条排序',
 }
 export type Page = keyof typeof pageTitles
 export interface ManagementPage {

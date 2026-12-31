@@ -89,7 +89,7 @@ const picked = computed(() => ledger.value.find(d => d.date === day.value))
 const dayRows = computed(() => matched.value.filter(r => r.day === day.value &&
   (!selected.value || (axis.value === 'tool' ? r.provider : r.model) === selected.value)))
 const shown = computed(() => ledger.value.some(d => d.known) ? exact(total.value) : '—')
-const label = (id: string) => (local as Record<string, string>)[id] || ({ deepseek: 'DeepSeek', mimo: 'MiMo', nayuto: 'NayutoAI' } as Record<string, string>)[id] || id
+const label = (id: string) => (local as Record<string, string>)[id] || ({ deepseek: 'DeepSeek', mimo: 'MiMo' } as Record<string, string>)[id] || id
 const pages = computed(() => Math.ceil((detail.value?.detail_calls ?? 0) / 50))
 const requestTime = computed(() => new Intl.DateTimeFormat(languageTag.value, {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,

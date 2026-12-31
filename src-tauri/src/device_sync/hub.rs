@@ -144,6 +144,7 @@ impl Hub {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn remove(&self, id: &str) -> Result<(), &'static str> {
         let req = self
             .client

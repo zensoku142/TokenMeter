@@ -74,6 +74,16 @@ export function money(value?: number | null, currency = 'CNY') {
   if (currency === 'credits') return value.toLocaleString(languageTag.value)
   return (currency === 'USD' ? '$' : '¥') + value.toFixed(value !== 0 && Math.abs(value) < 0.01 ? 4 : 2)
 }
+
+// 自定义上限只影响细环展示，不改平台返回的额度，也不跨币种借用。
+export function ringLevel(id: string, data?: Reading) {
+  if (!data || data.balance == null || data.windows.length || data.unlimited) return
+  const choice = prefs.value.ring_levels?.[id]
+  if (choice?.currency === data.currency && choice.maximum != null && choice.maximum > 0)
+    return { full: choice.maximum, official: false, custom: true }
+  if (data.balance_level) return { ...data.balance_level, custom: false }
+}
+
 // 细环保留一位小数，临界值不能被四舍五入为耗尽或满额。
 export function quotaPercent(value: number) {
   const rounded = Number(value.toFixed(1))
@@ -131,7 +141,7 @@ export function quotaName(label: string, remaining = false) {
 // 细环和主页只对有独立色值的额度平台使用品牌色，黑色图标跟随主题。
 export const providerColors: Record<string, string> = {
   codex: '#49a3b0', openai: '#49a3b0', claude: '#cc7c5e',
-  antigravity: '#4285f4', deepseek: '#4d6bfe', nayuto: '#73bdf5',
+  antigravity: '#4285f4', deepseek: '#4d6bfe',
   workbuddy: '#0dc8a5', trae: '#32f08c', qoder: '#2adb5c',
 }
 

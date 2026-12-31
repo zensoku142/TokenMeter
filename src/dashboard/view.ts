@@ -92,7 +92,7 @@ function useDashboard() {
     const configured=(prefs.value?.dashboardQuotaProviderOrder||'').split(',')
     const connected=new Set(accounts.value.map(a=>a.provider))
     // 未指定顺序以及多个平台额度相同时，沿用额度列表的默认顺序。
-    const defaults=['claude','codex','openai','nayuto','opencode','cursor','antigravity','kimi','copilot','mimo','zai','workbuddy','qoder','deepseek','minimax','gemini','openrouter','trae']
+    const defaults=['claude','codex','openai','opencode','cursor','antigravity','kimi','copilot','mimo','zai','workbuddy','qoder','deepseek','minimax','gemini','openrouter','trae']
     return [...new Set([...configured,...defaults,...connected])].filter(id=>connected.has(id))
   })
   const devices = computed(() => {

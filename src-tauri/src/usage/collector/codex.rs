@@ -4,15 +4,22 @@ use super::*;
 type Count = [u64; 4];
 
 fn counters(value: &Value) -> Option<Count> {
-    value.is_object().then(|| {
+    // 旧日志允许省略分量。已给出的计数若非法，不能当作零重置下一笔的累计基线。
+    value
+        .get("input_tokens")
+        .or_else(|| value.get("output_tokens"))?;
+    let [input, output, cached, read, reasoning, _] = counts(
+        value,
         [
-            unsigned(&value["input_tokens"]),
-            unsigned(&value["output_tokens"]),
-            unsigned(&value["cached_input_tokens"])
-                .max(unsigned(&value["cache_read_input_tokens"])),
-            unsigned(&value["reasoning_output_tokens"]),
-        ]
-    })
+            "input_tokens",
+            "output_tokens",
+            "cached_input_tokens",
+            "cache_read_input_tokens",
+            "reasoning_output_tokens",
+            "total_tokens",
+        ],
+    )?;
+    Some([input, output, cached.max(read), reasoning])
 }
 
 fn usage([input, output, read, reasoning]: Count) -> Tokens {
@@ -34,29 +41,28 @@ fn advance(
     if total.is_some() && total == *previous {
         return None;
     }
+    let prior = previous.unwrap_or_default();
     let mut next = total;
     let reading = if let Some(recent) = last {
-        if let Some(prior) = *previous {
-            if let Some(end) = total {
-                let sum = |v: Count| v.into_iter().sum::<u64>() as u128;
-                let (a, b, c) = (sum(prior), sum(end), sum(recent));
-                // 上一轮的小幅回退通常是延迟写入的旧快照，不能把它当成新的上下文。
-                if (0..4).any(|i| end[i] < prior[i])
-                    && a > 0
-                    && b > 0
-                    && c > 0
-                    && (100 * b >= 98 * a || b + 2 * c >= a)
-                {
-                    return None;
-                }
-            } else {
-                next = Some(std::array::from_fn(|i| prior[i].saturating_add(recent[i])));
+        if let Some(end) = total {
+            let sum = |v: Count| v.into_iter().map(u128::from).sum::<u128>();
+            let (a, b, c) = (sum(prior), sum(end), sum(recent));
+            // 上一轮的小幅回退通常是延迟写入的旧快照，不能把它当成新的上下文。
+            if (0..4).any(|i| end[i] < prior[i])
+                && a > 0
+                && b > 0
+                && c > 0
+                && (100 * b >= 98 * a || b + 2 * c >= a)
+            {
+                return None;
             }
+        } else {
+            // 仅有单次读数时，首笔也要推进基线，后续累计快照不能再算一遍。
+            next = Some(std::array::from_fn(|i| prior[i].saturating_add(recent[i])));
         }
         recent
     } else {
         let end = total?;
-        let prior = previous.unwrap_or_default();
         if (0..4).any(|i| end[i] < prior[i]) {
             *previous = total;
             return None;
@@ -68,6 +74,18 @@ fn advance(
     }
     *previous = next;
     Some(reading)
+}
+
+// 有原生汇总的明细共用累计回退、单次优先和缓存别名规则。事件键仍按原始记录时间去重。
+pub(in crate::usage) fn detail_count(
+    previous: &mut Option<Count>,
+    info: &Value,
+) -> Option<([u64; 4], u64)> {
+    let total = counters(&info["total_token_usage"]);
+    let change = advance(previous, total, counters(&info["last_token_usage"]))?;
+    let t = usage(change);
+    let key = total.unwrap_or(change);
+    Some(([t.input, t.output, t.read, t.total()], key[0] + key[1]))
 }
 
 #[derive(Clone, Default)]
@@ -277,7 +295,7 @@ impl Cursor {
             self.settled.remove(i);
             return;
         }
-        row.span = time.map_or(0, |end| (end - at).max(0));
+        row.span = time.map_or(0, |end| end.saturating_sub(at).max(0));
         row.measured = if let Some(s) = self.pending.take() {
             if last == Some(s.usage) {
                 s.reading.measured
@@ -340,7 +358,9 @@ impl Cursor {
                 self.inherited = false
             } else {
                 if event == "token_count" {
-                    self.counts = counters(&payload["info"]["total_token_usage"]);
+                    if let Some(total) = counters(&payload["info"]["total_token_usage"]) {
+                        self.counts = Some(total);
+                    }
                 }
                 return;
             }
@@ -453,28 +473,25 @@ pub(super) fn read(
     prior: Option<(&Arc<Log>, (u64, SystemTime))>,
     current: &dyn Fn() -> bool,
 ) -> Result<Log> {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return Ok(Log::default());
-    };
-    let plain = name.strip_suffix(".zst").unwrap_or(name);
-    let Some(session) = plain.strip_suffix(".jsonl") else {
+    let Some(session) = jsonl_stem(path) else {
         return Ok(Log::default());
     };
     let (mut file, meta) = open_log(path)?;
     if meta.len() < size {
         return Err(INVALID);
     }
-    let compressed = plain != name;
     let mut offset = 0;
     let mut log = Log::default();
-    if let Some((existing, (used, _))) = prior.filter(|(_, s)| !compressed && s.0 < size) {
-        if let Some(old) = &existing.codex {
-            if boundary(&mut file, used).ok() == Some(old.boundary) {
-                // 只有旧边界仍完整才从断点接着解析；旧快照保持只读，直到整轮成功。
-                offset = used;
-                log = existing.as_ref().clone();
-            }
+    let mut fingerprint = [0; 32];
+    if !compressed(path) {
+        let previous = prior.and_then(|(log, (len, _))| Some((len, log.codex.as_ref()?.boundary)));
+        let (digest, appended) = boundary(&mut file, size, previous).map_err(|_| INVALID)?;
+        fingerprint = digest;
+        if let Some((existing, (used, _))) = prior.filter(|_| appended) {
+            offset = used;
+            log = existing.as_ref().clone();
         }
+        file.seek(SeekFrom::Start(offset)).map_err(|_| INVALID)?;
     }
     let mut state = log.codex.take().unwrap_or_else(|| {
         Box::new(Cursor {
@@ -483,20 +500,13 @@ pub(super) fn read(
             ..Default::default()
         })
     });
-    state.boundary = boundary(&mut file, size).map_err(|_| INVALID)?;
-    file.seek(SeekFrom::Start(offset)).map_err(|_| INVALID)?;
-    let accept = |record, _| state.accept(record, modified(mtime), &mut log.rows);
-    let input = file.take(size - offset);
-    if compressed {
-        let decoder = zstd::stream::read::Decoder::new(input).map_err(|_| INVALID)?;
-        let mut bounded = decoder.take(1024 * 1024 * 1024 + 1);
-        json_lines(&mut bounded, current, accept)?;
-        if bounded.limit() == 0 {
-            return Err(INVALID);
-        }
-    } else {
-        json_lines(input, current, accept)?;
-    }
+    state.boundary = fingerprint;
+    let fallback = modified(mtime);
+    read_log(path, file.take(size - offset), |reader| {
+        json_lines(reader, current, |record, _| {
+            state.accept(record, fallback, &mut log.rows)
+        })
+    })?;
     log.codex = Some(state);
     Ok(log)
 }

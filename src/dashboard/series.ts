@@ -1,6 +1,6 @@
 import type { DayRecord } from './calendar'
-import { brands, clientColor, modelBrand } from '../presentation/brandColors'
-import { visibleColor } from './topology'
+import { brands, clientColor, modelBrand, visibleColor } from '../presentation/brandColors'
+import { clientId } from './periods'
 
 export type Axis='client'|'model'
 export type Mode='bars'|'kline'|'intraday'
@@ -40,9 +40,7 @@ export function historyRows(rows:DayRecord[],axis:Axis):DayRow[]{
     const series:Record<string,Reading>=Object.create(null)
     if(axis==='model')Object.assign(series,day.perModel)
     else for(const [name,item] of Object.entries(day.perClient)){
-      // 老设备曾将同一工具按 CLI 名上报。图例、筛选和当日明细需使用同一别名。
-      const id=name==='antigravity-cli'?'antigravity':name
-      accumulate(series[id]??=blank(),item)
+      accumulate(series[clientId(name)]??=blank(),item)
     }
     return {date:day.date,tokens:day.tokens,cost:day.cost,unpricedTokens:day.unpricedTokens,series}
   })

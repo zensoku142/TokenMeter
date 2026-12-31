@@ -300,7 +300,7 @@ async function openCosts(page: Page) {
         if (args.bills) {
           append('deepseek', 'deepseek-chat', i === 2 ? 0 : size / 100, 'CNY', size * 100)
           append('mimo', 'mimo-v2', i === 3 ? null : (i + 5) / 10, 'CNY', 10000)
-          append('nayuto', 'nova', .5, 'USD', 100)
+          append('mimo', 'sample-usd', .5, 'USD', 100)
         } else {
           const zero = rate?.input === 0 && rate?.read === 0 && rate?.output === 0
           append('codex', 'gpt-5.4', zero ? 0 : size * .0037, 'USD', size * 1200, 0, zero ? size * 1200 : 0)

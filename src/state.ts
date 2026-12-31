@@ -17,7 +17,6 @@ export const providers: Record<string, string> = {
   antigravity: 'Gemini',
   deepseek: 'DeepSeek',
   mimo: '小米 MiMo',
-  nayuto: 'NayutoAI',
   openai: 'OpenAI API',
   workbuddy: 'WorkBuddy',
   trae: 'TRAE CN',
@@ -293,7 +292,6 @@ export function error(code: string) {
         AGY_MISSING: t('未安装 agy，可选择自动识别或桌面版'),
         DESKTOP_ERROR: t('Antigravity 暂时无法读取额度'),
         INVALID_RESPONSE: t('平台返回的数据格式异常'),
-        ACCOUNT_INACTIVE: t('账户暂不可用'),
         INVALID_PAT: t('请填写 Qoder CN 的个人访问令牌（pt- 开头）'),
         SERVER_ERROR: t('平台服务暂不可用'),
       } as Record<string, string>
@@ -337,7 +335,6 @@ export const platformEntries = computed(() => {
     'mimo',
     'codex',
     'cursor',
-    'nayuto',
     'claude',
     'openai',
     ...creditProviders,
@@ -363,6 +360,10 @@ export const platformEntries = computed(() => {
 })
 export const shortcuts = computed(() =>
   platformEntries.value.filter((a) => a.pinned && (!a.revision || accounts.value.includes(a))),
+)
+// 快捷入口可以先固定再连接，只有已配置且开启显示的积分账户参与签到。
+export const checkinAccounts = computed(() =>
+  shortcuts.value.filter((a) => a.revision && creditProviders.includes(a.provider)),
 )
 // 顶部和细环共用每个账户的显示开关，细环排序仍独立保存。
 export const railItems = computed(() => sorted([...shortcuts.value], prefs.value.ring_order))

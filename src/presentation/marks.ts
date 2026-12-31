@@ -5,7 +5,7 @@ const icons = import.meta.glob<string>([
 ], { eager: true, query: '?url', import: 'default' })
 const files = new Map(Object.entries(icons).map(([path, url]) => [path.slice(path.lastIndexOf('/') + 1, -4), url]))
 const names = new Map(Object.entries({
-  openai: 'codex', nayuto: 'thirdparty', hermes: 'hermes-agent', mimo: 'xiaomi', muse: 'meta',
+  openai: 'codex', hermes: 'hermes-agent', mimo: 'xiaomi', muse: 'meta',
   mcode: 'minimax', zcode: 'zai', zaiteam: 'zai', factory: 'droid', grok: 'xai', xai: 'grok',
 }))
 

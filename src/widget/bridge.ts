@@ -6,7 +6,7 @@ import { computed, onScopeDispose, ref, shallowReactive, watch } from 'vue'
 import { accounts, applySurface, choose, config, dark, option, prefs, readings, refresh, rendered, tasksAvailable } from '../state'
 import { t } from '../i18n'
 import { usePanelTray } from '../panelTray'
-import { resizeBackground } from '../background'
+import { resizeImage } from '../background'
 import { update, watchUpdates } from '../updates'
 import { overviewDay } from '../overview'
 import { accountLimits, widgetStats, type Snapshot } from '../dashboard/model'
@@ -119,7 +119,7 @@ export async function selectAccount(account: Account) {
   onView?.('home', key)
 }
 
-async function chooseBackgroundImage() {
+export async function chooseLocalImage(maxSide?: number) {
   const file = await nativeDialog(() => new Promise<File | undefined>(resolve => {
     const picker = document.createElement('input')
     picker.type = 'file'
@@ -128,8 +128,12 @@ async function chooseBackgroundImage() {
     picker.oncancel = () => resolve(undefined)
     picker.click()
   }))
-  if (!file) return { canceled: true }
-  const png = await resizeBackground(file)
+  return file ? resizeImage(file, maxSide) : undefined
+}
+
+async function chooseBackgroundImage() {
+  const png = await chooseLocalImage()
+  if (!png) return { canceled: true }
   const bytes = new Uint8Array(await png.arrayBuffer())
   await invoke('save_background', bytes)
   return { bytes }

@@ -22,12 +22,10 @@ fn combine(base: &mut Reading, other: &Reading) {
     let next = other.tokens;
     let old = first.input - first.write - first.read;
     let incoming = next.input - next.write - next.read;
-    // 未上报缓存拆分的片段可能将读写也包含在 input 中。优先取明确拆分后的非缓存值。
-    let net = match (first.read + first.write > 0, next.read + next.write > 0) {
-        (true, false) if old > 0 => old,
-        (false, true) if incoming > 0 => incoming,
-        _ => old.max(incoming),
-    };
+    // 未拆分的 input 可能已含缓存。只要有明确拆分的普通输入（含零），它就优先于旧值。
+    // 同一文件和跨文件都按 (是否明确拆分, 普通输入) 取最大，不能从合并后的缓存数反推。
+    let (split, net) = (base.split_input, old).max((other.split_input, incoming));
+    base.split_input = split;
     first.read = first.read.max(next.read);
     first.write = first.write.max(next.write);
     first.input = net + first.read + first.write;
@@ -100,14 +98,7 @@ pub(super) fn read(
     (size, mtime): (u64, SystemTime),
     current: &dyn Fn() -> bool,
 ) -> Result<Log> {
-    let name = path
-        .file_name()
-        .and_then(|p| p.to_str())
-        .unwrap_or_default();
-    let Some(id) = name
-        .strip_suffix(".jsonl")
-        .or_else(|| name.strip_suffix(".jsonl.zst"))
-    else {
+    let Some(id) = jsonl_stem(path) else {
         return Ok(Log::default());
     };
     let mut session: Arc<str> = Arc::from(id);
@@ -119,15 +110,11 @@ pub(super) fn read(
     let mut last_model: Arc<str> = Arc::default();
     let mut lines = 0;
     let mut seen_bytes = 0;
-    let mut split = HashSet::new();
+    let archived = compressed(path);
     transcript(path, size, current, |v, bytes| {
         lines += 1;
         // 文件名只作为本机会话键。只有匹配会话的前段记录能证明工作区归属。
-        if lines <= 32
-            && !name.ends_with(".zst")
-            && folder.is_empty()
-            && seen_bytes + bytes <= 128 * 1024
-        {
+        if lines <= 32 && !archived && folder.is_empty() && seen_bytes + bytes <= 128 * 1024 {
             seen_bytes += bytes;
             if v["sessionId"] == id && Path::new(text(&v["cwd"])).is_absolute() {
                 folder = Arc::from(text(&v["cwd"]));
@@ -146,6 +133,9 @@ pub(super) fn read(
         let row = |usage: &Value, model: &str| Reading {
             at: at.unwrap_or_else(|| modified(mtime)),
             tokens: amounts(usage),
+            split_input: usage["input_tokens"].as_u64().is_some_and(|n| n < 1 << 53)
+                && (usage["cache_read_input_tokens"].is_u64()
+                    || usage["cache_creation_input_tokens"].is_u64()),
             hourly: long_write(usage),
             model: model.into(),
             session: session.clone(),
@@ -210,29 +200,9 @@ pub(super) fn read(
                     let pair = serde_json::to_vec(&(id, v["requestId"].as_str())).unwrap();
                     <[u8; 32]>::from(Sha256::digest(pair))
                 });
-                let detailed = usage.get("cache_read_input_tokens").is_some()
-                    || usage.get("cache_creation_input_tokens").is_some();
                 if let Some(index) = key.and_then(|k| fragments.get(&k)) {
                     let old = &mut results.rows[*index];
-                    let prior = old.tokens;
                     combine(old, &row(usage, ""));
-                    let net = if detailed && !split.contains(index) {
-                        usage
-                            .get("input_tokens")
-                            .map(unsigned)
-                            .unwrap_or(prior.input - prior.read - prior.write)
-                    } else if detailed && split.contains(index) {
-                        (prior.input - prior.read - prior.write)
-                            .max(unsigned(&usage["input_tokens"]))
-                    } else if split.contains(index) {
-                        prior.input - prior.read - prior.write
-                    } else {
-                        prior.input.max(unsigned(&usage["input_tokens"]))
-                    };
-                    if detailed {
-                        split.insert(*index);
-                    }
-                    old.tokens.input = net + old.tokens.read + old.tokens.write;
                     old.span = old.span.max(at.unwrap_or(old.at) - old.at);
                     old.measured = old.span;
                     return;
@@ -245,9 +215,6 @@ pub(super) fn read(
                     item.measured = item.span;
                 }
                 if let Some(hash) = key {
-                    if detailed {
-                        split.insert(results.rows.len());
-                    }
                     fragments.insert(hash, results.rows.len());
                     item.identity = Some(hash)
                 }

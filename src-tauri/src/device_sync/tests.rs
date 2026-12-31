@@ -13,6 +13,7 @@ fn sample(day: &str, tokens: u64) -> Days {
             tokens,
             cost: tokens as f64 / 1000.,
             output_tokens: tokens / 2,
+            unclassified_tokens: Some(0),
             ..Default::default()
         },
     );
@@ -100,7 +101,58 @@ fn local_mode_is_inert_and_secrets_are_scoped_to_one_device_and_server() {
 }
 
 #[test]
-fn exclusions_replace_old_days_and_no_model_paths_or_billing_are_published() {
+fn excluded_local_days_never_reenter_any_rollup_across_month_and_year_boundaries() {
+    for day in ["2024-03-01", "2025-01-01", "2026-03-08", "2026-11-01"] {
+        let date: chrono::NaiveDate = day.parse().unwrap();
+        for hour in [0, 12, 23] {
+            let now = date
+                .and_hms_opt(hour, 30, 0)
+                .unwrap()
+                .and_local_timezone(Local)
+                .earliest()
+                .unwrap();
+            let adjacent = [-1, 0, 1].map(|n| (date + chrono::Duration::days(n)).to_string());
+            let mut days = Days::new();
+            for (i, key) in adjacent.iter().enumerate() {
+                days.extend(sample(key, 1 << i));
+            }
+            for mask in 0..8 {
+                let exclusions: Vec<_> = adjacent
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .map(|(_, k)| (k.clone(), k.clone()))
+                    .collect();
+                let bytes =
+                    protocol::payload(&Profile::default(), days.clone(), now, &exclusions).unwrap();
+                let value: Value = serde_json::from_slice(&bytes).unwrap();
+                let expected = 3 & !mask; // 明天的值 4 无论是否排除都不参与今天的快照。
+                assert_eq!(value["today"]["totalTokens"], expected & 2);
+                assert_eq!(value["allTime"]["totalTokens"], expected);
+                assert_eq!(
+                    value["month"]["totalTokens"],
+                    if adjacent[0][..7] == day[..7] {
+                        expected
+                    } else {
+                        expected & 2
+                    }
+                );
+                for field in ["dailyTotals", "daily", "monthly"] {
+                    let sum = value["history"][field]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|row| row["tokens"].as_u64().unwrap())
+                        .sum::<u64>();
+                    assert_eq!(sum, expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn old_hub_exclusions_survive_local_only_clears_and_private_fields_stay_local() {
     let tmp = tempfile::tempdir().unwrap();
     let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 12)
         .unwrap()
@@ -134,9 +186,16 @@ fn exclusions_replace_old_days_and_no_model_paths_or_billing_are_published() {
         );
     }
     let mut db = history::open(tmp.path()).unwrap();
-    let tx = db.transaction().unwrap();
-    history::clear(&tx, &yesterday, &yesterday).unwrap();
-    tx.commit().unwrap();
+    // 升级前明确排除的日期仍须保留。升级后的本机清理不会扩大这个集合。
+    db.execute("INSERT INTO history_exclusions VALUES(?1,?1)", [&yesterday])
+        .unwrap();
+    let old = exclusions(tmp.path()).unwrap();
+    for day in [today.as_str(), "2001-01-01"] {
+        let tx = db.transaction().unwrap();
+        history::clear(&tx, day, day).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(exclusions(tmp.path()).unwrap(), old);
+    }
     let body = protocol::payload(
         &Profile::default(),
         days,
@@ -237,6 +296,56 @@ fn peers_skip_self_ignore_duplicate_account_bills_and_recover_from_disk() {
 }
 
 #[test]
+fn classification_round_trips_per_tool_and_model_even_on_partly_unknown_days() {
+    let now = Local::now();
+    let day = now.date_naive().to_string();
+    for unknown in [0, 1, 7, 15] {
+        let mut days = sample(&day, 12);
+        days.get_mut(&day).unwrap().record(
+            "claude",
+            "sonnet",
+            &Amount {
+                tokens: 15,
+                unclassified_tokens: Some(unknown),
+                ..Default::default()
+            },
+        );
+        let bytes = protocol::payload(&Profile::default(), days, now, &[]).unwrap();
+        let mut device: Value = serde_json::from_slice(&bytes).unwrap();
+        for legacy in [false, true] {
+            if legacy {
+                for field in ["perClient", "perModel"] {
+                    let key = if field == "perClient" {
+                        "codex"
+                    } else {
+                        "gpt-5.4"
+                    };
+                    device["history"]["daily"][0][field][key]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("unclassifiedTokens");
+                }
+            }
+            let peers = read(json!({"devices":[device]}), "other").unwrap();
+            let value = &json!(peers)[0]["daily"][0];
+            assert_eq!(value["tokenComponentsAvailable"], unknown == 0);
+            for (field, known, partial) in [
+                ("perClient", "codex", "claude"),
+                ("perModel", "gpt-5.4", "sonnet"),
+            ] {
+                assert_eq!(
+                    value[field][known]
+                        .get("unclassifiedTokens")
+                        .and_then(Value::as_u64),
+                    (!legacy).then_some(0)
+                );
+                assert_eq!(value[field][partial]["unclassifiedTokens"], unknown);
+            }
+        }
+    }
+}
+
+#[test]
 fn payload_budget_preserves_daily_totals_and_all_time_across_the_rolling_cutoff() {
     let at = Local::now();
     let mut days = Days::new();
@@ -250,6 +359,7 @@ fn payload_budget_preserves_daily_totals_and_all_time_across_the_rolling_cutoff(
                 &Amount {
                     tokens: 100,
                     cost: 0.125,
+                    unclassified_tokens: Some(0),
                     ..Default::default()
                 },
             );
@@ -355,6 +465,7 @@ fn scan_uses_synthetic_local_logs_only_and_model_sync_is_opt_in() {
             true,
             models,
             None,
+            Default::default(),
         ))
         .unwrap();
         let days = days.unwrap();
@@ -364,6 +475,7 @@ fn scan_uses_synthetic_local_logs_only_and_model_sync_is_opt_in() {
             true,
             models,
             Some(id),
+            Default::default(),
         ))
         .unwrap();
         assert_eq!(next, id);
@@ -535,7 +647,12 @@ fn check_node_hub(source: &Path) {
             .unwrap()
     };
     assert_eq!(fetch("stats")["periods"]["today"]["totalTokens"], 155);
-    assert_eq!(fetch("history")["daily"][0]["tokens"], 155);
+    let day = &fetch("history")["daily"][0];
+    for item in [day, &day["perClient"]["codex"], &day["perModel"]["gpt-5.4"]] {
+        assert_eq!(item["tokens"], 155);
+        assert_eq!(item["outputTokens"], 77);
+        assert_eq!(item["unclassifiedTokens"], 0);
+    }
     a.upload(
         &win.id,
         protocol::payload(
@@ -560,6 +677,29 @@ fn check_node_hub(source: &Path) {
     assert_eq!(fetch("stats")["periods"]["allTime"]["totalTokens"], 135);
     state.sync_with(&a, &store, &scanner, false).unwrap();
     assert_eq!(first, state.published.unwrap());
+    // 同一目录暂时掉线时，热缓存和重启后的首次同步都不能把上次有效读数写成零。
+    let sessions = tmp.path().join("sessions");
+    let offline = tmp.path().join("offline");
+    std::fs::rename(&sessions, &offline).unwrap();
+    for scan in [&scanner, &report::SharedScanner::default()] {
+        assert!(state.sync_with(&a, &store, scan, true).is_err());
+        assert_eq!(state.published, Some(first));
+        assert_eq!(fetch("stats")["periods"]["allTime"]["totalTokens"], 135);
+    }
+    // 主动停用要能撤回该来源。恢复目录再启用时，无需重新连接。
+    store
+        .config
+        .lock()
+        .unwrap()
+        .prefs
+        .disabled_clients
+        .push("codex".into());
+    state.sync_with(&a, &store, &scanner, true).unwrap();
+    assert_eq!(fetch("stats")["periods"]["allTime"]["totalTokens"], 35);
+    std::fs::rename(offline, sessions).unwrap();
+    store.config.lock().unwrap().prefs.disabled_clients.clear();
+    state.sync_with(&a, &store, &scanner, true).unwrap();
+    assert_eq!(fetch("stats")["periods"]["allTime"]["totalTokens"], 135);
     // 错误认证和离线均不能把旧统计写成空值。重启后仍可读上次有效快照。
     let denied = Hub::new(&win, "bad".into()).unwrap();
     assert!(state.sync_with(&denied, &store, &scanner, true).is_err());
@@ -572,8 +712,20 @@ fn check_node_hub(source: &Path) {
     let tx = db.transaction().unwrap();
     history::clear(&tx, "2025-12-30", "2026-01-03").unwrap();
     tx.commit().unwrap();
-    state.sync_with(&a, &store, &scanner, false).unwrap();
-    assert_eq!(fetch("stats")["periods"]["allTime"]["totalTokens"], 35);
+    for force in [false, true] {
+        state.sync_with(&a, &store, &scanner, force).unwrap();
+        assert_eq!(fetch("stats")["periods"]["allTime"]["totalTokens"], 135);
+    }
+    // 本机重启后仍按原始日志同步。新设备通过同一 Hub 读取旧设备的统计。
+    let mut restarted = StateData::load(&store.dir).unwrap();
+    restarted
+        .sync_with(&a, &store, &report::SharedScanner::default(), true)
+        .unwrap();
+    let new_device = Profile::default();
+    let old_devices = b.read().unwrap().peers(&new_device.id).unwrap();
+    assert_eq!(old_devices.len(), 2);
+    let old_win = old_devices.iter().find(|p| p.device_id == win.id).unwrap();
+    assert_eq!(json!(old_win)["daily"][0]["tokens"], 100);
     b.remove(&mac.id).unwrap();
     assert!(a.read().unwrap().peers(&win.id).unwrap().is_empty());
     drop(child.stdin.take());

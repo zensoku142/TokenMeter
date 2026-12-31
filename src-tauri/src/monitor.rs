@@ -1,8 +1,8 @@
 use crate::{
-    providers::{Reading, Source},
+    providers::{BalanceLevel, Reading, Source},
     settings::{Account, Config, Prefs, Shared},
 };
-use chrono::Local;
+use chrono::{Local, TimeZone};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::{
@@ -34,6 +34,7 @@ pub struct Status {
 #[derive(Default)]
 struct Job {
     request: u64,
+    balance_scope: String,
     status: Status,
     next: Option<Instant>,
     failures: u32,
@@ -127,6 +128,141 @@ fn cached(db: &Connection, scope: &str) -> Option<Reading> {
         .ok()?;
     serde_json::from_str(&data).ok()
 }
+
+fn credit_capacity(provider: &str, data: &Reading, balance: f64) -> Option<f64> {
+    if data.currency != "credits" {
+        return None;
+    }
+    // WorkBuddy 的 500 基础积分属于免费档，走动态参考。只用付费套餐的基础总量，
+    // 不用含签到奖励的 TotalCredits 判断订阅档位。
+    if provider == "workbuddy" {
+        return data
+            .metrics
+            .get("plan_base_total")
+            .copied()
+            .filter(|total| total.is_finite() && *total > 500.);
+    }
+    // 其他平台按积分包合计，只有可核对的完整分组才作为官方上限。
+    let mut remaining = 0.;
+    let mut capacity = 0.;
+    for (key, &total) in &data.metrics {
+        if let Some(group) = key.strip_suffix("_total") {
+            let &left = data.metrics.get(group)?;
+            if !(0.0..=total).contains(&left) {
+                return None;
+            }
+            remaining += left;
+            capacity += total;
+        }
+    }
+    (capacity.is_finite() && capacity > 0. && (remaining - balance).abs() < 0.000001)
+        .then_some(capacity)
+}
+
+fn balance_level(
+    provider: &str,
+    data: &Reading,
+    previous: Option<&Reading>,
+    hour: u8,
+) -> Option<BalanceLevel> {
+    let balance = data.balance.filter(|n| n.is_finite())?.max(0.);
+    if data.unlimited || !data.windows.is_empty() {
+        return None;
+    }
+    if let Some(full) = credit_capacity(provider, data, balance) {
+        return Some(BalanceLevel {
+            full,
+            official: true,
+        });
+    }
+    // 用本地日界线后的首次有效读数定标。休眠、离线或错过整点时无需补发请求。
+    let period = |stamp| {
+        Local
+            .timestamp_opt(stamp, 0)
+            .single()
+            .map(|at| (at.naive_local() - chrono::Duration::hours(hour.into())).date())
+    };
+    let prior = previous.filter(|r| r.currency == data.currency && period(r.at) == period(data.at));
+    let reference = prior
+        .and_then(|r| r.balance_level.as_ref())
+        .filter(|r| !r.official && r.full > 0.);
+    // 余额增加后即便仍低于旧参考也要换基准；同一天消费到零保留原基准。
+    let full = match (reference, prior.and_then(|r| r.balance)) {
+        (Some(level), Some(last)) if balance <= last => level.full,
+        _ => balance,
+    };
+    Some(BalanceLevel {
+        full,
+        official: false,
+    })
+}
+
+#[tauri::command(async)]
+pub fn reset_ring_balance(
+    app: AppHandle,
+    store: State<Shared>,
+    monitor: State<SharedMonitor>,
+    id: String,
+    revision: String,
+    at: i64,
+) -> Result<(), &'static str> {
+    const STALE: &str = "STALE_DATA";
+    let db = cache(&store.dir).map_err(|_| "CACHE_ERROR")?;
+    // 锁内只尝试一次即时写入，避免数据库繁忙阻塞其他账户刷新或配置保存。
+    db.busy_timeout(Duration::ZERO).map_err(|_| "CACHE_ERROR")?;
+    let config = store.config.lock().unwrap();
+    if !config.enabled_revision(&id, &revision) {
+        return Err(STALE);
+    }
+    let mut jobs = monitor.jobs.lock().unwrap();
+    let job = jobs.get_mut(&id).ok_or(STALE)?;
+    reset_level(&db, job, &revision, at)?;
+    emit(&app, &id, &job.status);
+    Ok(())
+}
+
+fn reset_level(
+    db: &Connection,
+    job: &mut Job,
+    revision: &str,
+    at: i64,
+) -> Result<(), &'static str> {
+    const STALE: &str = "STALE_DATA";
+    let status = &mut job.status;
+    if status.revision != revision
+        || status.loading
+        || !status.error.is_empty()
+        || job.balance_scope.is_empty()
+    {
+        return Err(STALE);
+    }
+    let data = status
+        .data
+        .as_mut()
+        .filter(|d| d.at == at && d.warning.is_empty())
+        .ok_or(STALE)?;
+    let full = data.balance.filter(|n| *n > 0.).ok_or(STALE)?;
+    let level = data
+        .balance_level
+        .as_mut()
+        .filter(|l| !l.official)
+        .ok_or(STALE)?;
+    // 只改原缓存的参考字段，不能让旧卡片覆盖更新的读数或改写平台给出的总量。
+    let changed = db
+        .execute(
+            "UPDATE readings SET payload=json_set(payload,'$.balance_level.full',?1)
+         WHERE scope=?2 AND json_extract(payload,'$.at')=?3 AND json_extract(payload,'$.balance')=?1
+         AND json_extract(payload,'$.balance_level.official')=0",
+            params![full, job.balance_scope, at],
+        )
+        .map_err(|_| "CACHE_ERROR")?;
+    if changed != 1 {
+        return Err(STALE);
+    }
+    level.full = full;
+    Ok(())
+}
+
 pub(crate) fn silent(p: &Prefs, now: &str) -> bool {
     if !p.quiet {
         return false;
@@ -398,7 +534,17 @@ fn collect(app: AppHandle, account: Account, request: u64) {
         }
     }
     match result {
-        Ok(data) => {
+        Ok(mut data) => {
+            if !scope.is_empty() {
+                // 固定上限只用于展示，后台继续维护自动参考，切回自动时可直接恢复。
+                let hour = config
+                    .prefs
+                    .ring_levels
+                    .get(&account.id)
+                    .map_or(8, |v| v.hour);
+                data.balance_level =
+                    balance_level(&account.provider, &data, status.data.as_ref(), hour);
+            }
             if let Some(db) = db.as_mut().filter(|_| !scope.is_empty()) {
                 if let Ok(alerts) = record(db, scope, &data, &config.prefs, &mut status) {
                     for message in alerts {
@@ -464,6 +610,7 @@ fn collect(app: AppHandle, account: Account, request: u64) {
     };
     job.next = Some(Instant::now() + Duration::from_secs(delay));
     let previous_auth = job.status.error == "AUTH_EXPIRED";
+    job.balance_scope = scope.to_owned();
     job.status = status;
     emit(&app, &account.id, &job.status);
     let code = job.status.error.clone();
@@ -605,6 +752,200 @@ pub fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_daily_waterline_uses_the_first_valid_local_reading_after_the_boundary() {
+        let reading = |day, hour, minute, balance| {
+            let at = Local
+                .with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+                .single()
+                .unwrap()
+                .timestamp();
+            Reading {
+                at,
+                balance: Some(balance),
+                currency: "CNY".into(),
+                balance_level: Some(BalanceLevel {
+                    full: 100.,
+                    official: false,
+                }),
+                ..Default::default()
+            }
+        };
+        let before = reading(20, 6, 50, 80.);
+        let early = reading(20, 7, 30, 75.);
+        let after = reading(20, 8, 9, 73.);
+        let later = reading(20, 18, 0, 41.);
+        let tomorrow = reading(21, 6, 0, 30.);
+        let reference = |prev, next, hour| {
+            balance_level("deepseek", next, Some(prev), hour)
+                .unwrap()
+                .full
+        };
+        assert_eq!(reference(&before, &early, 8), 100.);
+        assert_eq!(reference(&before, &early, 7), 75.);
+        assert_eq!(reference(&early, &after, 8), 73.);
+        assert_eq!(reference(&early, &later, 8), 41.);
+        assert_eq!(reference(&after, &later, 8), 100.);
+        assert_eq!(reference(&later, &tomorrow, 0), 30.);
+        assert_eq!(reference(&later, &tomorrow, 7), 100.);
+    }
+
+    #[test]
+    fn ring_balance_reference_survives_restart_topups_and_scoped_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = cache(dir.path()).unwrap();
+        let mut job = Job {
+            balance_scope: "wallet".into(),
+            ..Default::default()
+        };
+        job.status.revision = "r".into();
+        for (at, amount, expected) in [
+            (1, 20., 20.),
+            (2, 10., 20.),
+            (3, 60., 60.),
+            (4, 45., 60.),
+            (5, 0., 60.),
+            (6, 15., 15.),
+            (7, 9., 15.),
+        ] {
+            let mut data = Reading {
+                at,
+                balance: Some(amount),
+                currency: "CNY".into(),
+                ..Default::default()
+            };
+            data.balance_level =
+                balance_level("deepseek", &data, cached(&db, "wallet").as_ref(), 8);
+            assert_eq!(data.balance_level.as_ref().unwrap().full, expected);
+            record(&mut db, "wallet", &data, &Prefs::default(), &mut job.status).unwrap();
+            job.status.data = Some(data);
+        }
+        assert!(reset_level(&db, &mut job, "old", 7).is_err());
+        assert!(reset_level(&db, &mut job, "r", 6).is_err());
+        job.status.loading = true;
+        assert!(reset_level(&db, &mut job, "r", 7).is_err());
+        job.status.loading = false;
+        assert_eq!(
+            cached(&db, "wallet").unwrap().balance_level.unwrap().full,
+            15.
+        );
+        reset_level(&db, &mut job, "r", 7).unwrap();
+        drop(db);
+        let db = cache(dir.path()).unwrap();
+        let saved = cached(&db, "wallet").unwrap();
+        assert_eq!(saved.balance_level.as_ref().unwrap().full, 9.);
+        assert_eq!(saved.balance, Some(9.));
+        assert!(cached(&db, "other").is_none());
+        let mut other = Reading {
+            currency: "USD".into(),
+            balance: Some(5.),
+            ..Default::default()
+        };
+        assert_eq!(
+            balance_level("deepseek", &other, Some(&saved), 8)
+                .unwrap()
+                .full,
+            5.
+        );
+        other.unlimited = true;
+        assert!(balance_level("deepseek", &other, None, 8).is_none());
+    }
+
+    #[test]
+    fn workbuddy_free_tier_uses_dynamic_reference_even_when_rewards_exceed_the_plan() {
+        let mut wallet = Reading {
+            at: 100,
+            currency: "credits".into(),
+            balance: Some(1300.),
+            metrics: [
+                ("plan_base".into(), 300.),
+                ("plan_base_total".into(), 500.),
+                ("benefit".into(), 1000.),
+                ("benefit_total".into(), 1200.),
+            ]
+            .into(),
+            // 上一版缓存可能把免费档当成固定总量。
+            balance_level: Some(BalanceLevel {
+                full: 500.,
+                official: true,
+            }),
+            ..Default::default()
+        };
+        for (amount, full) in [(1300., 1300.), (1000., 1300.), (1050., 1050.)] {
+            let previous = wallet.clone();
+            wallet.at += 1;
+            wallet.balance = Some(amount);
+            let level = balance_level("workbuddy", &wallet, Some(&previous), 8).unwrap();
+            assert!(!level.official);
+            assert_eq!(level.full, full);
+            wallet.balance_level = Some(level);
+        }
+        wallet.metrics.insert("plan_base_total".into(), 4000.);
+        let paid = balance_level("workbuddy", &wallet, None, 8).unwrap();
+        assert!(paid.official);
+        assert_eq!(paid.full, 4000.);
+    }
+
+    #[test]
+    fn workbuddy_checkins_raise_available_balance_but_not_the_subscription_limit() {
+        let mut data = Reading {
+            currency: "credits".into(),
+            metrics: [
+                ("plan_base".into(), 700.),
+                ("plan_base_total".into(), 1000.),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        for reward in [0., 150., 450.] {
+            data.balance = Some(700. + reward);
+            data.metrics.insert("benefit".into(), reward);
+            data.metrics.insert("benefit_total".into(), reward + 50.);
+            let level = balance_level("workbuddy", &data, None, 8).unwrap();
+            assert!(level.official);
+            assert_eq!(level.full, 1000.);
+            assert_eq!(data.balance, Some(700. + reward));
+        }
+        data.metrics.remove("plan_base_total");
+        let fallback = balance_level("workbuddy", &data, None, 8).unwrap();
+        assert!(!fallback.official);
+        assert_eq!(fallback.full, 1150.);
+    }
+
+    #[test]
+    fn ring_credits_require_a_matching_total_and_cannot_override_the_official_level() {
+        let mut data = Reading {
+            at: 1,
+            balance: Some(850.),
+            currency: "credits".into(),
+            metrics: [
+                ("plan_base", 700.),
+                ("plan_base_total", 1000.),
+                ("extra", 150.),
+                ("extra_total", 200.),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.into(), v))
+            .collect(),
+            ..Default::default()
+        };
+        let level = balance_level("qoder", &data, None, 8).unwrap();
+        assert!(level.official);
+        assert_eq!(level.full, 1200.);
+        data.balance_level = Some(level);
+        let mut job = Job {
+            balance_scope: "wallet".into(),
+            ..Default::default()
+        };
+        job.status.data = Some(data.clone());
+        assert_eq!(
+            reset_level(&Connection::open_in_memory().unwrap(), &mut job, "", 1),
+            Err("STALE_DATA")
+        );
+        data.metrics.remove("extra_total");
+        assert!(!balance_level("qoder", &data, None, 8).unwrap().official);
+    }
     #[test]
     fn checkin_refresh_coalesces_without_replacing_an_inflight_request() {
         for loading in [false, true] {

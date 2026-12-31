@@ -1,3 +1,5 @@
+mod cache;
+
 use crate::{
     monitor::{SharedMonitor, Status},
     settings::{Config, Shared},
@@ -561,6 +563,8 @@ pub fn start(app: AppHandle) {
         if !root.exists() && manifest(&backup).is_some() && validate_path(&backup).is_ok() {
             let _ = fs::rename(backup, &root);
         }
+        // 桌宠线程此时还没启动宿主，不会删到正在显示的动画，也不占用窗口线程。
+        cache::deduplicate(&store.dir, &hosts.stopping);
         let mut active = false;
         let mut failed = Vec::new();
         let (_, changes) = app.state::<crate::settings::WorkerSignals>().subscribe();
@@ -585,6 +589,7 @@ pub fn start(app: AppHandle) {
                 return;
             }
             idle = config.prefs.pets.is_empty();
+            let closed_last = idle && !running.is_empty();
             let valid = |(slot, role): &(usize, String)| config.prefs.pets.get(*slot) == Some(role);
             running.retain(|key, _| valid(key));
             failed.retain(|k| valid(k));
@@ -611,6 +616,12 @@ pub fn start(app: AppHandle) {
             if visible != active {
                 active = visible;
                 let _ = app.emit("pet_active", active);
+            }
+            if closed_last {
+                // 旧扩展仍会给每只桌宠单独生成图片，最后一只退出后再统一去重。
+                drop(running);
+                drop(_lock);
+                cache::deduplicate(&store.dir, &hosts.stopping);
             }
         }
     });

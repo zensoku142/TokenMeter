@@ -6,11 +6,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open as pick } from '@tauri-apps/plugin-dialog'
 import { Bell, FolderOpen, GripVertical, Plus, Users } from '@lucide/vue'
+import CheckinSchedule from './CheckinSchedule.vue'
 import type { Account } from '../types'
 import { startReorder } from '../reorder'
 import {
   config,
   accounts,
+  checkinAccounts,
   creditProviders,
   extraPins,
   active,
@@ -132,7 +134,6 @@ const definitions: Record<string, string[]> = {
   trae: ['SESSION'],
   qoder: ['PAT'],
   mimo: ['COOKIE', 'API_PLATFORM_PH'],
-  nayuto: ['AUTH'],
   deepseek: ['API_KEY', 'AUTH', 'COOKIE'],
 }
 const fieldNames: Record<string, string> = {
@@ -165,7 +166,6 @@ const hints: Record<string, string> = {
   qoder: '请在 Qoder CN 的“设置 → 个人访问令牌”创建令牌，用于查询积分和签到。',
   mimo: '请填写小米 MiMo 平台 Cookie。已包含 api-platform_ph 时可留空第二项。',
   openai: '登录后选择组织，等待账单页显示余额，再回来验证并保存。也可手动填写两项凭据。',
-  nayuto: '使用你自己的 NayutoAI 平台授权。',
 }
 const secret = (k: string) =>
   ['AUTH', 'ORGANIZATION', 'COOKIE', 'SESSION', 'PAT', 'API_KEY', 'ACCESS_TOKEN', 'API_PLATFORM_PH']
@@ -176,7 +176,6 @@ const aliases: Record<string, string> = {
   mimo: 'Xiaomi MiMo 小米 米模',
   codex: 'OpenAI ChatGPT GPT coding 编程',
   cursor: 'Anysphere IDE 编辑器',
-  nayuto: 'Nayuto AI 中转 聚合',
   claude: 'Anthropic Claude Code 克劳德 编程',
   openai: 'ChatGPT Open AI 开放平台',
   workbuddy: '腾讯 Buddy AI 积分 签到',
@@ -232,7 +231,8 @@ function handleListKey(e: KeyboardEvent) {
     cancelRemoval()
     return
   }
-  if (removing.value || e.isComposing) return
+  // 签到时间的方向键和删除键只编辑时间，不能操作选中的账户。
+  if (removing.value || e.isComposing || (e.target as Element).closest('.schedule')) return
   const index = Math.max(
     0,
     rows.value.findIndex((a) => a.id === selected.value),
@@ -269,7 +269,6 @@ const builtIn = computed(() => !!current.value?.fields.CC_SWITCH_ACCOUNT_ID)
 const endpoints: Record<string, string> = {
   deepseek: 'https://platform.deepseek.com',
   mimo: 'https://platform.xiaomimimo.com',
-  nayuto: 'https://nayutoai.xyz',
 }
 const formPinned = computed(() =>
   current.value
@@ -382,7 +381,7 @@ onBeforeUnmount(cancel)
       <p v-if="anotherLocal && provider === 'codex'">{{ t('请选择另一个账户已登录的 Codex 主目录。留空会读取本机默认登录。') }}</p>
       <p v-else-if="anotherLocal">{{ t('请指定另一个账户的凭据或路径。只改显示名称仍可能读到原账户。') }}</p>
       <p v-else-if="formLocal">{{ builtIn ? 'CC Switch' : t(hints[provider]) }}</p>
-      <p v-else-if="['nayuto', 'qoder'].includes(provider)">{{ t(hints[provider]) }}</p>
+      <p v-else-if="provider === 'qoder'">{{ t(hints[provider]) }}</p>
       <button
         v-if="['claude', 'antigravity', 'openai', 'workbuddy', 'trae', 'qoder'].includes(provider)"
         class="link disclosure"
@@ -548,13 +547,17 @@ onBeforeUnmount(cancel)
         </template>
         <p v-if="!rows.length" class="empty">{{ t(query ? '没有找到匹配的平台' : choosing ? '所有平台均已添加' : '还没有额度账户') }}</p>
       </div>
-      <button v-if="!choosing" class="settings-page-card main-view-link secondary" @click="emit('alerts')">
-        <Bell aria-hidden="true" /><span class="main-view-link-title">{{ t('刷新与提醒') }}</span>
-        <span class="main-view-link-meta">{{ prefs.interval }} {{ t('秒') }}</span>
-      </button>
-      <button v-else class="settings-page-card main-view-link secondary" @click="emit('multi')">
-        <Users aria-hidden="true" /><span class="main-view-link-title">{{ t('管理多账户') }}</span>
-      </button>
+      <div v-if="!choosing && checkinAccounts.length" class="settings-page-card schedule">
+        <CheckinSchedule />
+      </div>
+      <div class="account-links">
+        <button v-if="!choosing" class="settings-page-card main-view-link secondary" @click="emit('alerts')">
+          <Bell aria-hidden="true" /><span class="main-view-link-title">{{ t('刷新与提醒') }}</span>
+        </button>
+        <button class="settings-page-card main-view-link secondary" @click="emit('multi')">
+          <Users aria-hidden="true" /><span class="main-view-link-title">{{ t('管理多账户') }}</span>
+        </button>
+      </div>
     </div>
   </section>
 </template>
@@ -580,7 +583,9 @@ onBeforeUnmount(cancel)
 .toolbar .settings-list-search { flex: 1; min-width: 0; }
 .toolbar .tm-ui-button { flex: none; color: var(--accent); }
 .picker .empty { padding: 16px 6px; text-align: center; }
-.picker .secondary { flex: none; min-height: 38px; margin: 0; gap: 8px; }
+.schedule { display: grid; gap: 6px; max-height: 42%; overflow: auto; }
+.account-links { display: flex; gap: 8px; }
+.picker .secondary { flex: 1; min-height: 38px; margin: 0; gap: 8px; }
 .secondary svg { color: var(--muted); }
 .group {
   display: grid;

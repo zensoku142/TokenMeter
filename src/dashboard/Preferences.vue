@@ -40,7 +40,13 @@ function position() {
 function close(restore=true) {
   if(!visible.value)return false
   // 拖动时第一次 Esc 只撤销预览，下一次才关闭设置。
-  if(restore && drag.value){finish();return true}
+  if(restore && drag.value){
+    // WebKit 鼠标按下按钮时可能移走焦点。取消排序后仍应能用键盘继续调整同一项。
+    const {handle}=drag.value
+    finish()
+    handle.focus({preventScroll:true})
+    return true
+  }
   finish()
   ordering.value=false
   panel.value?.hidePopover()

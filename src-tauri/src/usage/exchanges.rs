@@ -260,7 +260,10 @@ impl Inspection {
             let last = &record["payload"]["info"]["last_token_usage"];
             // 只有单次计数与已入账的请求吻合才补分量，累计值与推理强度均不能代替。
             if last["total_tokens"].as_u64() == Some(row.total) {
-                evidence.read = last["cached_input_tokens"].as_u64().filter(|&n| {
+                let cached = last["cached_input_tokens"]
+                    .as_u64()
+                    .max(last["cache_read_input_tokens"].as_u64());
+                evidence.read = cached.filter(|&n| {
                     n == row.read
                         && n <= row.input
                         && last["input_tokens"].as_u64() == Some(row.input)

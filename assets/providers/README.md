@@ -37,9 +37,8 @@ attributes are removed because Qt SVG does not support the `display-p3` CSS valu
 drops the green background. This official brand asset is separate from the Lobe Icons collection.
 
 `generic.svg` is an original, neutral connection symbol created for TokenMeter under the project's
-license. It is deliberately **not a NayutoAI brand logo**. A verifiable redistributable NayutoAI mark
-was not available during this update, so NayutoAI and unknown providers use this generic symbol
-with their text name. Missing or damaged files fall back to the application's generic usage icon.
+license. Unknown providers use this symbol with their text name. Missing or damaged files fall
+back to the application's generic usage icon.
 
 The reference project [CodexBar](https://github.com/steipete/CodexBar) was reviewed for provider and
 switching behavior; no CodexBar artwork or implementation is included in this directory.

@@ -12,12 +12,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { CircleCheck, Gift, LoaderCircle, RefreshCw } from '@lucide/vue'
 import { t } from '../i18n'
 import CheckinSchedule from './CheckinSchedule.vue'
-import { amount, creditProviders, dark, error, icon, now, providers, shortcuts, status } from '../state'
-
-// 快捷入口可以先固定再连接，只有已配置且开启显示的账户参与签到。
-const connected = computed(() =>
-  shortcuts.value.filter((a) => a.revision && creditProviders.includes(a.provider)),
-)
+import { amount, checkinAccounts as connected, dark, error, icon, now, providers, status } from '../state'
 function label(a: Account) {
   const platform = providers[a.provider]
   // 主页不露出账户名或邮箱，同平台多账户按显示顺序区分。

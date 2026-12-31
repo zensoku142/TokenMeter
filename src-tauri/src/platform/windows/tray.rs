@@ -88,7 +88,7 @@ pub(super) fn tray(app: &AppHandle) -> tauri::Result<()> {
     let sync = MenuItem::with_id(app, "refresh", "立即刷新", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
-    let order = MenuItem::with_id(app, "ring-order", "细环排序", true, None::<&str>)?;
+    let order = MenuItem::with_id(app, "ring-order", "额度条排序", true, None::<&str>)?;
     let board = MenuItem::with_id(app, "dashboard", "仪表盘", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &board, &toggle, &sync, &settings, &exit])?;
     app.manage(TrayItems {

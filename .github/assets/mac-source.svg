@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="136" height="40" viewBox="0 0 136 40" role="img" aria-label="Mac 源码版">
+  <style>
+    rect { fill: #f4f7fc; stroke: #c9d4e4 }
+    svg { color: #243656 }
+    @media (prefers-color-scheme: dark) {
+      rect { fill: #1c2534; stroke: #43516a }
+      svg { color: #e4edff }
+    }
+  </style>
+  <rect x=".5" y=".5" width="135" height="39" rx="10"/>
+  <path d="m21 14-6 6 6 6m10-12 6 6-6 6m-3-14-4 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="84" y="25" text-anchor="middle" fill="currentColor" font-family="Segoe UI,PingFang SC,Microsoft YaHei,sans-serif" font-size="15" font-weight="600">Mac 源码版</text>
+</svg>

@@ -18,7 +18,6 @@ import {
   accounts,
   creditProviders,
   duration,
-  icon,
   name,
   notices,
   now,
@@ -33,14 +32,14 @@ import {
   tasksAvailable,
 } from '../state'
 import type { Account } from '../types'
-import antigravityMark from '../../third_party/token-monitor/assets/icons/antigravity.svg'
-import workbuddyMark from '../../third_party/token-monitor/assets/icons/workbuddy.svg'
+import RingIcon from './RingIcon.vue'
 import Rings from './Rings.vue'
 import { reducedMotion } from '../appearance'
 import TaskTrigger from './TaskTrigger.vue'
 import { edgeFade, prepareRailReveal, railMotion, type Bounds } from '../railMotion'
 import {
   type Edge,
+  type RailActivity,
   type RingTarget,
   foldedRail,
   horizontalRail,
@@ -51,11 +50,15 @@ import {
   railSize,
   railWidth,
 } from '../railGeometry'
-import { clock, currentMetrics, money, quotaPercent, tone } from '../metrics'
+import { clock, currentMetrics, money, quotaPercent, ringLevel, tone } from '../metrics'
 import { desktopReading, readingOptions } from '../desktopReading'
 
-// 细环按透明轮廓单色着色，WorkBuddy 的彩色圆底会遮住内部图案。
-const railMarks: Record<string, string> = { antigravity: antigravityMark, workbuddy: workbuddyMark }
+const activity = ref<Record<string, RailActivity>>({})
+function botState(a: Account): RailActivity {
+  // 本机用量目录只证明工具正在工作，不能把这个状态套到同平台的其他账户上。
+  return a.profile || !a.revision ? 'unknown' : activity.value[a.provider] ?? 'unknown'
+}
+const activityLabels = { running: '运行中', waiting: '待输入', idle: '空闲', unknown: '状态未知' }
 const expanded = ref(false)
 const pet = ref(false)
 const hiddenByTray = ref(false)
@@ -142,6 +145,14 @@ const hidden = computed(
     (!items.value.length && !topRail.value) ||
     (pet.value && !prefs.value.pet_show_ball),
 )
+const activitySources = computed(() => {
+  if (hidden.value || !autoFold.value) return ''
+  return railItems.value
+    .filter(a => a.revision && !a.profile && ['codex', 'claude', 'deepseek', 'workbuddy'].includes(a.provider))
+    .map(a => a.provider)
+    .filter(id => !prefs.value.disabled_clients?.includes(id === 'deepseek' ? 'dsh' : id))
+    .sort().join(',')
+})
 
 function setFloatingVisible(visible: boolean) {
   return invoke<void>('set_floating_visible', { visible })
@@ -464,6 +475,18 @@ function ringState(a: Account) {
   const primary = s.data.windows[0]
   return primary ? tone(primary) : 'normal'
 }
+const water = computed(() => {
+  const levels: Record<string, number> = {}
+  if (!autoFold.value || !prefs.value.ring_fold_quota) return levels
+  for (const a of railItems.value) {
+    const data = status(a)?.data
+    const level = ringLevel(a.id, data)
+    if (!level || data?.balance == null) continue
+    const full = level.full
+    if (full > 0 || data.balance <= 0) levels[a.id] = full > 0 ? Math.max(0, Math.min(1, data.balance / full)) : 0
+  }
+  return levels
+})
 const measure = document.createElement('canvas').getContext('2d')!
 const ringText = computed(() => {
   const entries: Record<string, { text: string; size: string }> = {}
@@ -508,6 +531,8 @@ function hint(a?: Account) {
   const info = status(a)?.data
   return [
     name(a),
+    ...(autoFold.value ? [t(activityLabels[botState(a)])] : []),
+    ...(autoFold.value && info?.balance != null && !info.windows.length ? [amount(info, false, a.provider)] : []),
     ...(a.provider === 'deepseek' && notices.value.peak != null
       ? [t(notices.value.peak ? '高峰时段' : '空闲时段')]
       : []),
@@ -701,6 +726,15 @@ function wheel(e: WheelEvent) {
 watch(reducedMotion, finishMotion)
 onMounted(async () => {
   if (await rendered('.float')) return
+  await listen<Record<string, RailActivity>>('ring-activity', ({ payload }) => {
+    if (activitySources.value) activity.value = payload
+  })
+  watch(activitySources, (sources, previous) => {
+    activity.value = {}
+    if (sources || previous) void invoke('watch_ring_activity', {
+      providers: sources ? sources.split(',') : [],
+    }).catch(() => { activity.value = {} })
+  }, { immediate: true })
   await listen('ring-ready', () => {
     ready = true
     deliverPreview()
@@ -893,7 +927,21 @@ onUnmounted(() => {
           @pointerup.left="up(a)"
         >
           <template v-if="rail && a">
-            <div class="emblem">
+            <div class="emblem" :class="{ 'has-water': water[a.id] != null }">
+              <div v-if="water[a.id] != null" class="balance-water" aria-hidden="true"
+                :class="{ credits: status(a)?.data?.currency === 'credits', empty: water[a.id] === 0,
+                  full: water[a.id] === 1, flowing: !hidden && folded && water[a.id] > 0 }">
+                <svg viewBox="0 0 34 34" :style="{ transform: 'translateY(' + (water[a.id] === 1 ? -8 : 100 - water[a.id] * 100) + '%)' }">
+                  <!-- 外层只定位真实水位，内层的两个完整波长首尾相接。 -->
+                  <g class="surface-wave">
+                    <path class="back-wave" d="M0 0 Q8.5 4 17 0 T34 0 T51 0 T68 0 V38 H0Z" fill="var(--wave)" opacity=".45" />
+                    <g class="front-wave">
+                      <path d="M0 0 Q8.5 -5 17 0 T34 0 T51 0 T68 0 V38 H0Z" fill="currentColor" />
+                      <path d="M0 0 Q8.5 -5 17 0 T34 0 T51 0 T68 0" fill="none" stroke="var(--crest)" stroke-width="1.2" />
+                    </g>
+                  </g>
+                </svg>
+              </div>
               <Rings
                 kind="rail"
                 :account-id="a.id"
@@ -902,12 +950,7 @@ onUnmounted(() => {
                 :stale="!!status(a)?.error || !!status(a)?.data?.warning || !!status(a)?.loading"
                 :api="a.provider === 'openai'"
               />
-              <img
-                class="logo"
-                :class="a.provider"
-                :src="railMarks[a.provider] || icon(a.provider)"
-                alt=""
-              />
+              <RingIcon :account="a" :auto-fold="autoFold" :state="botState(a)" :awake="!hidden" />
               <span v-if="a.provider === 'openai'">API</span>
             </div>
             <b :style="{ fontSize: ringText[a.id].size }">{{ ringText[a.id].text }}</b>
@@ -1138,6 +1181,47 @@ onUnmounted(() => {
 .rail.folded.bottom { padding-block: calc(100vh - var(--rail-cell) - var(--rail-inset)) var(--rail-inset); }
 .rail.folded button { gap: 0; height: var(--rail-cell); }
 .rail.auto-fold .logo { --mark: min(20px, 48%); }
+.rail .uploaded-icon.logo { filter:none; border-radius:22%; }
+.rail .rail-bot.logo {
+  --mark: 100%;
+  --bot-size: 65%;
+  filter: none;
+}
+.rail.auto-fold .has-water .rail-bot { --bot-size: 80%; }
+.rail.auto-fold.icons-only .rail-bot { --bot-size: 100%; }
+.balance-water {
+  position:absolute;
+  inset:0;
+  overflow:hidden;
+  border-radius:50%;
+  color:color-mix(in srgb, var(--wave) 65%, var(--bg));
+  --wave:#309fec;
+  --crest:var(--wave);
+  background:color-mix(in srgb, var(--wave) 15%, var(--bg));
+  opacity:0;
+  transform:scale(.7);
+}
+.balance-water.credits { --wave:#20bb91; }
+.balance-water.full {
+  /* 满格时整个圆都是水，只在圆内移动高光，避免浪尖被裁掉。 */
+  background:color-mix(in srgb, var(--wave) 47%, var(--bg));
+  --crest:color-mix(in srgb, var(--wave) 62%, white);
+}
+.balance-water.full .surface-wave { transform:translateY(8px); }
+.balance-water.flowing .front-wave { animation:water-flow 2.6s linear infinite; }
+.balance-water.flowing .back-wave { animation:water-flow 3.9s linear infinite reverse; }
+@keyframes water-flow { to { transform:translateX(-100%); } }
+.balance-water.empty { --wave:var(--red); }
+.balance-water svg { display:block; width:100%; height:100%; overflow:visible; transition:transform .35s ease-out; }
+.balance-water.empty svg { visibility:hidden; }
+.rail.folded .emblem:has(.balance-water.empty)::before {
+  content:'0'; position:absolute; z-index:1; right:0; bottom:0;
+  width:11px; height:11px; border-radius:50%; background:#c7353e; color:#fff;
+  font:700 9px/11px 'Segoe UI',sans-serif; text-align:center;
+}
+.rail.folded .balance-water { opacity:1; transform:none; }
+.rail.folded .has-water .rings { opacity:0; }
+.rail.folded .stale .balance-water { filter:grayscale(1); opacity:.55; }
 .rail.icons-only .logo { --mark: var(--rail-cell); }
 .rail.icons-only .rings { opacity: 0; transform: scale(.5); }
 .rail.folded b, .rail.folded .emblem span, .rail.folded .emblem::after { opacity: 0; }
@@ -1150,7 +1234,7 @@ onUnmounted(() => {
 .rail.folding .float-items { transition: gap var(--fold-time); }
 .rail.folding .logo { transition: width var(--fold-time), height var(--fold-time); }
 .rail.folding button { transition: height var(--fold-time), width var(--fold-time), gap var(--fold-time); }
-.rail.folding .rings { transition: opacity var(--fold-time), transform var(--fold-time); }
+.rail.folding .rings, .rail.folding .balance-water { transition: opacity var(--fold-time), transform var(--fold-time); }
 .rail.folding:not(.folded) b { max-height: 16px; }
 .rail.folding b, .rail.folding .emblem span, .rail.folding .emblem::after {
   transition: opacity var(--fold-time), max-height var(--fold-time);

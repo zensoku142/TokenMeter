@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     rc::Rc,
     sync::{Arc, Mutex},
 };
@@ -95,6 +95,19 @@ impl From<&Row> for Totals {
             first_count: usize::from(first.is_some()),
             ..Default::default()
         }
+    }
+}
+
+impl collector::Group {
+    fn charge(&self, prices: &pricing::Prices, provider: &str) -> pricing::Charge {
+        pricing::charge(
+            prices,
+            provider,
+            &self.model,
+            &self.day,
+            &self.stats,
+            self.standard_cost,
+        )
     }
 }
 
@@ -305,10 +318,11 @@ impl LinkUsage {
     }
 }
 
+// 全历史只需去重。返回时由 Report 的有序集合合并不同平台，保持下拉列表顺序。
 #[derive(Default)]
 pub(super) struct Choices {
-    models: BTreeSet<String>,
-    projects: BTreeSet<String>,
+    models: HashSet<String>,
+    projects: HashSet<String>,
 }
 
 impl Choices {
@@ -383,13 +397,7 @@ impl Filter {
             .filter(|(client, _)| self.provider.is_empty() || self.provider == **client)
             .flat_map(move |(client, source)| {
                 let groups = &source.groups;
-                let start = groups.partition_point(|g| g.day < self.start);
-                let end = if self.end.is_empty() {
-                    groups.len()
-                } else {
-                    groups.partition_point(|g| g.day <= self.end)
-                };
-                let start = start.min(end);
+                let range = source.group_range(&self.start, &self.end);
                 // 同一会话内下标单调递增，直接按日期切片的原始边界再二分。
                 let (all, selected) = if let Some(index) = scanner
                     .session_indices
@@ -397,11 +405,11 @@ impl Filter {
                     .filter(|_| !self.session_key.is_empty())
                 {
                     let ids = index.groups(source, &self.session_key);
-                    let range =
-                        ids.partition_point(|&i| i < start)..ids.partition_point(|&i| i < end);
+                    let range = ids.partition_point(|&i| i < range.start)
+                        ..ids.partition_point(|&i| i < range.end);
                     (&groups[..0], &ids[range])
                 } else {
-                    (&groups[start..end], &[][..])
+                    (&groups[range], &[][..])
                 };
                 all.iter()
                     .chain(selected.iter().map(|&i| &groups[i]))
@@ -566,14 +574,7 @@ fn aggregate(scanner: &Scanner, filter: &Filter, mut indices: Option<&mut Vec<us
     let sessions = matches!(filter.group.as_str(), "session" | "dashboard");
     for (client, g) in filter.groups(scanner) {
         let mut totals = g.stats.clone();
-        totals.charge = pricing::charge(
-            &scanner.collected.prices,
-            client,
-            &g.model,
-            &g.day,
-            &totals,
-            g.standard_cost,
-        );
+        totals.charge = g.charge(&scanner.collected.prices, client);
         report.include(
             filter,
             &mut links,
@@ -778,7 +779,7 @@ impl Scanner {
         let detail = self.details.get_or_insert_with(Default::default);
         detail.set_prices(&self.collected.prices);
         if self.details_stale || detail.scanned_roots != roots {
-            detail.scan(&roots);
+            detail.scan_details(&roots, self.collected.sources.contains_key("codex"));
             detail.apply_labels(&self.collected.labels);
             self.details_stale = false;
         }
@@ -1191,6 +1192,44 @@ fn check_range(start: &str, end: &str) -> Result<(), String> {
     Ok(())
 }
 
+// 小窗和同步日表共用计价顺序。同一天的连续分组只定位一次日期，保留每组各自的阶梯报价。
+fn daily_amounts<T: Default>(
+    state: &Scanner,
+    days: &mut BTreeMap<String, T>,
+    mut add: impl FnMut(&mut T, &str, &str, &Totals, pricing::Charge, bool),
+) {
+    let prices = &state.collected.prices;
+    for (provider, source) in &state.collected.sources {
+        for groups in source.groups.chunk_by(|a, b| a.day == b.day) {
+            let day = days.entry(groups[0].day.clone()).or_default();
+            for g in groups {
+                add(
+                    day,
+                    provider,
+                    &g.model,
+                    &g.stats,
+                    g.charge(prices, provider),
+                    true,
+                );
+            }
+        }
+    }
+    for (_, row, _, day) in Filter::default().matching(state) {
+        let totals = Totals::priced(row, prices, &day);
+        // 历史 ZCode 逐笔记录无法确认输入是否已经包含缓存。
+        update_group(days, &day, |target| {
+            add(
+                target,
+                &row.provider,
+                &row.model,
+                &totals,
+                totals.charge,
+                row.provider != "zcode",
+            )
+        });
+    }
+}
+
 // 只从本机已去重的日志和采集分组取数。账户额度、账单、其它设备及本机项目/会话不参与上传。
 pub(crate) async fn sync_days(
     scanner: SharedScanner,
@@ -1198,11 +1237,17 @@ pub(crate) async fn sync_days(
     force: bool,
     models: bool,
     published_id: Option<u64>,
+    published_clients: BTreeSet<String>,
 ) -> Result<(u64, Option<crate::device_sync::protocol::Days>), String> {
     use crate::device_sync::protocol::{Amount, Days};
     with_dashboard(scanner, store, force, false, move |state, _| {
-        // DSH 与 OpenCode 没有后备的完整读取器，不能在采集失败时用零覆盖已发布的用量。
+        // 已发布且仍启用的工具掉线时，不能把缺失的目录当成零用量覆盖 Hub。
+        // 从未安装的默认工具不在已发布列表中，主动停用的工具不在本次扫描范围内。
         if state.errors != 0
+            || published_clients.iter().any(|id| {
+                state.scanned_roots.contains_key(id) && !state.collected.sources.contains_key(id)
+            })
+            // DSH 与 OpenCode 没有后备的完整读取器，首次上传也不能使用失败的结果。
             || ["dsh", "opencode"]
                 .iter()
                 .any(|id| state.collected.fallback.contains_key(*id))
@@ -1213,45 +1258,25 @@ pub(crate) async fn sync_days(
         if published_id == Some(state.snapshot_id) {
             return Ok((state.snapshot_id, None));
         }
-        let prices = &state.collected.prices;
-        let filter = Filter::default();
         let mut days = Days::new();
-        let mut record = |day: &str,
-                          provider: &str,
-                          model: &str,
-                          t: &Totals,
-                          cost: pricing::Charge,
-                          cache_known: bool| {
-            let mut parts = Parts::default();
-            parts.add(cache_known, t);
-            let amount = Amount {
-                tokens: t.total,
-                cost: cost.priced_usd,
-                unpriced_tokens: cost.unpriced_tokens,
-                cache_read_tokens: parts.read,
-                cache_write_tokens: parts.write,
-                output_tokens: parts.output,
-                unclassified_tokens: parts.unknown,
-            };
-            update_group(&mut days, day, |row| {
-                row.record(provider, if models { model } else { "" }, &amount)
-            });
-        };
-        for (client, g) in filter.groups(state) {
-            let cost = pricing::charge(prices, client, &g.model, &g.day, &g.stats, g.standard_cost);
-            record(&g.day, client, &g.model, &g.stats, cost, true);
-        }
-        for (_, row, _, day) in filter.matching(state) {
-            let totals = Totals::priced(row, prices, &day);
-            record(
-                &day,
-                &row.provider,
-                &row.model,
-                &totals,
-                totals.charge,
-                row.provider != "zcode",
-            );
-        }
+        daily_amounts(
+            state,
+            &mut days,
+            |row, provider, model, t, cost, cache_known| {
+                let mut parts = Parts::default();
+                parts.add(cache_known, t);
+                let amount = Amount {
+                    tokens: t.total,
+                    cost: cost.priced_usd,
+                    unpriced_tokens: cost.unpriced_tokens,
+                    cache_read_tokens: parts.read,
+                    cache_write_tokens: parts.write,
+                    output_tokens: parts.output,
+                    unclassified_tokens: Some(parts.unknown),
+                };
+                row.record(provider, if models { model } else { "" }, &amount);
+            },
+        );
         let (activity, _) = snapshot::daily_activity(state);
         for (day, row) in &mut days {
             if let Some(&(messages, active_ms)) = activity.get(day) {
@@ -1793,7 +1818,7 @@ mod tests {
                     at: base + i * 3600000 + offset,
                     provider: if i % 4 == 0 { "claude" } else { "codex" }.into(),
                     model: if i == -119 { "early" } else { "m" }.into(),
-                    project: if offset == 1 { "Alpha" } else { "beta" }.into(),
+                    project: ["beta", "", "Alpha"][(offset + 1) as usize].into(),
                     total: i.unsigned_abs() + 1,
                     ..Default::default()
                 }));
@@ -1858,13 +1883,22 @@ mod tests {
                 for _ in 0..2 {
                     assert_eq!(daily_usage(&mut scan, &f).providers, daily);
                 }
+                let options = |key: fn(&Row) -> &str| {
+                    scan.rows
+                        .iter()
+                        .filter(|r| provider.is_empty() || r.provider == provider)
+                        .map(|r| key(r))
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect::<BTreeSet<_>>()
+                };
+                let models = options(|r| &r.model);
+                let projects = options(|r| &r.project);
                 for page in [0, 1, 2, 14, usize::MAX, 0] {
                     f.record_page = Some(page);
                     let r = summarize(&mut scan, &f);
-                    assert_eq!(
-                        r.models.contains("early"),
-                        provider.is_empty() || provider == "codex"
-                    );
+                    assert_eq!(r.models, models);
+                    assert_eq!(r.projects, projects);
                     assert_eq!(r.totals.calls, expected.len());
                     assert_eq!(
                         r.totals.total,

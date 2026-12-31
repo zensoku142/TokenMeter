@@ -14,8 +14,8 @@ const tiles = [
   { id:'main', key:'main' }, { id:'edgeDock', key:'edge' },
   { id:'floatingBubble', key:'bubble' }, { id:'tray', key:'tray' },
 ]
-const current = ref('main')
-const modes = { light_ring: '细环', ball: '悬浮球', hidden: '仅托盘' }
+const props = defineProps<{ initialTab?: string }>()
+const current = ref(props.initialTab || 'main')
 const positions: Record<Edge, string> = { right: '右侧', left: '左侧', top: '顶部', bottom: '底部', '': '自由悬浮' }
 const { edge, dock: setEdge } = useRailDock()
 const pinned = computed(() => prefs.value.widget_window === 'floating')
@@ -102,15 +102,15 @@ async function resize(event: Event, key: Size) {
       </section>
       <section v-for="ring in [true,false]" :key="String(ring)" v-show="current===(ring?'edgeDock':'floatingBubble')"
         class="display-settings-page" :id="ring?'display-page-edgeDock':'display-page-floatingBubble'" role="tabpanel">
-        <div class="display-settings-cards meter-surface" role="group" :aria-label="t(ring ? '细环' : '悬浮球')">
+        <div class="display-settings-cards meter-surface" role="group" :aria-label="label(ring ? 'displayModes.edge' : 'displayModes.bubble')">
           <div class="settings-subgroup settings-page-card display-settings-hero">
             <div class="display-settings-hero-text">
-              <strong class="display-settings-hero-title">{{ t(ring ? '细环' : '悬浮球') }}</strong>
-              <p class="display-settings-hero-sub">{{ t('悬浮样式') }} · {{ t(modes[prefs.floating]) }}</p>
+              <strong class="display-settings-hero-title">{{ label(ring ? 'displayModes.edge' : 'displayModes.bubble') }}</strong>
+              <p class="display-settings-hero-sub">{{ label(ring ? 'displayModes.edgeHint' : 'displayModes.bubbleHint') }}</p>
             </div>
             <label class="checkbox-label display-settings-hero-switch">
               <input :id="ring ? 'meterRingEnabled' : 'meterBallEnabled'" class="settings-switch" type="checkbox"
-                :aria-label="t(ring ? '细环' : '悬浮球')" :value="ring ? 'light_ring' : 'ball'"
+                :aria-label="label(ring ? 'displayModes.edge' : 'displayModes.bubble')" :value="ring ? 'light_ring' : 'ball'"
                 :checked="prefs.floating === (ring ? 'light_ring' : 'ball')" @change="toggle($event, 'floating')" />
             </label>
           </div>
@@ -128,8 +128,8 @@ async function resize(event: Event, key: Size) {
               </select>
             </div>
             <label class="settings-item settings-slider-item">
-              <span class="settings-item-text settings-item-title">{{ t(ring ? '细环宽度' : '悬浮窗尺寸') }}</span>
-              <input :id="ring ? 'meterRingWidth' : 'meterBallSize'" type="range" :aria-label="t(ring ? '细环宽度' : '悬浮窗尺寸')"
+              <span class="settings-item-text settings-item-title">{{ t(ring ? '额度条宽度' : '悬浮窗尺寸') }}</span>
+              <input :id="ring ? 'meterRingWidth' : 'meterBallSize'" type="range" :aria-label="t(ring ? '额度条宽度' : '悬浮窗尺寸')"
                 :min="ring ? 40 : 72" :max="ring ? 120 : 124" :value="sizeValue(ring ? 'ring_width' : 'size')"
                 @input="preview[ring ? 'ring_width' : 'size'] = ($event.target as HTMLInputElement).valueAsNumber"
                 @change="resize($event, ring ? 'ring_width' : 'size')" />

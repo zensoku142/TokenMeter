@@ -13,7 +13,14 @@ fn session_index_matches_full_manifest_and_ordered_group_scan() {
             let id = format!("00000000-0000-4000-8000-{i:012}");
             keys.push(collector::session_key(client, &id));
             for dir in ["b", "a"] {
-                for suffix in ["jsonl", "jsonl.zst", "json", "jsonl.disabled"] {
+                for suffix in [
+                    "jsonl",
+                    "jsonl.zst",
+                    "jsonl.zstd",
+                    "json.zst",
+                    "json",
+                    "jsonl.disabled",
+                ] {
                     let path = PathBuf::from(format!("{dir}/{id}.{suffix}"));
                     source.stamps.insert(path, (i, SystemTime::UNIX_EPOCH));
                 }
@@ -33,11 +40,13 @@ fn session_index_matches_full_manifest_and_ordered_group_scan() {
                 .stamps
                 .iter()
                 .filter(|(path, _)| {
-                    path.extension().unwrap() == "jsonl"
-                        && collector::session_key(
-                            client,
-                            path.file_stem().unwrap().to_str().unwrap(),
-                        ) == *key
+                    let name = path.file_name().unwrap().to_str().unwrap();
+                    [".jsonl", ".jsonl.zst", ".jsonl.zstd"]
+                        .iter()
+                        .any(|suffix| {
+                            name.strip_suffix(suffix)
+                                .is_some_and(|id| collector::session_key(client, id) == *key)
+                        })
                 })
                 .map(|(path, &(len, modified))| (path.clone(), len, modified))
                 .collect();
@@ -80,6 +89,82 @@ fn session_index_matches_full_manifest_and_ordered_group_scan() {
         }
         scanner.invalidate_queries();
         assert!(scanner.session_indices.is_empty());
+    }
+}
+
+#[test]
+fn compressed_transcripts_match_plain_summary_detail_and_session_pages() {
+    for provider in ["codex", "claude"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = if provider == "codex" {
+            collector_tests::sample(root, 1, 53)
+        } else {
+            let file = root.join("projects/study/chat.jsonl");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let mut output = File::create(&file).unwrap();
+            for i in 0..53 {
+                let row = json!({"type":"assistant","sessionId":"chat","timestamp":"2026-12-10T12:00:00Z",
+                    "message":{"id":format!("msg-{i}"),"model":"sonnet","usage":{"input_tokens":80,"output_tokens":20}}});
+                writeln!(output, "{row}").unwrap();
+            }
+            file
+        };
+        let plain = fs::read(&file).unwrap();
+        let compressed = zstd::encode_all(plain.as_slice(), 1).unwrap();
+        let check = || {
+            let mut state = Scanner::default();
+            let roots = BTreeMap::from([(provider.to_owned(), root.to_owned())]);
+            scan_roots(&mut state, roots, true, std::time::Instant::now(), &|| true).unwrap();
+            let mut filter = Filter {
+                provider: provider.into(),
+                record_page: Some(0),
+                end: "2026-12-13".into(),
+                ..Default::default()
+            };
+            let report = state.query(&filter);
+            assert_eq!(
+                (
+                    report.totals.total,
+                    report.detail_calls,
+                    report.records.len()
+                ),
+                (5300, Some(53), 50)
+            );
+            filter.session_key = state.collected.sources[provider].groups[0].session.clone();
+            let first = query(&mut state, &filter, None);
+            assert_eq!(first["partial"], false);
+            assert_eq!(first["records"].as_array().unwrap().len(), 50);
+            filter.record_page = Some(1);
+            let second = query(&mut state, &filter, None);
+            assert_eq!(second["records"].as_array().unwrap().len(), 3);
+            (first, second)
+        };
+        let reference = check();
+        let short = file.with_extension("jsonl.zst");
+        let long = file.with_extension("jsonl.zstd");
+        fs::write(file.with_extension("json.zst"), b"unrelated").unwrap();
+        fs::write(&short, &compressed).unwrap();
+        fs::write(&long, &compressed).unwrap();
+        assert_eq!(check(), reference);
+        fs::remove_file(file).unwrap();
+        assert_eq!(check(), reference);
+        fs::remove_file(short).unwrap();
+        assert_eq!(check(), reference);
+        // 完整压缩帧和正在追加的普通日志不同，最后一个完整对象可能没有行尾换行。
+        fs::write(
+            &long,
+            zstd::encode_all(plain.strip_suffix(b"\n").unwrap(), 1).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(check(), reference);
+        let mut state = Scanner::default();
+        let roots = BTreeMap::from([(provider.to_owned(), root.to_owned())]);
+        state.scan(&roots);
+        assert_eq!(state.rows.len(), 53);
+        fs::write(&long, &compressed[..compressed.len() / 2]).unwrap();
+        state.scan(&roots);
+        assert!(state.rows.is_empty() && state.errors > 0);
     }
 }
 

@@ -25,6 +25,12 @@ pub struct Window {
     pub remaining_history: Vec<f64>,
 }
 
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct BalanceLevel {
+    pub full: f64,
+    pub official: bool,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Reading {
@@ -33,6 +39,8 @@ pub struct Reading {
     pub unlimited: bool,
     pub windows: Vec<Window>,
     pub balance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub balance_level: Option<BalanceLevel>,
     pub currency: String,
     pub metrics: BTreeMap<String, f64>,
     pub warning: String,
@@ -366,7 +374,11 @@ impl<'a> Source<'a> {
                         .unwrap_or_else(|| home.join(".codex")),
                 );
                 let json = read(
-                    if dir.ends_with("auth.json") {
+                    if dir
+                        .file_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("auth.json"))
+                        && !dir.is_dir()
+                    {
                         dir
                     } else {
                         dir.join("auth.json")
@@ -535,7 +547,6 @@ impl<'a> Source<'a> {
             "mimo" | "workbuddy" if !fields.contains_key("COOKIE") => return Err(MISSING),
             "trae" if value(&fields, "SESSION").is_empty() => return Err(MISSING),
             "qoder" if value(&fields, "PAT").is_empty() => return Err(MISSING),
-            "nayuto" if !fields.contains_key("AUTH") => return Err(MISSING),
             _ => {}
         }
         // 缓存键绑定实际认证来源，CLI 切号后不得沿用另一个账号的历史。
@@ -729,26 +740,6 @@ impl<'a> Source<'a> {
                     )
                 })?;
                 r.money(&v["total_available"], "USD")?
-            }
-            "nayuto" => {
-                let get = |endpoint: &str| {
-                    request(
-                        self.current,
-                        client
-                            .get(format!("https://nayutoai.xyz/portal/{endpoint}"))
-                            .header("Authorization", bearer(f("AUTH"))),
-                    )
-                };
-                let v = get("auth/me")?;
-                if v["status"] != "active" {
-                    return Err("ACCOUNT_INACTIVE");
-                }
-                r.money(&v["balance"], "USD")?;
-                if let Ok(stats) = get("user/dashboard/stats") {
-                    for k in ["today_cost", "today_tokens", "total_cost", "total_tokens"] {
-                        r.metric(k, &stats[k])
-                    }
-                }
             }
             "deepseek" => deepseek(self.current, &client, &self.fields, &mut r)?,
             "mimo" => {
@@ -1061,6 +1052,30 @@ mod tests {
                         );
                         assert_eq!(request.headers()["x-timezone"], "Asia/Shanghai");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn codex_home_and_explicit_file_select_only_the_requested_fixture() {
+        let temp = tempfile::tempdir().unwrap();
+        let account = Account {
+            provider: "codex".into(),
+            ..Default::default()
+        };
+        for (name, id) in [("one", "a"), ("two 空格", "b"), ("auth.json", "c")] {
+            let folder = temp.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            for file in ["auth.json", "AUTH.JSON"] {
+                let path = folder.join(file);
+                let bytes = json!({"tokens":{"access_token":"synthetic","account_id":id}});
+                std::fs::write(&path, bytes.to_string()).unwrap();
+                for home in [&folder, &path] {
+                    let fields =
+                        Fields::from([("HOME".into(), home.to_string_lossy().into_owned())]);
+                    let resolved = Source::prepare(&account, fields, &|| true).unwrap();
+                    assert_eq!(resolved.fields["ACCOUNT"], id);
                 }
             }
         }

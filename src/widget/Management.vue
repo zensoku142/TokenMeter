@@ -25,8 +25,10 @@ const expanded = ref<string>()
 const ordering = ref(false)
 let orderTrigger: Element | null
 const connections = ref<InstanceType<typeof Connections>>()
-const title = computed(() => page.value === 'connections' && !props.target.id
-  ? '添加账户' : pageTitles[ordering.value ? 'ring-order' : page.value])
+const title = computed(() => {
+  if (ordering.value) return pageTitles['ring-order']
+  return page.value === 'connections' && !props.target.id ? '添加账户' : pageTitles[page.value]
+})
 
 function open(next: ManagementPage) {
   management.value = { ...next, previous: props.target }

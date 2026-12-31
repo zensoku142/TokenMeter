@@ -20,13 +20,7 @@ impl Index {
         let groups = &source.groups;
         let mut files: Vec<([u8; 32], PathBuf)> = Vec::with_capacity(source.stamps.len());
         for path in source.stamps.keys() {
-            if path.extension().is_none_or(|s| s != "jsonl") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if !stem.is_empty() {
+            if let Some(stem) = collector::jsonl_stem(path) {
                 files.push((
                     collector::session_digest(provider, stem).into(),
                     path.clone(),
@@ -301,6 +295,7 @@ impl Session {
             let before = inspection.contexts.len();
             let mut source = Source {
                 inspection: Some(inspection),
+                grouped_codex: self.from_group && self.provider == "codex",
                 ..Default::default()
             };
             let read = || -> Result<File, ()> {
@@ -314,12 +309,8 @@ impl Session {
                 Ok(file)
             };
             // 追加中的文件也只看扫描时提交的前缀，避免把后续请求计入旧快照。
-            let result = read().and_then(|file| {
-                source.read_lines(
-                    &self.provider,
-                    BufReader::with_capacity((*size).clamp(1, 65536) as usize, file.take(*size)),
-                )
-            });
+            let result =
+                read().and_then(|file| source.read_snapshot(&self.provider, path, file, *size));
             inspection = source.inspection.take().unwrap();
             if result.is_err() {
                 inspection.contexts.truncate(before);

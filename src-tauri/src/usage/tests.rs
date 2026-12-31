@@ -318,6 +318,8 @@ fn longer_jsonl_rewrites_do_not_keep_the_old_prefix_or_duplicate_appends() {
             (1024, 1024),
             (4096, 4096),
             (32000, 32000),
+            (32768, 32768),
+            (131072, 65536),
         ] {
             let body = |n| {
                 format!(

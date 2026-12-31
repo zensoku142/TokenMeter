@@ -14,7 +14,7 @@ pub struct Selection {
     end: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Recent {
     session_key: String,
     total: u64,
@@ -22,13 +22,13 @@ pub struct Recent {
     at: Option<i64>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct RecentSummary {
     sessions: Vec<Recent>,
     usage: Option<LocalUsage>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 struct LocalUsage {
     today: u64,
     month: u64,
@@ -63,8 +63,7 @@ fn local_usage(state: &Scanner, provider: &str, today: chrono::NaiveDate) -> Opt
         add(&date, row.total, pricing::request(prices, row, &date));
     }
     for (client, g) in filter.groups(state) {
-        let cost = pricing::charge(prices, client, &g.model, &g.day, &g.stats, g.standard_cost);
-        add(&g.day, g.stats.total, cost);
+        add(&g.day, g.stats.total, g.charge(prices, client));
     }
     (usage.month > 0).then_some(usage)
 }
@@ -152,6 +151,43 @@ fn check(state: &Scanner, config: &Config, provider: &str) -> bool {
 }
 
 #[cfg(windows)]
+pub(in crate::usage) struct Cached {
+    key: (i64, chrono::NaiveDate, chrono::FixedOffset, bool),
+    summary: RecentSummary,
+}
+
+#[cfg(windows)]
+fn ring_summary(
+    state: &mut Scanner,
+    provider: &str,
+    now: DateTime<Local>,
+    show: bool,
+) -> RecentSummary {
+    // 每个工具只留一份小计和至多三条会话。改价或重建索引由 invalidate_queries 统一清空。
+    let today = now.date_naive();
+    let key = (state.last_scan, today, *now.offset(), show);
+    if let Some(hit) = state.ring.get(provider).filter(|c| c.key == key) {
+        return hit.summary.clone();
+    }
+    let summary = RecentSummary {
+        usage: local_usage(state, provider, today),
+        sessions: if show {
+            recent(state, &range(provider.into(), today))
+        } else {
+            Vec::new()
+        },
+    };
+    state.ring.insert(
+        provider.into(),
+        Cached {
+            key,
+            summary: summary.clone(),
+        },
+    );
+    summary
+}
+
+#[cfg(windows)]
 #[tauri::command]
 pub async fn ring_recent_sessions(
     scanner: State<'_, SharedScanner>,
@@ -161,25 +197,24 @@ pub async fn ring_recent_sessions(
     let scanner = scanner.inner().clone();
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let state = scanner.lock().map_err(|_| "扫描器不可用")?;
+        let mut state = scanner.lock().map_err(|_| "扫描器不可用")?;
         let config = store.snapshot();
         if !check(&state, &config, &provider) {
             return Ok(RecentSummary::default());
         }
-        let today = Local::now().date_naive();
-        let usage = local_usage(&state, &provider, today);
         // 会话开关只控制列表。关闭时不读取或传递任何会话标识。
-        let mut sessions = if config.prefs.ring_recent {
-            recent(&state, &range(provider.clone(), today))
-        } else {
-            Vec::new()
-        };
+        let mut result = ring_summary(
+            &mut state,
+            &provider,
+            Local::now(),
+            config.prefs.ring_recent,
+        );
         let current = store.snapshot();
         if !current.prefs.ring_recent {
-            sessions.clear();
+            result.sessions.clear();
         }
         Ok(if check(&state, &current, &provider) {
-            RecentSummary { sessions, usage }
+            result
         } else {
             RecentSummary::default()
         })
@@ -236,6 +271,100 @@ pub async fn open_ring_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn cached_ring_matches_direct_read_through_midnight_price_and_visibility_changes() {
+        let mut state = collector_tests::grouped_scanner(35, 9);
+        for price in [None, Some(0.), Some(3.), None] {
+            let mut rates = pricing::Prices::new();
+            if let Some(p) = price {
+                rates.insert(
+                    "model-1".into(),
+                    pricing::Rate {
+                        input: Some(p),
+                        read: Some(p),
+                        output: Some(p),
+                        ..Default::default()
+                    },
+                );
+            }
+            state.set_prices(&rates);
+            assert!(state.ring.is_empty());
+            for day in ["2026-01-31", "2026-02-01", "2026-02-04", "2026-01-31"] {
+                let date: chrono::NaiveDate = day.parse().unwrap();
+                let now = date
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap()
+                    .and_local_timezone(Local)
+                    .unwrap();
+                for at in [now.timestamp() - 86400, now.timestamp()] {
+                    state.last_scan = at;
+                    for show in [true, true, false, false, true] {
+                        for provider in ["codex", "claude"] {
+                            let expected = RecentSummary {
+                                usage: local_usage(&state, provider, date),
+                                sessions: if show {
+                                    recent(&state, &range(provider.into(), date))
+                                } else {
+                                    vec![]
+                                },
+                            };
+                            let got = ring_summary(&mut state, provider, now, show);
+                            assert_eq!(
+                                serde_json::to_value(got).unwrap(),
+                                serde_json::to_value(expected).unwrap()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        state.invalidate_queries();
+        assert!(state.ring.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "合成近七天会话、本月用量和当日测速分组，不含文件枚举、IPC 与绘制"]
+    fn ring_summary_benchmark() {
+        use std::{hint::black_box, time::Instant};
+        let mut state = collector_tests::grouped_scanner(365, 100);
+        let today: chrono::NaiveDate = "2026-12-31".parse().unwrap();
+        let now = today
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_local_timezone(Local)
+            .unwrap();
+        state.last_scan = now.timestamp();
+        for name in ["ring", "rate"] {
+            let mut times = Vec::new();
+            // 缓存命中可能快于计时精度。首个请求单测，之后每批 64 次，包括结果检查。
+            for batch in 0..10 {
+                let count = if batch == 0 { 1 } else { 64 };
+                let start = Instant::now();
+                for _ in 0..count {
+                    if name == "ring" {
+                        let result = ring_summary(&mut state, "codex", now, true);
+                        let bytes = black_box(serde_json::to_vec(&result).unwrap());
+                        assert_eq!(result.sessions.len(), 3);
+                        assert_eq!(result.usage.unwrap().month, 31 * 40_000);
+                        assert!(!bytes.is_empty());
+                    } else {
+                        let source = &state.collected.sources["codex"];
+                        let groups =
+                            black_box(source.rate_window("codex", "2026-12-31", &|| true).unwrap());
+                        assert_eq!(groups.len(), 100);
+                        assert!(groups.iter().all(|g| g.day == "2026-12-31"));
+                    }
+                }
+                times.push(start.elapsed().as_nanos() / count);
+            }
+            let first = times.remove(0);
+            times.sort_unstable();
+            println!("{name} first {first} ns median {} ns", times[4]);
+        }
+    }
 
     #[cfg(windows)]
     #[test]

@@ -2,6 +2,7 @@
 import { Palette } from '@lucide/vue'
 import { t } from '../i18n'
 import { prefs, save } from '../state'
+import { pageTitles } from '../widget/management'
 
 defineEmits<{ accounts: [] }>()
 
@@ -41,7 +42,7 @@ async function changeRingColor(event: Event) {
     <input type="color" :aria-label="t('选择颜色')" :value="prefs.ring_color" @change="changeRingColor" />
   </div>
   <button type="button" class="main-view-link" data-manage="rings" @click="$emit('accounts')">
-    <Palette aria-hidden="true" /><span class="main-view-link-title">{{ t('细环颜色与排序') }}</span>
+    <Palette aria-hidden="true" /><span class="main-view-link-title">{{ t(pageTitles.rings) }}</span>
   </button>
 </template>
 

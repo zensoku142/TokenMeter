@@ -214,11 +214,11 @@ export function deviceList(state, sessions) {
   })
 }
 
-export function statistics(state, revisions, now = Date.now()) {
+export function statistics(state, revisions, now = Date.now(), historyCache) {
   const records = Object.values(state.devices)
   const stats = {
     updatedAt: new Date(now).toISOString(), periods: {}, devices: [], projectsIncomplete: false,
-    staleAfterMs: staleAfter(), ...historyFields(records, now), ...revisions,
+    staleAfterMs: staleAfter(), ...historyFields(records, now, historyCache), ...revisions,
     subscriptionsUpdatedAt: state.subscriptions.updatedAt || '', syncSettingsRevisions: {},
   }
   const current = { today: [], month: [], allTime: [] }

@@ -1,4 +1,4 @@
-//! 每个进程只运行一个同步队列。切换服务、删除本机和定时上传串行，旧任务不会覆盖新连接。
+//! 每个进程只运行一个同步队列。切换服务、断开和定时上传串行，旧任务不会覆盖新连接。
 mod hub;
 pub(crate) mod protocol;
 #[cfg(test)]
@@ -215,12 +215,9 @@ impl StateData {
         Ok(())
     }
 
-    fn disconnect(&mut self, dir: &Path, remove: bool) -> Result<()> {
+    fn disconnect(&mut self, dir: &Path) -> Result<()> {
         if !self.profile.enabled() {
             return Ok(());
-        }
-        if remove {
-            self.profile.connect()?.remove(&self.profile.id)?;
         }
         // 重连保留原本机 ID，避免断开几次就多出几台设备。
         let next = Self {
@@ -293,6 +290,7 @@ impl StateData {
             force,
             self.profile.models,
             live.map(|p| p.snapshot_id),
+            devices.published_clients(&self.profile.id),
         ))
         .map_err(|_| "本机采集不完整，已保留上次同步数据")?;
         let excluded = &self.excluded;
@@ -339,7 +337,11 @@ impl StateData {
 
 fn exclusions(dir: &Path) -> rusqlite::Result<Vec<(String, String)>> {
     let db = history::open(dir)?;
-    let mut q = db.prepare("SELECT start,end FROM history_exclusions")?;
+    let mut q = db.prepare(if db.table_exists(None, "legacy_sync_exclusions")? {
+        "SELECT start,end FROM legacy_sync_exclusions"
+    } else {
+        "SELECT start,end FROM history_exclusions"
+    })?;
     let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
 }
@@ -366,7 +368,7 @@ pub(crate) struct Connect {
 enum Action {
     Configure(Connect),
     Sync,
-    Disconnect(bool),
+    Disconnect,
 }
 type Job = (Action, tauri::async_runtime::Sender<Result<()>>);
 
@@ -386,17 +388,6 @@ impl Service {
             last_sync: data.last_sync,
             error: data.error,
         })
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn history_changed(&self) {
-        if self.state.lock().is_ok_and(|data| data.profile.enabled()) {
-            // 清除与上传有交集时，让队列在本轮结束后补发排除后的完整快照。
-            let (send, _) = tauri::async_runtime::channel(1);
-            if let Some(jobs) = self.jobs.get() {
-                let _ = jobs.try_send((Action::Sync, send));
-            }
-        }
     }
 
     async fn submit(&self, action: Action) -> Result<()> {
@@ -432,7 +423,10 @@ pub(crate) async fn sync_disconnect(
     service: State<'_, Service>,
     remove_remote: bool,
 ) -> Result<()> {
-    service.submit(Action::Disconnect(remove_remote)).await
+    if remove_remote {
+        return Err("断开同步不会删除 Hub 上的统计");
+    }
+    service.submit(Action::Disconnect).await
 }
 #[tauri::command]
 pub(crate) async fn sync_now(service: State<'_, Service>) -> Result<()> {
@@ -481,7 +475,7 @@ pub(crate) fn start(app: &AppHandle) {
                 Action::Configure(input) => data
                     .configure(&store.dir, input)
                     .map(|()| interval = Duration::ZERO),
-                Action::Disconnect(remove) => data.disconnect(&store.dir, remove),
+                Action::Disconnect => data.disconnect(&store.dir),
                 Action::Sync if !data.profile.enabled() => Err("尚未连接同步服务"),
                 Action::Sync => {
                     let result = data.exchange(&store, &scanner, reply.is_some());

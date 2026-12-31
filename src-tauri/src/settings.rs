@@ -12,6 +12,27 @@ use tauri::{AppHandle, Emitter, Manager, State};
 type Values = BTreeMap<String, String>;
 pub type Shared = Arc<Store>;
 
+// 细环只保留内置标识或前端重新编码的小图，不接受本机路径、网络地址或 SVG。
+fn valid_ring_icon(value: &str) -> bool {
+    if matches!(
+        value,
+        "logo" | "codex" | "claude" | "cursor" | "antigravity" | "deepseek" | "workbuddy" | "qoder"
+    ) {
+        return true;
+    }
+    value.len() <= 32768
+        && value
+            .strip_prefix("data:image/png;base64,")
+            .is_some_and(|png| {
+                png.starts_with("iVBORw0KGgoAAAANSUhEUg")
+                    && png.len() >= 80
+                    && png.len().is_multiple_of(4)
+                    && png
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            })
+}
+
 // 每个常驻服务只注册一次。连续保存设置时只需唤醒一次，消费者直接读最新配置。
 #[derive(Default)]
 pub(crate) struct WorkerSignals(Mutex<Vec<std::sync::mpsc::SyncSender<()>>>);
@@ -35,14 +56,13 @@ impl WorkerSignals {
     }
 }
 
-pub const PROVIDERS: [&str; 11] = [
+pub const PROVIDERS: [&str; 10] = [
     "codex",
     "claude",
     "cursor",
     "antigravity",
     "deepseek",
     "mimo",
-    "nayuto",
     "openai",
     "workbuddy",
     "trae",
@@ -66,7 +86,6 @@ fn secret_fields(provider: &str) -> &'static [&'static str] {
         "openai" => &["AUTH", "ORGANIZATION"],
         "deepseek" => &["AUTH", "COOKIE", "API_KEY"],
         "claude" | "antigravity" => &["ACCESS_TOKEN"],
-        "nayuto" => &["AUTH"],
         "mimo" => &["COOKIE", "API_PLATFORM_PH"],
         "workbuddy" => &["COOKIE"],
         "trae" => &["SESSION"],
@@ -152,6 +171,19 @@ impl Account {
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
+pub struct RingLevel {
+    pub hour: u8,
+    pub currency: String,
+    pub maximum: Option<f64>,
+}
+
+impl RingLevel {
+    fn valid(&self) -> bool {
+        matches!(self.hour, 0 | 7 | 8) && self.maximum.is_none_or(|n| n.is_finite() && n > 0.)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub active: String,
@@ -188,10 +220,12 @@ pub struct Prefs {
     pub ring_follow_theme: bool,
     pub ring_color: String,
     pub ring_colors: Values,
+    pub ring_icons: Values,
     pub ring_segmented: bool,
     pub ring_recent: bool,
     pub ring_auto_fold: bool,
     pub ring_fold_quota: bool,
+    pub ring_levels: BTreeMap<String, RingLevel>,
     pub ring_width: u32,
     pub floating: String,
     pub ball_reading: String,
@@ -265,10 +299,12 @@ impl Default for Prefs {
             ring_follow_theme: true,
             ring_color: "#2F72E8".into(),
             ring_colors: Values::new(),
+            ring_icons: Values::new(),
             ring_segmented: true,
             ring_recent: false,
             ring_auto_fold: false,
             ring_fold_quota: false,
+            ring_levels: BTreeMap::new(),
             ring_width: 64,
             floating: "ball".into(),
             ball_reading: "primary".into(),
@@ -395,19 +431,18 @@ impl Config {
             .any(|a| a.id == id && a.revision == revision && self.enabled(a))
     }
     fn normalize(&mut self) {
-        // 文件选择器也允许选中会话子目录，采集、归档和监听统一使用它的上级目录。
+        // 旧版 HOME 可以指向 auth.json，目录选择器也允许选中会话子目录。
+        // 只修正本机采集根目录，不改账户的登录路径或独立配置。
         if let Some(root) = self.prefs.roots.get_mut("codex") {
-            if root
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.eq_ignore_ascii_case("sessions")
-                        || name.eq_ignore_ascii_case("archived_sessions")
-                })
-                && root.is_absolute()
-                && root.is_dir()
-                && !root.join("sessions").is_dir()
-                && !root.join("archived_sessions").is_dir()
+            let name = root.file_name().unwrap_or_default();
+            let session_dir = name.eq_ignore_ascii_case("sessions")
+                || name.eq_ignore_ascii_case("archived_sessions");
+            if root.is_absolute()
+                && ((name.eq_ignore_ascii_case("auth.json") && root.is_file())
+                    || (session_dir
+                        && root.is_dir()
+                        && !root.join("sessions").is_dir()
+                        && !root.join("archived_sessions").is_dir()))
             {
                 root.pop();
             }
@@ -421,6 +456,12 @@ impl Config {
         self.prefs
             .ring_colors
             .retain(|id, _| self.accounts.iter().any(|a| &a.id == id));
+        self.prefs.ring_icons.retain(|id, value| {
+            self.accounts.iter().any(|a| &a.id == id) && valid_ring_icon(value)
+        });
+        self.prefs
+            .ring_levels
+            .retain(|id, level| level.valid() && self.accounts.iter().any(|a| &a.id == id));
         for account in &mut self.accounts {
             account.background = account.pinned;
         }
@@ -775,6 +816,9 @@ impl Store {
         if let (Some(user), Some(home)) = (dirs::home_dir(), std::env::var_os("CODEX_HOME")) {
             config.restore_codex_home(&user.join(".codex"), Path::new(&home));
         }
+        config
+            .accounts
+            .retain(|account| PROVIDERS.contains(&account.provider.as_str()));
         // 已存的当前账户可能处于隐藏状态，启动时也要选取可见账户。
         config.normalize();
         for account in &mut config.accounts {
@@ -991,6 +1035,8 @@ pub fn save_preferences(app: AppHandle, store: State<Shared>, patch: Value) -> R
             || !(1..=60).contains(&p.minute_interval)
             || !matches!(p.minute_chart.as_str(), "bar" | "line")
             || !(40..=120).contains(&p.ring_width)
+            || p.ring_icons.values().any(|value| !valid_ring_icon(value))
+            || p.ring_levels.values().any(|level| !level.valid())
             || p.palettes.iter().any(|(preset, colors)| {
                 !matches!(preset.as_str(), "light" | "dark" | "classic")
                     || colors.len() != 4
@@ -1241,6 +1287,22 @@ mod tests {
             set(&mut cfg, &moved.join(name));
             assert_eq!(cfg.prefs.usage_roots()["codex"], moved);
         }
+        for name in ["auth.json", "AUTH.JSON", "different.json"] {
+            let file = moved.join(name);
+            fs::write(&file, "{}").unwrap();
+            set(&mut cfg, &file);
+            cfg.normalize();
+            let expected = if name == "different.json" {
+                &file
+            } else {
+                &moved
+            };
+            assert_eq!(&cfg.prefs.roots["codex"], expected);
+        }
+        let named_dir = custom.join("auth.json");
+        fs::create_dir_all(&named_dir).unwrap();
+        set(&mut cfg, &named_dir);
+        assert_eq!(cfg.prefs.roots["codex"], named_dir);
         set(&mut cfg, &default);
         assert_eq!(cfg.prefs.roots["codex"], moved);
         set(&mut cfg, &custom);
@@ -1464,6 +1526,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ring_waterline_settings_follow_account_and_reject_invalid_maxima() {
+        let limit = |hour, maximum| RingLevel {
+            hour,
+            currency: "CNY".into(),
+            maximum,
+        };
+        assert!(limit(0, None).valid() && limit(7, None).valid() && limit(8, None).valid());
+        assert!(!limit(9, None).valid());
+        for value in [0., -1., f64::NAN, f64::INFINITY] {
+            assert!(!limit(8, Some(value)).valid());
+        }
+        let mut cfg = Config::default();
+        cfg.accounts.push(Account {
+            id: "a".into(),
+            provider: "deepseek".into(),
+            ..Default::default()
+        });
+        cfg.prefs
+            .ring_levels
+            .insert("a".into(), limit(7, Some(29.99)));
+        cfg.prefs.ring_levels.insert("other".into(), limit(8, None));
+        cfg.normalize();
+        let saved: Prefs =
+            serde_json::from_value(serde_json::to_value(cfg.prefs).unwrap()).unwrap();
+        assert_eq!(saved.ring_levels.len(), 1);
+        assert_eq!(saved.ring_levels["a"].maximum, Some(29.99));
+        assert_eq!(saved.ring_levels["a"].hour, 7);
+    }
+
+    #[test]
+    fn ring_icons_are_local_and_follow_account_ids() {
+        let mut config = Config::default();
+        assert!(config.prefs.ring_icons.is_empty());
+        for id in ["one", "two"] {
+            config.accounts.push(Account {
+                id: id.into(),
+                provider: "workbuddy".into(),
+                ..Default::default()
+            });
+        }
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        config.prefs.ring_icons = Values::from([
+            ("one".into(), png.into()),
+            ("two".into(), "deepseek".into()),
+            ("gone".into(), "logo".into()),
+        ]);
+        config.normalize();
+        let saved: Prefs =
+            serde_json::from_value(serde_json::to_value(config.prefs).unwrap()).unwrap();
+        assert_eq!(saved.ring_icons.len(), 2);
+        assert_eq!(saved.ring_icons["one"], png);
+        assert_eq!(saved.ring_icons["two"], "deepseek");
+        assert!(valid_ring_icon("logo"));
+        for invalid in [
+            "file:///x.png",
+            "https://example.org/x",
+            "data:image/svg+xml;base64,AA==",
+            "data:image/png;base64,broken",
+            "unknown",
+        ] {
+            assert!(!valid_ring_icon(invalid));
+        }
+        assert!(!valid_ring_icon(&format!("{png}{}", "a".repeat(32768))));
     }
 
     #[test]

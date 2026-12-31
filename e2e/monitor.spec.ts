@@ -19,6 +19,36 @@ test.afterEach(async ({ page }) => {
   expect(exceptions.get(page)).toEqual([])
 })
 
+test('旧版和新版工具名跨设备合并，热力图、周期、项目与会话保留同名模型', async ({ page }) => {
+  await open(page)
+  const { snapshot, sample, now } = await usageInput(page)
+  const date = snapshot.groups[0].day
+  const legacy = 'antigravity-cli'
+  const current = 'antigravity'
+  const group = (provider: string, input: number) => ({ ...snapshot.groups[0], provider, project: 'folder',
+    model: legacy, session: 's', input, read: 0, output: 0, write: 0, unknown: 0 })
+  for (const [one, two] of [[legacy,current], [current,legacy], [legacy,legacy]]) {
+    const groups = [group(one, 3), group(two, 5)]
+    const peer = { deviceId: 'peer', hostname: 'test', platform: 'darwin', updatedAt: new Date(now).toISOString(),
+      daily: [{ date, tokens: 11, tokenComponentsAvailable: true, perClient: { [one]: { tokens: 11 } },
+        perModel: { [legacy]: { tokens: 11 } } }] }
+    const data = { ...snapshot, groups, sync: { name: 'local', last_sync: null, error: '', peers: [peer] } }
+    const { stats, history } = monitorSnapshot(data, sample, 1, now)
+    expect(stats.periods.today.clients).toEqual({ antigravity: 19 })
+    expect(stats.periods.today.models).toEqual({ [legacy]: 19 })
+    const local = stats.devices[0].periods.today
+    expect(local.projects.folder.clients).toEqual({ antigravity: 8 })
+    expect(local.sessions['antigravity:s'].totalTokens).toBe(8)
+    expect(local.clientModels?.antigravity).toEqual({ [legacy]: 8 })
+    for (const table of [history.daily,history.monthly]) {
+      expect(Object.keys(table[0].perClient)).toEqual([current])
+      expect(table[0].perClient[current].tokens).toBe(19)
+      expect(table[0].perModel[legacy].tokens).toBe(19)
+    }
+    expect(data.groups.map(g=>g.provider)).toEqual([one,two])
+  }
+})
+
 test('八个周期分别守恒，乱序、跨年和空会话不改变项目及模型归属', async ({ page }) => {
   await page.clock.setFixedTime(new Date(2024, 2, 1, 12))
   await open(page)
@@ -861,20 +891,23 @@ test('大窗额度排序保留键盘焦点，拖动越过相邻行中心才保�
 
   const from=(await handles.first().boundingBox())!
   const next=(await handles.last().boundingBox())!
-  async function drag(extra:number) {
-    const x=from.x+from.width/2
-    await page.mouse.move(x,from.y+from.height/2)
+  async function drag(extra:number,reverse=false) {
+    const [a,b]=reverse?[next,from]:[from,next]
+    const x=a.x+a.width/2
+    await page.mouse.move(x,a.y+a.height/2)
     await page.mouse.down()
-    await page.mouse.move(x,next.y+next.height/2+extra,{steps:6})
+    await page.mouse.move(x,b.y+b.height/2+(reverse?-extra:extra),{steps:6})
   }
   await drag(-1)
   await page.mouse.up()
-  await drag(5)
-  await page.keyboard.press('Escape')
-  await page.mouse.up()
-  await expect(handles.first()).toBeFocused()
-  await expect(names).toHaveText(['Codex','Antigravity'])
-  expect(await saves()).toEqual(writes)
+  for(const reverse of [false,true]){
+    await drag(5,reverse)
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await expect(handles.nth(reverse?1:0)).toBeFocused()
+    await expect(names).toHaveText(['Codex','Antigravity'])
+    expect(await saves()).toEqual(writes)
+  }
   await drag(5)
   await page.mouse.up()
   await expect(names).toHaveText(['Antigravity','Codex'])

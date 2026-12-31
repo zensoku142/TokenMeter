@@ -146,7 +146,7 @@ impl Scans {
             state.dsh = Default::default();
         }
         // 原始文件游标与逐笔索引必须原子更新。仅回退来源和旧库走这条路径。
-        let files_changed = state.scan_files(&legacy);
+        let files_changed = state.scan_files(&legacy, false);
         if !current() {
             *state = Scanner::default();
             return Err("设置已变更，请刷新".into());

@@ -171,6 +171,8 @@ pub(crate) fn run() {
                 details::place_details,
                 details::ring_corridor,
                 details::set_ring_details,
+                monitor::reset_ring_balance,
+                usage::rate::watch_ring_activity,
                 links::project_home,
                 links::provider_home,
                 login::start_login,
@@ -193,6 +195,7 @@ pub(crate) fn run() {
                 history::quota::codex_quota_history,
                 providers::billing::billing_history,
                 providers::billing::dashboard_workbuddy,
+                providers::billing::clearable_history_days,
                 providers::billing::clear_history,
                 usage::report::export::export_usage,
                 settings::configuration,
@@ -270,6 +273,7 @@ pub(crate) fn run() {
                         if matches!(
                             command,
                             "set_ring_details"
+                                | "reset_ring_balance"
                                 | "ring_corridor"
                                 | "ring_recent_sessions"
                                 | "open_ring_session"
@@ -277,18 +281,19 @@ pub(crate) fn run() {
                     {
                         label == "ring-details"
                     }
-                    label if command == "set_floating_visible" => label == "floating",
+                    label if matches!(command, "set_floating_visible" | "watch_ring_activity") => {
+                        label == "floating"
+                    }
                     label if command == "codex_quota_history" => label == "main",
                     label if dashboard::shared_with_main(command) => {
                         matches!(label, "main" | dashboard::LABEL)
                     }
+                    // 清除入口暂停期间，旧页面也不能查询清除范围或提交清除。
+                    _ if matches!(command, "clearable_history_days" | "clear_history") => false,
                     label
                         if matches!(
                             command,
-                            "save_background"
-                                | "clear_background"
-                                | "codex_archive"
-                                | "clear_history"
+                            "save_background" | "clear_background" | "codex_archive"
                         ) =>
                     {
                         label == "main"
@@ -382,6 +387,7 @@ pub(crate) fn run() {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 match webview.label() {
                     "main" => usage::rate::stop(webview.app_handle(), "main"),
+                    "floating" => usage::rate::stop(webview.app_handle(), "floating"),
                     "ring-details" => usage::rate::stop(webview.app_handle(), "ring-details"),
                     _ => {}
                 }
@@ -395,6 +401,8 @@ pub(crate) fn run() {
                 if window.label() == "ring-details" {
                     usage::rate::stop(window.app_handle(), "ring-details");
                     let _ = window.emit_to("floating", "ring-closed", ());
+                } else {
+                    usage::rate::stop(window.app_handle(), "floating");
                 }
             }
             // 仪表盘走原生关闭，销毁 WebView 和订阅。小面板与悬浮窗仍保留。

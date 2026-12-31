@@ -30,8 +30,9 @@ pub(crate) struct Amount {
     pub cache_write_tokens: u64,
     #[serde(default, skip_serializing_if = "zero")]
     pub output_tokens: u64,
-    #[serde(default, skip_serializing_if = "zero")]
-    pub unclassified_tokens: u64,
+    // 旧 Hub 在工具和模型层分别判断。省略表示来源没有说明，明确的 0 表示分量完整。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unclassified_tokens: Option<u64>,
 }
 
 impl Amount {
@@ -43,7 +44,7 @@ impl Amount {
                 .cache_read_tokens
                 .saturating_add(self.cache_write_tokens)
                 .saturating_add(self.output_tokens)
-                .saturating_add(self.unclassified_tokens)
+                .saturating_add(self.unclassified_tokens.unwrap_or_default())
                 <= self.tokens
     }
 
@@ -58,9 +59,10 @@ impl Amount {
             .cache_write_tokens
             .saturating_add(other.cache_write_tokens);
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
-        self.unclassified_tokens = self
-            .unclassified_tokens
-            .saturating_add(other.unclassified_tokens);
+        if let Some(n) = other.unclassified_tokens {
+            let total = self.unclassified_tokens.get_or_insert(0);
+            *total = total.saturating_add(n);
+        }
     }
 }
 
@@ -135,11 +137,12 @@ impl Rollup {
 
     fn period(&self) -> Value {
         let amount = &self.total;
+        let unknown = amount.unclassified_tokens.unwrap_or_default();
         let mut out = json!({
             "totalTokens": amount.tokens, "costUsd": amount.cost, "unpricedTokens":amount.unpriced_tokens,
             "cacheReadTokens":amount.cache_read_tokens, "cacheWriteTokens":amount.cache_write_tokens,
-            "outputTokens":amount.output_tokens, "unclassifiedTokens":amount.unclassified_tokens,
-            "capabilities":{"tokenComponents":amount.unclassified_tokens == 0, "clientModels":false},
+            "outputTokens":amount.output_tokens, "unclassifiedTokens":unknown,
+            "capabilities":{"tokenComponents":unknown == 0, "clientModels":false},
         });
         for (prefix, entries) in [("client", &self.per_client), ("model", &self.per_model)] {
             let entries = entries
@@ -232,7 +235,7 @@ pub(super) fn payload(
         if (today - day).num_days() < 370 {
             daily.push(Day {
                 date: key,
-                token_components_available: data.total.unclassified_tokens == 0,
+                token_components_available: data.total.unclassified_tokens == Some(0),
                 data,
             });
         }
@@ -319,6 +322,29 @@ pub(super) struct Devices {
 }
 
 impl Devices {
+    // Hub 上本机已发布的工具在重启后也可查。不能把其他设备的工具当成本机必选项。
+    pub(super) fn published_clients(&self, id: &str) -> BTreeSet<String> {
+        let mut clients = BTreeSet::new();
+        if let Some(record) = self.devices.iter().find(|d| d.device_id == id) {
+            if let Some(values) = record.periods["allTime"]["clients"].as_object() {
+                for (key, value) in values {
+                    if value.as_u64().is_some_and(|n| n > 0) {
+                        clients.insert(key.clone());
+                    }
+                }
+            } else if let Some(history) = &record.history {
+                for day in &history.daily {
+                    for (key, amount) in &day.data.per_client {
+                        if amount.tokens > 0 {
+                            clients.insert(key.clone());
+                        }
+                    }
+                }
+            }
+        }
+        clients
+    }
+
     pub(super) fn has_snapshot(&self, id: &str, stamp: DateTime<Utc>) -> bool {
         self.devices
             .iter()

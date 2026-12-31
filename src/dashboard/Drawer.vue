@@ -60,8 +60,6 @@ const parts=computed(()=>{
   const machine=devices.value.find(x=>x.deviceId===id)
   const usage=machine?.periods[period.value]
   const workspace=p.projects[id]
-  const day=records.value?.daily.find(x=>x.date===id)
-  const rows=Object.values(p.sessions)
   const split=(values:Record<string,{tokens:number}>)=>Object.fromEntries(Object.entries(values).map(([k,v])=>[k,v.tokens]))
   const details={name:id,icon:'',sub:'',tokens:0,cost:0,read:0,write:0,output:0,other:0,missing:0,
     tools:{} as Record<string,number>,models:{} as Record<string,number>}
@@ -76,7 +74,8 @@ const parts=computed(()=>{
       tokens:usage.totalTokens,cost:usage.costUsd,read:usage.cacheReadTokens,write:usage.cacheWriteTokens,output:usage.outputTokens,
       other:usage.unclassifiedTokens,missing:usage.unpricedTokens||0,tools:usage.clients,models:usage.models}
   }
-  if(kind==='day'&&day)return {...details,name:shortDate(id,lang.value),sub:id,tokens:day.tokens,cost:day.cost,read:day.cacheReadTokens,write:day.cacheWriteTokens,
+  const day=kind==='day'&&records.value?.daily.find(x=>x.date===id)
+  if(day)return {...details,name:shortDate(id,lang.value),sub:id,tokens:day.tokens,cost:day.cost,read:day.cacheReadTokens,write:day.cacheWriteTokens,
     output:day.outputTokens,other:day.unclassifiedTokens,missing:day.unpricedTokens,tools:split(day.perClient),models:split(day.perModel)}
   if(kind==='tool'||kind==='model'){
     const tool=kind==='tool'
@@ -111,7 +110,7 @@ const parts=computed(()=>{
     details.tools=workspace.clients
     details.models=workspace.models
   }else return
-  for(const r of group?.rows||rows.filter(r=>r.projectLabel===id)){
+  for(const r of group?.rows||Object.values(p.sessions).filter(r=>r.projectLabel===id)){
     details.read+=r.cacheReadTokens
     details.write+=r.cacheWriteTokens
     details.output+=r.outputTokens

@@ -1,5 +1,5 @@
 import { computed, shallowRef, watch } from 'vue'
-import { brands, clientColor, modelBrand } from '../presentation/brandColors'
+import { brands, clientColor, modelBrand, visibleColor } from '../presentation/brandColors'
 import type { Rail } from '../presentation/flow'
 import { topName, sessionExpiry, type SessionGroup } from './sessions'
 import { useView, type Detail, type Session } from './view'
@@ -14,7 +14,7 @@ export interface Station {
   detail:Detail
   icon?:string
   note?:string
-  speed?:number
+  local?:boolean
   meta?:string
   session?:SessionGroup
   clients?:Totals
@@ -35,13 +35,7 @@ function endpoint(s:SessionGroup){
 }
 function running(row:Session,time:number){return !row.turnEnded&&!!sessionExpiry(row,time)}
 
-export function visibleColor(color:string){
-  if(!/^#[a-f\d]{6}$/i.test(color))return color
-  const n=parseInt(color.slice(1),16)
-  const rgb=[n>>16,n>>8&255,n&255]
-  if(rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722>=42)return color
-  return 'rgb('+rgb.map(v=>Math.round(v*.38+127.1)).join(', ')+')'
-}
+export { visibleColor }
 
 // 项目用量条中每一段保留自己的颜色和份额，交界过渡不能盖掉很小的来源。
 export function projectPaint(values:Totals,colors:Record<string,string>|undefined){
@@ -104,7 +98,7 @@ export function trace(routes:Rail[],node:Station) {
 }
 
 export function useTopology(){
-  const {current,device,devices,period,velocity,projects,sessions,prefs,clock,completeSessions,title,word,lang}=useView()
+  const {current,device,devices,period,projects,sessions,running:active,prefs,clock,completeSessions,title,word,lang}=useView()
   const mode=computed(()=>prefs.value?.dashboardFlowMode==='stagger'?'stagger':'sync')
   const palette=computed(()=>prefs.value?.vendorColors as Record<string,string>|undefined)
   const color=(key:string)=>{
@@ -122,7 +116,6 @@ export function useTopology(){
     const first=new Map<string,Rail>()
     const second:Rail[]=[]
     const scope=hosts.slice(0,32)
-    const active=sessions.value.filter(group=>group.active)
     let recentProject='',recentRank=-1
     for(const group of sessions.value)for(const row of group.rows){
       if(!row.projectLabel)continue
@@ -131,12 +124,9 @@ export function useTopology(){
     }
     for(const d of scope){
       const summary=d.periods[period.value]
-      const speed=d.isLocal?velocity.value?.sample?.speed:0
-      const recent=d.isLocal?recentProject:''
-      const rate=speed?Math.round(speed)+' tok/s':''
       stations.push({key:d.deviceId,name:d.displayName,value:summary.totalTokens,cost:summary.costUsd,
-        clients:summary.clients,missing:summary.unpricedTokens,active:d.isLocal?active.length:0,icon:d.deviceKind,
-        stale:d.stale,selected:d===device.value,speed,note:rate||recent,meta:recent,detail:{kind:'machine',id:d.deviceId}})
+        clients:summary.clients,missing:summary.unpricedTokens,active:d.isLocal?active.value.length:0,icon:d.deviceKind,
+        stale:d.stale,selected:d===device.value,local:d.isLocal,meta:d.isLocal?recentProject:'',detail:{kind:'machine',id:d.deviceId}})
     }
     const addSource=(id:string,hub:Station,tokens:number)=>{
       const key='d2h:'+id+'->'+hub.key

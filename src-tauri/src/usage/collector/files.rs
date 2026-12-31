@@ -1,5 +1,15 @@
 //! 只遍历用户启用的日志目录。文件清单和尾行状态共同决定上一份结果能否复用。
 use super::*;
+
+pub(in crate::usage) fn zcode_db_dir(root: &Path) -> PathBuf {
+    let dir = root.join("cli/db");
+    if dir.join("db.sqlite").is_file() {
+        dir
+    } else {
+        root.join("db")
+    }
+}
+
 pub(in crate::usage) fn folders(client: &str, root: &Path) -> Vec<PathBuf> {
     match client {
         "codex" => vec![root.join("sessions"), root.join("archived_sessions")],
@@ -15,17 +25,7 @@ pub(in crate::usage) fn folders(client: &str, root: &Path) -> Vec<PathBuf> {
         .map(|name| root.join(name).join("conversations"))
         .to_vec(),
         "opencode" => vec![root.to_owned(), root.join("storage/message")],
-        "zcode" => {
-            let db = root.join("cli/db");
-            vec![
-                if db.join("db.sqlite").is_file() {
-                    db
-                } else {
-                    root.join("db")
-                },
-                root.join("projects"),
-            ]
-        }
+        "zcode" => vec![zcode_db_dir(root), root.join("projects")],
         "dsh" => vec![root.join("sessions")],
         _ => vec![],
     }
@@ -90,56 +90,35 @@ fn jsonl_stamp(path: &Path) -> Result<(u64, SystemTime)> {
 }
 
 fn jsonl_stamps(logs: &[PathBuf]) -> Result<Vec<(u64, SystemTime)>> {
-    let check = |chunk: &[PathBuf]| {
-        chunk
-            .iter()
-            .map(|path| jsonl_stamp(path))
-            .collect::<Result<Vec<_>>>()
-    };
-    // Windows 大目录逐个打开文件成本高。每批至少约 256 个文件，保留一半并行度给同时采集的来源。
-    if !cfg!(windows) || logs.len() < 512 {
-        return check(logs);
+    // Windows 逐个开句柄核实末尾的开销较高。小目录直接读取，大目录仍逐个检查并按路径返回。
+    if !cfg!(windows) || logs.len() < 64 {
+        return logs.iter().map(|path| jsonl_stamp(path)).collect();
     }
-    let workers = (std::thread::available_parallelism().map_or(1, usize::from) / 2).clamp(1, 4);
-    if workers == 1 {
-        return check(logs);
-    }
-    let mut chunks = logs.chunks(logs.len().div_ceil(workers).max(256));
-    let first = chunks.next().unwrap();
-    std::thread::scope(|scope| {
-        let jobs = chunks
-            .map(|chunk| {
-                let job = std::thread::Builder::new().spawn_scoped(scope, move || check(chunk));
-                (chunk, job)
-            })
-            .collect::<Vec<_>>();
-        let mut stamps = check(first)?;
-        for (chunk, job) in jobs {
-            // 保持原始路径次序，线程创建失败时仍逐个核查，不跳过任何尾行。
-            let batch = match job {
-                Ok(handle) => handle.join().map_err(|_| "日志文件不可读")?,
-                Err(_) => check(chunk),
-            };
-            stamps.extend(batch?);
-        }
-        Ok(stamps)
-    })
+    let mut jobs: Vec<_> = logs.iter().map(|path| (path, Err(INVALID))).collect();
+    read_logs(&mut jobs, reader_limit(), |(path, result)| {
+        *result = jsonl_stamp(path)
+    });
+    jobs.into_iter().map(|(_, result)| result).collect()
 }
 
-// 一个读取缓冲区能容纳的旧内容完整核对，避免两端不变的中段改写被当成纯追加。
-// 大日志仍按只追加处理，抽查首尾，限制每次刷新为核对旧内容所做的 I/O。
-pub(in crate::usage) fn boundary(file: &mut File, size: u64) -> std::io::Result<[u8; 32]> {
+// 首尾相同不能证明中段没被重写。仅文件变化时校验，旧前缀和新增部分共享一次流式摘要。
+pub(in crate::usage) fn boundary(
+    file: &mut File,
+    size: u64,
+    prior: Option<(u64, [u8; 32])>,
+) -> std::io::Result<([u8; 32], bool)> {
     file.rewind()?;
-    if size <= 64 * 1024 {
-        let mut buf = vec![0; size as usize];
-        file.read_exact(&mut buf)?;
-        return Ok(Sha256::digest(buf).into());
+    let mut digest = Sha256::new();
+    let mut used = 0;
+    let mut appended = false;
+    if let Some((len, expected)) = prior.filter(|(len, _)| *len < size) {
+        used = std::io::copy(&mut file.take(len), &mut digest)?;
+        appended = used == len && <[u8; 32]>::from(digest.clone().finalize()) == expected;
     }
-    let mut buf = [0; 2048];
-    file.read_exact(&mut buf[..1024])?;
-    file.seek(SeekFrom::Start(size - 1024))?;
-    file.read_exact(&mut buf[1024..])?;
-    Ok(Sha256::digest(buf).into())
+    if std::io::copy(&mut file.take(size - used), &mut digest)? != size - used {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok((digest.finalize().into(), appended))
 }
 
 #[cfg(test)]

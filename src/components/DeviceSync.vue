@@ -35,7 +35,6 @@ const draft = reactive({ address: '', name: '', secret: '', allow_http: false, m
 const working = ref(false)
 const editing = ref(false)
 const confirming = ref(false)
-const removeRemote = ref(false)
 const error = ref('')
 const pending = computed(() => working.value || !!status.value?.busy)
 const insecure = computed(() => /^http:\/\//i.test(draft.address.trim()) &&
@@ -58,7 +57,7 @@ function resetDraft(edit: boolean) {
   Object.assign(draft, { address, name, allow_http, models, secret: '' })
   editing.value = edit
   error.value = ''
-  confirming.value = removeRemote.value = false
+  confirming.value = false
 }
 
 async function refresh() {
@@ -81,7 +80,7 @@ async function run(command: 'sync_configure' | 'sync_now' | 'sync_disconnect') {
   try {
     if (command === 'sync_configure') {
       await invoke(command, { input: { ...draft, allow_http: insecure.value && draft.allow_http } })
-    } else if (command === 'sync_disconnect') await invoke(command, { removeRemote: removeRemote.value })
+    } else if (command === 'sync_disconnect') await invoke(command, { removeRemote: false })
     else await invoke(command)
     await refresh()
     resetDraft(!status.value?.enabled)
@@ -192,8 +191,7 @@ onBeforeUnmount(() => {
         <button v-if="!confirming" type="button" class="link" :disabled="pending"
           @click="confirming = true">{{ t('断开同步') }}</button>
         <section v-else class="settings-page-card">
-          <p>{{ t('断开后清除本机保存的连接和其他设备缓存。') }}</p>
-          <label class="sync-option"><input v-model="removeRemote" type="checkbox">{{ t('同时删除 Hub 上的本机统计') }}</label>
+          <p>{{ t('仅断开本机连接，Hub 上的统计会保留。') }}</p>
           <div class="sync-actions">
             <button type="button" class="tm-ui-button" @click="resetDraft(false)">{{ t('取消') }}</button>
             <button type="button" class="primary danger" :disabled="pending" @click="run('sync_disconnect')">{{ t('确认断开') }}</button>

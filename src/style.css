@@ -80,7 +80,7 @@ body {
 #app {
   height: 100vh;
 }
-[data-theme='dark'] :is(.codex, .openai, .cursor, .nayuto, .mimo, .qoder).logo {
+[data-theme='dark'] :is(.codex, .openai, .cursor, .mimo, .qoder).logo {
   filter: brightness(0) invert(0.89);
 }
 .frame {
