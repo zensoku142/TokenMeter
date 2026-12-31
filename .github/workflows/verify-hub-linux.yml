@@ -1,0 +1,29 @@
+name: Verify standalone TokenMeter Hub on Linux
+
+on:
+  push:
+    branches: ["validation/tokenmeter-hub-linux-20261231"]
+
+permissions:
+  contents: read
+
+jobs:
+  hub:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            sync-hub
+            .github/scripts
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+      - name: Verify standalone server without installing packages
+        run: |
+          node sync-hub/start.mjs --prepare
+          node --test "sync-hub/test/*.test.mjs"
+      - name: Build and test Compose shutdown, forced termination and container replacement
+        run: node .github/scripts/verify-hub-linux.mjs

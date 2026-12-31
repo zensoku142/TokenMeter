@@ -1,3 +1,7 @@
 *
-!start.mjs
 !Dockerfile
+!start.mjs
+!server.mjs
+!lib/
+lib/*
+!lib/*.mjs
