@@ -1,9 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { monitorFixture } from './monitor-fixture'
 
-test.use({viewport:{width:1180,height:760},timezoneId:'Asia/Shanghai',reducedMotion:'reduce'})
+test.use({viewport:{width:1180,height:760},timezoneId:'Asia/Shanghai'})
 test.beforeEach(async({page})=>{
   await page.clock.setFixedTime(new Date('2026-12-29T04:15:00Z'))
+  await page.emulateMedia({reducedMotion:'reduce'})
   await page.addInitScript(monitorFixture)
   await page.goto('/#dashboard')
   await expect(page.locator('#dashHeroTokens')).toHaveText('108,649,564')

@@ -1375,6 +1375,9 @@ test('widget themes and sliders save through native preferences',async({page},in
       await expect.poll(() => page.evaluate(name => (window as any).sample[name], field)).toBe(value)
     }
   }
+  await expect(page.locator('#blurInput')).toBeFocused()
+  await expect(page.locator('#blurInput')).toHaveCSS('outline-style','none')
+  await expect(page.locator('#glassOpacityRow .slider-label')).toHaveCSS('column-gap','6px')
   await page.locator('#glassInput').fill('36')
   await expect.poll(() => page.evaluate(() => (window as any).sample.glass_strength)).toBe(36)
   expect(await nativeCalls()).toBe(before)

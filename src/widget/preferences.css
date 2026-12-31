@@ -173,14 +173,14 @@
 .inline-option.selected { color: var(--text); background: rgba(var(--overlay-rgb),.12); }
 .inline-option input { position: absolute; margin: 0; width: 0; height: 0; opacity: 0; }
 .inline-option:has(:focus-visible) { outline: 1px solid var(--accent); }
-.settings-slider-item input { flex: 0 0 42%; width: 42%; min-width: 0; height: 20px; margin: 2px; appearance: none; background: none; cursor: pointer; }
+.settings-slider-item input { flex: 0 0 42%; width: 42%; min-width: 0; height: 20px; margin: 2px; appearance: none; background: none; outline: none; cursor: pointer; }
 .settings-slider-item input::-webkit-slider-runnable-track { border-radius: 4px; height: 2px; background: linear-gradient(90deg,rgba(var(--accent-rgb),.22),var(--accent)); }
 .settings-slider-item input::-webkit-slider-thumb {
   appearance: none; width: 13px; height: 13px; margin-top: -5.5px; border-radius: 50%; background: var(--accent);
   box-shadow: 0 1px 3px #0006;
 }
 .slider-value { flex: none; min-width: 24px; color: var(--muted); text-align: right; font-size: .65625rem; }
-.slider-label { width: 100%; }
+.slider-label { width: 100%; gap: 6px; }
 #frostedControls .slider-label { color: var(--muted); }
 .theme-preset-chips { gap: 4px; margin-top: 8px; flex-wrap: wrap; align-items: stretch; }
 .theme-preset-chip {
