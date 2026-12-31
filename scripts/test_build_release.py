@@ -51,6 +51,15 @@ class DesktopReleaseTests(unittest.TestCase):
 
 
 class PetReleaseTests(unittest.TestCase):
+    def test_release_numbering_keeps_legacy_pet_bounds(self):
+        manifest = dict(release.PET_MANIFEST, min_app_version="1.17.0")
+        self.assertEqual(release.validate_pet_manifest(manifest, "0.71.0"), manifest)
+        for bound in ["2.2.0", "0.71.0"]:
+            with self.assertRaises(ValueError):
+                release.validate_pet_manifest(dict(manifest, max_app_version=bound), "0.71.0")
+        with self.assertRaises(ValueError):
+            release.validate_pet_manifest(dict(manifest, min_app_version="0.72.0"), "0.71.0")
+
     def test_versions_and_exclusive_upper_bound(self):
         versions = ["0.2.0-1", "0.2.0-alpha", "0.2.0-alpha.1", "0.2.0-alpha.10",
                     "0.2.0-beta.1", "0.2.0", "0.2.1", "0.10.0", "1.0.0"]

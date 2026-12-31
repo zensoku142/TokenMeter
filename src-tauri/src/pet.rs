@@ -35,16 +35,24 @@ fn folder(role: &str) -> &str {
 fn manifest(root: &Path) -> Option<Value> {
     let data = crate::providers::read(root.join("extension.json"), 1024 * 1024).ok()?;
     let version = Version::parse(updates::VERSION).ok()?;
+    // 从 0.71.0 起按发布次数编号。旧桌宠的 1.x / 2.x 边界仍按改号前的兼容版本判断。
+    let meets = |bound: &str| -> Option<bool> {
+        let bound = Version::parse(bound).ok()?;
+        if version.major == 0 && version.minor >= 71 && matches!(bound.major, 1 | 2) {
+            return Some(Version::new(2, 2, 1) >= bound);
+        }
+        Some(version >= bound)
+    };
     if data["protocol"] != 1 || data["platform"] != "win-x64" {
         return None;
     }
     if let Some(min) = data["min_app_version"].as_str() {
-        if Version::parse(min).ok()? > version {
+        if !meets(min)? {
             return None;
         }
     }
     if let Some(max) = data["max_app_version"].as_str() {
-        if Version::parse(max).ok()? <= version {
+        if meets(max)? {
             return None;
         }
     }

@@ -102,10 +102,16 @@ def validate_pet_manifest(manifest: object, app_version: str = APP_VERSION) -> d
     if normalize_version(version) != version:
         raise ValueError("桌宠扩展版本号无效")
     # 扩展有独立版本；主程序只需处于兼容区间，max_app_version 为不包含的上界。
-    if compare_versions(app_version, minimum) < 0:
+    def meets(bound: str) -> bool:
+        # 与 pet.rs 一致，旧清单的版本区间按主程序改号前的兼容版本判断。
+        legacy = (app_version.startswith("0.") and compare_versions(app_version, "0.71.0") >= 0
+                  and bound.startswith(("1.", "2.")))
+        return compare_versions("2.2.1" if legacy else app_version, bound) >= 0
+
+    if not meets(minimum):
         raise ValueError("桌宠扩展包与当前版本不兼容")
     if maximum is not None and (not isinstance(maximum, str)
-                               or compare_versions(app_version, maximum) >= 0):
+                               or meets(maximum)):
         raise ValueError("桌宠扩展包与当前版本不兼容")
     resources = manifest.get("resources")
     if resources is not None and (

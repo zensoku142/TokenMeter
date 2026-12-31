@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zensoku142/TokenMeter/releases/download/v2.2.1/TokenMeter-Setup-v2.2.1-x64.exe"><img src=".github/assets/windows.svg" alt="下载 Windows x64 安装包" height="34"></a>
+  <a href="https://github.com/zensoku142/TokenMeter/releases/download/v0.71.0/TokenMeter-Setup-v0.71.0-x64.exe"><img src=".github/assets/windows.svg" alt="下载 Windows x64 安装包" height="34"></a>
   <a href="#mac-源码版"><img src=".github/assets/mac-source.svg" alt="Mac 源码版构建说明" height="34"></a>
 </p>
 
@@ -40,7 +40,7 @@
 
 ## 快速上手
 
-**[下载 Windows v2.2.1](https://github.com/zensoku142/TokenMeter/releases/download/v2.2.1/TokenMeter-Setup-v2.2.1-x64.exe)**　支持 Windows 10 / 11 x64，需要 Microsoft Edge WebView2 Runtime。[发布说明](https://github.com/zensoku142/TokenMeter/releases/tag/v2.2.1) · [SHA256 校验](https://github.com/zensoku142/TokenMeter/releases/download/v2.2.1/SHA256SUMS.txt)
+**[下载 Windows v0.71.0](https://github.com/zensoku142/TokenMeter/releases/download/v0.71.0/TokenMeter-Setup-v0.71.0-x64.exe)**　支持 Windows 10 / 11 x64，需要 Microsoft Edge WebView2 Runtime。[发布说明](https://github.com/zensoku142/TokenMeter/releases/tag/v0.71.0) · [SHA256 校验](https://github.com/zensoku142/TokenMeter/releases/download/v0.71.0/SHA256SUMS.txt)
 
 1. **看本机用量**　从小窗左下角或托盘打开「仪表盘」，直接查看本机日志统计，无需先连接平台账户。
 2. **查剩余额度**　按 `Ctrl+K`，点「添加账户」选择[支持的平台](#数据来源)。开启「显示」后，在主页点开账户看[重置时间和近 7 天用量](.github/assets/compact-dark.webp)。按 `F5` 刷新。
