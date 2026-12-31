@@ -385,17 +385,101 @@ fn scan_uses_synthetic_local_logs_only_and_model_sync_is_opt_in() {
 #[test]
 #[ignore = "需要指定 TOKENMETER_TEST_HUB_SOURCE，使用原版 Node Hub、随机回环端口和临时数据库"]
 fn interoperates_with_upstream_node_hub() {
+    let root = std::env::var_os("TOKENMETER_TEST_HUB_SOURCE").unwrap();
+    check_node_hub(&Path::new(&root).join("src/hub/server.js"));
+}
+
+#[test]
+#[ignore = "真实等待客户端的 15 秒超时，使用随机回环端口和临时数据"]
+fn request_timeout_keeps_last_peer_and_the_same_client_can_reconnect() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let profile = Profile {
+        address: format!("http://{}", listener.local_addr().unwrap()),
+        ..Default::default()
+    };
     let tmp = tempfile::tempdir().unwrap();
-    let source = std::env::var_os("TOKENMETER_TEST_HUB_SOURCE").unwrap();
+    let store = sample_store(tmp.path());
+    let scanner = report::SharedScanner::default();
+    let hub = Hub::new(&profile, "synthetic-secret".into()).unwrap();
+    let mut state = StateData {
+        profile,
+        ..Default::default()
+    };
+    let thread = std::thread::spawn(move || {
+        for attempt in 0..3 {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(25)))
+                .unwrap();
+            let mut stream = BufReader::new(&socket);
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            assert!(line.starts_with("GET /api/devices?sessions=0 "));
+            while line != "\r\n" {
+                line.clear();
+                assert!(stream.read_line(&mut line).unwrap() > 0);
+            }
+            if attempt == 1 {
+                // 不响应，等待客户端主动放弃；不缩短或替换生产超时设置。
+                line.clear();
+                let _ = stream.read_line(&mut line);
+                continue;
+            }
+            let body = if attempt == 0 {
+                r#"{"devices":[{"deviceId":"remote","hostname":"peer","updatedAt":"2026-12-30T12:00:00Z","history":{"daily":[]}}]}"#
+            } else {
+                r#"{"devices":[]}"#
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    state.peers = Arc::new(hub.read().unwrap().peers(&state.profile.id).unwrap());
+    assert_eq!(state.peers.len(), 1);
+    let begin = std::time::Instant::now();
+    assert!(state.sync_with(&hub, &store, &scanner, false).is_err());
+    assert!(begin.elapsed() >= Duration::from_secs(14));
+    assert_eq!(state.peers.len(), 1);
+    assert!(state.published.is_none());
+    assert!(hub
+        .read()
+        .unwrap()
+        .peers(&state.profile.id)
+        .unwrap()
+        .is_empty());
+    thread.join().unwrap();
+}
+
+#[test]
+fn interoperates_with_bundled_node_hub() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sync-hub/server.mjs");
+    check_node_hub(&source);
+}
+
+fn check_node_hub(source: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
     let secret = uuid::Uuid::new_v4().simple().to_string();
-    let mut child = Command::new("node").args(["-e",r#"
-        const {createHub} = require(process.argv[1] + '/src/hub/server.js')
-        const hub = createHub({port:0, host:'127.0.0.1', dataFile:'test.sqlite', secret:process.env.TEST_HUB_SECRET})
+    let script = r#"
+        const { createHub } = require(process.argv[1])
+        const hub = createHub({ port: 0, host: '127.0.0.1', dataFile: 'test.sqlite', secret: process.env.TEST_HUB_SECRET })
         hub.start().then(() => console.log(hub.server.address().port))
         process.stdin.resume()
         process.stdin.once('end', () => hub.stop())
-    "#]).arg(source).current_dir(tmp.path()).env("TEST_HUB_SECRET",&secret)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    "#;
+    let mut child = Command::new("node")
+        .args(["-e", script])
+        .arg(source)
+        .current_dir(tmp.path())
+        .env("TEST_HUB_SECRET", &secret)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let port = BufReader::new(child.stdout.take().unwrap())
         .lines()
         .next()

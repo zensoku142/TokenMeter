@@ -87,7 +87,7 @@
 
 ### 多设备同步
 
-默认只看本机。两台电脑都运行源码版 TokenMeter 时，可以连接同一个带密钥的 [Token Monitor Hub](https://github.com/Javis603/token-monitor/blob/v0.115.0/docs/API.md)。已有 Hub 可以直接用，无需重复部署或在同一台机器上再跑采集代理。
+默认只看本机。两台电脑都运行源码版 TokenMeter 时，可以连接同一个带密钥的 TokenMeter Hub，也兼容已有的 [Token Monitor Hub](https://github.com/Javis603/token-monitor/blob/v0.115.0/docs/API.md)。已有 Hub 可以直接用，无需重复部署或在同一台机器上再跑采集代理。
 
 1. 没有 Hub 时，在一台常开的电脑或 NAS 上按[启动说明](sync-hub/README.md)设置地址和密钥，再运行 `npm run sync:hub`。也可用 Docker Compose 启动。
 2. Windows 打开「设置 → 多设备同步」。Mac 打开仪表盘右上角的设置，点「采集与同步」。分别取名，在两台机器上填写同一个地址和密钥，点「连接并同步」。
